@@ -26,18 +26,22 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioCard
 import com.bjd.iriscraft.core.designsystem.StudioColorSwatchRow
@@ -61,6 +65,10 @@ fun ShowcaseScreen(
 ) {
     val palette = LocalStudioPalette.current
     val sc = state.config.showcaseConfig
+
+    LaunchedEffect(state.assets.size, sc) {
+        viewModel.refreshShowcasePlan()
+    }
 
     Column(
         modifier = modifier
@@ -181,6 +189,8 @@ private fun ShowcasePreviewCardBoard(
                         )
                     }
                 } else {
+                    val context = LocalContext.current
+                    val itemShape = remember(sc.cornerRadiusMm) { RoundedCornerShape(sc.cornerRadiusMm.dp * 2) }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(state.showcasePlan.columns.coerceAtLeast(1)),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -188,20 +198,25 @@ private fun ShowcasePreviewCardBoard(
                         modifier = Modifier.weight(1f)
                     ) {
                         items(state.assets, key = { it.id }) { asset ->
-                            val shape = RoundedCornerShape(sc.cornerRadiusMm.dp * 2)
+                            val req = remember(asset.localBitmapPath) {
+                                ImageRequest.Builder(context)
+                                    .data(File(asset.localBitmapPath))
+                                    .size(256)
+                                    .build()
+                            }
                             Surface(
-                                shape = shape,
+                                shape = itemShape,
                                 color = cardCol,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(if (sc.shadowEnabled) Modifier.shadow(4.dp, shape) else Modifier)
+                                    .then(if (sc.shadowEnabled) Modifier.shadow(4.dp, itemShape) else Modifier)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(10.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     AsyncImage(
-                                        model = File(asset.localBitmapPath),
+                                        model = req,
                                         contentDescription = asset.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier

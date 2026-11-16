@@ -2,14 +2,12 @@ package com.bjd.iriscraft.core.designsystem
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,10 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
@@ -33,7 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +43,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +66,8 @@ data class FloatingNavItem(
 )
 
 /**
- * Style-authentic Bottom Navigation Bar:
+ * Style-authentic Bottom Navigation Bar with GPU-transform-only indicator glides
+ * (zero measure/layout/recomposition during sliding animations):
  * - CUPERTINO (Default): Full-width docked iOS frosted TabBar with hairline top divider
  * - MIUIX: HyperOS wide floating white squircle capsule with bouncy pill indicator
  * - LIQUID_GLASS: Draggable elastic droplet glass capsule inspired by Kyant0/AndroidLiquidGlass LiquidBottomTabs
@@ -99,7 +99,7 @@ private fun CupertinoDockedTabBar(
 ) {
     val palette = LocalStudioPalette.current
     val hazeState = LocalHazeState.current
-    val suspendGlass = LocalSuspendHeavyGlass.current
+    val suspendGlass = LocalGlassSuspension.current.isSuspended
 
     val frostedModifier = if (!suspendGlass && hazeState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier
@@ -175,6 +175,12 @@ private fun MiuixFloatingCapsuleBar(
     val style = UiDesignStyle.MIUIX
     val shape = RoundedCornerShape(32.dp)
     val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = StudioMotion.floatSpring(style),
+        label = "miuixPillFloat"
+    )
 
     Box(
         modifier = modifier
@@ -183,7 +189,7 @@ private fun MiuixFloatingCapsuleBar(
             .padding(horizontal = 18.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
@@ -193,18 +199,17 @@ private fun MiuixFloatingCapsuleBar(
                 .background(palette.cardBackground)
                 .border(0.6.dp, palette.divider, shape)
                 .padding(6.dp)
+                .onSizeChanged { innerWidthPx = it.width }
         ) {
-            val slotW = maxWidth / items.size
-            val offset by animateDpAsState(
-                targetValue = slotW * selectedIndex,
-                animationSpec = StudioMotion.dpSpring(style),
-                label = "miuixPillOffset"
-            )
+            // GPU-only translation indicator (zero layout churn per frame)
             Box(
                 modifier = Modifier
-                    .offset(x = offset)
-                    .width(slotW)
+                    .fillMaxWidth(1f / items.size)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        val slotPx = innerWidthPx.toFloat() / items.size.coerceAtLeast(1)
+                        translationX = slotPx * animatedIndex
+                    }
                     .clip(RoundedCornerShape(26.dp))
                     .background(palette.primary.copy(alpha = if (palette.isDark) 0.24f else 0.12f))
             )
@@ -265,9 +270,8 @@ private fun LiquidGlassDraggableTabs(
 ) {
     val palette = LocalStudioPalette.current
     val backdrop = LocalLayerBackdrop.current
-    val suspendGlass = LocalSuspendHeavyGlass.current
+    val suspendGlass = LocalGlassSuspension.current.isSuspended
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
 
     val shape = RoundedCornerShape(34.dp)
     val dropletShape = RoundedCornerShape(28.dp)
@@ -275,6 +279,7 @@ private fun LiquidGlassDraggableTabs(
     val dragState = rememberDampedLiquidTabState(items.size)
     val latestItems by rememberUpdatedState(items)
     val latestOnSelect by rememberUpdatedState(onSelect)
+    var innerWidthPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(selectedIndex) {
         if (!dragState.isDragging) {
@@ -282,13 +287,22 @@ private fun LiquidGlassDraggableTabs(
         }
     }
 
-    val rimBrush = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = if (palette.isDark) 0.42f else 0.90f),
-            palette.primary.copy(alpha = 0.25f),
-            Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.60f)
+    val rimBrush = remember(palette) {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = if (palette.isDark) 0.42f else 0.90f),
+                palette.primary.copy(alpha = 0.25f),
+                Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.60f)
+            )
         )
-    )
+    }
+    val dropletFill = remember(palette) {
+        if (palette.isDark) {
+            Brush.verticalGradient(listOf(Color(0x55FFFFFF), Color(0x22FFFFFF)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xEEFFFFFF), Color(0xB8F0F4FF)))
+        }
+    }
 
     Box(
         modifier = modifier
@@ -304,7 +318,7 @@ private fun LiquidGlassDraggableTabs(
             .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.26f))
             .clip(shape)
 
-        val glassModifier = if (!suspendGlass && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val glassModifier = if ((!suspendGlass || dragState.isDragging) && backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             barBase
                 .drawBackdrop(
                     backdrop = backdrop,
@@ -329,9 +343,10 @@ private fun LiquidGlassDraggableTabs(
                 .border(1.2.dp, rimBrush, shape)
         }
 
-        BoxWithConstraints(
+        Box(
             modifier = glassModifier
                 .padding(5.dp)
+                .onSizeChanged { innerWidthPx = it.width }
                 .pointerInput(items.size) {
                     val totalWidthPx = size.width.toFloat().coerceAtLeast(1f)
                     val slotPx = totalWidthPx / latestItems.size.coerceAtLeast(1)
@@ -360,21 +375,14 @@ private fun LiquidGlassDraggableTabs(
                     )
                 }
         ) {
-            val slotW = maxWidth / items.size
-            val dropletOffsetX = slotW * dragState.position.value
-            val dropletFill = if (palette.isDark) {
-                Brush.verticalGradient(listOf(Color(0x55FFFFFF), Color(0x22FFFFFF)))
-            } else {
-                Brush.verticalGradient(listOf(Color(0xEEFFFFFF), Color(0xB8F0F4FF)))
-            }
-
-            // Draggable Elastic Liquid Glass Droplet Pill
+            // Draggable Elastic Liquid Glass Droplet Pill (100% GPU translation + stretch)
             Box(
                 modifier = Modifier
-                    .offset(x = dropletOffsetX)
-                    .width(slotW)
+                    .fillMaxWidth(1f / items.size)
                     .fillMaxHeight()
                     .graphicsLayer {
+                        val slotPx = innerWidthPx.toFloat() / items.size.coerceAtLeast(1)
+                        translationX = slotPx * dragState.position.value
                         scaleX = dragState.stretchScaleX
                         scaleY = dragState.stretchScaleY
                     }
@@ -444,6 +452,12 @@ private fun MaterialExpressiveFloatingToolbar(
     val style = UiDesignStyle.MATERIAL_EXPRESSIVE
     val shape = RoundedCornerShape(36.dp)
     val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = StudioMotion.floatSpring(style),
+        label = "m3ePillFloat"
+    )
 
     Box(
         modifier = modifier
@@ -452,7 +466,7 @@ private fun MaterialExpressiveFloatingToolbar(
             .padding(horizontal = 24.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
@@ -461,18 +475,16 @@ private fun MaterialExpressiveFloatingToolbar(
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .padding(7.dp)
+                .onSizeChanged { innerWidthPx = it.width }
         ) {
-            val slotW = maxWidth / items.size
-            val offset by animateDpAsState(
-                targetValue = slotW * selectedIndex,
-                animationSpec = StudioMotion.dpSpring(style),
-                label = "m3ePillOffset"
-            )
             Box(
                 modifier = Modifier
-                    .offset(x = offset)
-                    .width(slotW)
+                    .fillMaxWidth(1f / items.size)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        val slotPx = innerWidthPx.toFloat() / items.size.coerceAtLeast(1)
+                        translationX = slotPx * animatedIndex
+                    }
                     .clip(RoundedCornerShape(30.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer)
             )

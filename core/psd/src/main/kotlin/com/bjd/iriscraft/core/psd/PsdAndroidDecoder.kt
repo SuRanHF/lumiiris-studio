@@ -19,15 +19,95 @@ data class SplitEyeGroupResult(
     val bitmap: Bitmap
 )
 
+data class BitmapMultiEyeAnalysis(
+    val plan: EyeAutoSplitPlan,
+    val crops: List<Bitmap>
+)
+
 /**
  * Memory-safe Android streaming decoder for [PsdBinaryParser]:
  * - Mode A: [getMergedPreviewBitmap] seeks directly to Section 5 and downsamples scanline-by-scanline.
  * - Mode B: [composeLayers] streams one visible layer at a time onto the output canvas and recycles immediately.
  * - Mode C: [splitIntoIndependentEyes] processes one group/layer at a time and yields tightly-cropped Bitmaps.
+ * - [analyzeMultiEyeBitmap] uses a lightweight <=512px analysis copy to detect 2-eye/4-eye sheets
+ *   with near-zero memory overhead, then crops full-resolution square eyeballs directly from [source].
  */
 class PsdAndroidDecoder(
-    private val parser: PsdBinaryParser = PsdBinaryParser()
+    private val parser: PsdBinaryParser = PsdBinaryParser(),
+    private val autoSplitter: EyeAutoSplitAnalyzer = EyeAutoSplitAnalyzer()
 ) {
+
+    fun analyzeMultiEyeBitmap(source: Bitmap): EyeAutoSplitPlan {
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+        val maxAnalyzeDim = 512
+        val scale = if (max(srcW, srcH) > maxAnalyzeDim) {
+            maxAnalyzeDim.toFloat() / max(srcW, srcH).toFloat()
+        } else {
+            1f
+        }
+        val aw = (srcW * scale).toInt().coerceAtLeast(1)
+        val ah = (srcH * scale).toInt().coerceAtLeast(1)
+        val proxyBmp = if (aw == srcW && ah == srcH && source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            Bitmap.createScaledBitmap(source, aw, ah, true)
+        }
+        val pixels = IntArray(aw * ah)
+        proxyBmp.getPixels(pixels, 0, aw, 0, 0, aw, ah)
+        if (proxyBmp !== source) proxyBmp.recycle()
+
+        val rawPlan = autoSplitter.analyze(DecodedRaster(aw, ah, pixels))
+        if (aw == srcW && ah == srcH) return rawPlan
+
+        val invX = srcW.toFloat() / aw.toFloat()
+        val invY = srcH.toFloat() / ah.toFloat()
+        val mappedRegions = rawPlan.regions.map { reg ->
+            val l = (reg.boundsLeft * invX).toInt().coerceIn(0, srcW - 1)
+            val t = (reg.boundsTop * invY).toInt().coerceIn(0, srcH - 1)
+            val r = (reg.boundsRight * invX).toInt().coerceIn(l + 1, srcW)
+            val b = (reg.boundsBottom * invY).toInt().coerceIn(t + 1, srcH)
+            val rawSide = (reg.cropSize * max(invX, invY)).toInt().coerceIn(1, min(srcW, srcH))
+            val cx = reg.centerX * invX
+            val cy = reg.centerY * invY
+            val cropL = (cx - rawSide * 0.5f).toInt().coerceIn(0, (srcW - rawSide).coerceAtLeast(0))
+            val cropT = (cy - rawSide * 0.5f).toInt().coerceIn(0, (srcH - rawSide).coerceAtLeast(0))
+            reg.copy(
+                boundsLeft = l,
+                boundsTop = t,
+                boundsRight = r,
+                boundsBottom = b,
+                cropLeft = cropL,
+                cropTop = cropT,
+                cropSize = rawSide,
+                centerX = cx,
+                centerY = cy,
+                areaPixels = (reg.areaPixels * invX * invY).toInt()
+            )
+        }
+        return rawPlan.copy(
+            sourceWidth = srcW,
+            sourceHeight = srcH,
+            regions = mappedRegions
+        )
+    }
+
+    fun cropRegionBitmap(source: Bitmap, region: DetectedEyeRegion): Bitmap {
+        val side = region.cropSize.coerceIn(1, min(source.width, source.height))
+        val left = region.cropLeft.coerceIn(0, (source.width - side).coerceAtLeast(0))
+        val top = region.cropTop.coerceIn(0, (source.height - side).coerceAtLeast(0))
+        return Bitmap.createBitmap(source, left, top, side, side)
+    }
+
+    suspend fun extractMultiEyeCrops(source: Bitmap): BitmapMultiEyeAnalysis = withContext(Dispatchers.IO) {
+        val plan = analyzeMultiEyeBitmap(source)
+        val crops = if (plan.regions.size >= 2) {
+            plan.regions.map { reg -> cropRegionBitmap(source, reg) }
+        } else {
+            emptyList()
+        }
+        BitmapMultiEyeAnalysis(plan = plan, crops = crops)
+    }
 
     suspend fun parseMetadata(file: File): ParsedPsdDocument =
         withContext(Dispatchers.IO) {

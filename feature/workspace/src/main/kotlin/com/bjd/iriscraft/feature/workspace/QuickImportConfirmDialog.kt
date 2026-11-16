@@ -27,10 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioChip
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
@@ -75,12 +77,20 @@ fun QuickImportConfirmDialog(
     var hGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.horizontalGapMm) }
     var vGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.verticalGapMm) }
 
+    val context = LocalContext.current
+    val previewReq = remember(asset.localBitmapPath) {
+        ImageRequest.Builder(context)
+            .data(File(asset.localBitmapPath))
+            .size(160)
+            .build()
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(
-                    model = File(asset.localBitmapPath),
+                    model = previewReq,
                     contentDescription = asset.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.size(44.dp).clip(CircleShape)

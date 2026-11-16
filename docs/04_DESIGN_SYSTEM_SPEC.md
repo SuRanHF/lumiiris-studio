@@ -27,7 +27,17 @@
 - **Material Expressive**：能量波形弹簧（`dampingRatio = 0.64f`）与缩放渐变转场。
 - **Liquid Glass**：粘滞流体弹簧（`dampingRatio = 0.78f`）+ 玻璃边缘高光微光流动动画。
 
-## 5. 手机与平板自适应规则
+## 5. 四轮 120fps 丝滑性能优化规范
+1. **Compose 编译器强稳定性**：根目录 [`compose_compiler_config.conf`](../compose_compiler_config.conf) 声明模型与 PSD 不可变类型，确保未变化面板完全跳过重组。
+2. **局部快照与 GPU 位移**：
+   - `GlassSuspensionController` 以可变状态容器替代频繁切换的布尔 `CompositionLocal`，避免手势交互时整棵 UI 树重组；`modifier.studioBackdropSource()` 保持稳定挂载。
+   - 悬浮底栏胶囊、液滴滑块与 `StudioSegmentedSelector` 统一采用 `onSizeChanged` + `graphicsLayer { translationX }`，在 RenderNode 阶段完成指示器位移（零 `BoxWithConstraints` 测量抖动）。
+3. **120fps 交互画布 (`InteractiveSheetCanvas`)**：
+   - `zoomAnim` / `panXAnim` / `panYAnim` 仅在 `Canvas {}` 绘制阶段读取，仅百分比徽章通过 `derivedStateOf` 订阅整数变化，缩放/平移/惯性甩动零重组。
+   - 统一 `awaitEachGesture` 仲裁单指拖动微调、单指惯性 `exponentialDecay` 抛滑、双指捏合锚定焦点中心缩放、双击手势弹性缩放及视口外图元剔除（Viewport Culling）。
+4. **有界图像解码与延迟计算**：侧栏/网格/弹窗缩略图统一经 Coil 3 `ImageRequest.Builder.size(...)` 按展示尺寸有界解码；`ShowcasePlan` 在打印调参时按需延迟重算。
+
+## 6. 手机与平板自适应规则
 - 在 `WorkspaceScreen` 和 `ShowcaseScreen` 中采用 `BoxWithConstraints` 动态判别 `maxWidth >= 760.dp`（不锁死横竖屏）：
   - **大屏/横屏平板**：左素材列表 + 中央交互画布 + 右侧参数检查器（三栏分屏）。
   - **竖屏手机**：顶部紧凑操作条 + 横向素材胶囊条 + 中央全屏画布 + 底部悬浮参数抽屉触发条。

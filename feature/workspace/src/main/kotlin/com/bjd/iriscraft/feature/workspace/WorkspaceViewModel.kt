@@ -1,6 +1,7 @@
 package com.bjd.iriscraft.feature.workspace
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -20,7 +21,9 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.project.ProjectRepository
+import com.bjd.iriscraft.core.psd.EyeSheetTopology
 import com.bjd.iriscraft.core.psd.PsdAndroidDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,7 +74,13 @@ class WorkspaceViewModel(
         _uiState.update { state ->
             val newCfg = transform(state.config)
             val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
-            val newShowcase = showcaseEngine.generateShowcase(state.assets, newCfg)
+            val showcaseChanged = newCfg.workMode == WorkMode.SHOWCASE ||
+                newCfg.showcaseConfig != state.config.showcaseConfig
+            val newShowcase = if (showcaseChanged) {
+                showcaseEngine.generateShowcase(state.assets, newCfg)
+            } else {
+                state.showcasePlan
+            }
             state.copy(
                 config = newCfg,
                 plan = newPlan,
@@ -79,6 +88,12 @@ class WorkspaceViewModel(
                 hasManualFillStrategyOverride = state.hasManualFillStrategyOverride || manualStrategyChanged,
                 currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
             )
+        }
+    }
+
+    fun refreshShowcasePlan() {
+        _uiState.update { state ->
+            state.copy(showcasePlan = showcaseEngine.generateShowcase(state.assets, state.config))
         }
     }
 
@@ -219,7 +234,29 @@ class WorkspaceViewModel(
                     }
                 } else {
                     runCatching {
-                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 1600)
+                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 2048)
+                        if (uris.size == 1) {
+                            val pendingSplit = tryPrepareMultiEyeSplit(
+                                bmp = bmp,
+                                assetDir = assetDir,
+                                sourceFileName = fileName,
+                                baseName = fileName.substringBeforeLast('.').take(18),
+                                sourceType = EyeSourceType.IMAGE,
+                                psdSourcePath = null,
+                                psdLayers = emptyList()
+                            )
+                            if (pendingSplit != null) {
+                                _uiState.update {
+                                    it.copy(
+                                        isBusy = false,
+                                        pendingMultiEyeSplit = pendingSplit,
+                                        statusMessage = pendingSplit.plan.summaryTitle
+                                    )
+                                }
+                                return@launch
+                            }
+                        }
+
                         val id = "eye_${UUID.randomUUID().toString().take(8)}"
                         val dest = File(assetDir, "$id.png")
                         ImageImportHelper.saveBitmapAsPng(bmp, dest)
@@ -319,9 +356,25 @@ class WorkspaceViewModel(
                 val bmp = psdDecoder.getMergedPreviewBitmap(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
-                    maxOutputDimension = 1600
+                    maxOutputDimension = 2048
                 ) ?: error("PSD 未包含可用合并预览图层")
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val baseName = session.sourceFileName.substringBeforeLast('.')
+                val layers = session.document.layersTopToBottom.map { it.node }
+
+                val pendingSplit = tryPrepareMultiEyeSplit(
+                    bmp = bmp,
+                    assetDir = assetDir,
+                    sourceFileName = session.sourceFileName,
+                    baseName = baseName,
+                    sourceType = EyeSourceType.PSD_COMPOSITE,
+                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                    psdLayers = layers
+                )
+                if (pendingSplit != null) {
+                    return@runCatching pendingSplit to null
+                }
+
                 val id = "psd_${UUID.randomUUID().toString().take(8)}"
                 val outFile = File(assetDir, "$id.png")
                 ImageImportHelper.saveBitmapAsPng(bmp, outFile)
@@ -332,25 +385,35 @@ class WorkspaceViewModel(
                 val nextIdx = _uiState.value.assets.size + 1
                 val asset = EyeAsset(
                     id = id,
-                    name = session.sourceFileName.substringBeforeLast('.'),
+                    name = baseName,
                     code = "#%02d".format(nextIdx),
                     sourceType = EyeSourceType.PSD_COMPOSITE,
                     localBitmapPath = outFile.absolutePath,
                     psdSourcePath = session.localTempPsdFile.absolutePath,
-                    psdLayers = session.document.layersTopToBottom.map { it.node },
+                    psdLayers = layers,
                     originalWidthPx = w,
                     originalHeightPx = h
                 )
                 addAssetAndRelayout(asset)
-                asset
-            }.onSuccess { asset ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        pendingQuickImportAsset = asset,
-                        layoutPulseNonce = it.layoutPulseNonce + 1,
-                        statusMessage = "已流式导入 PSD 合并成品图"
-                    )
+                null to asset
+            }.onSuccess { (pendingSplit, asset) ->
+                if (pendingSplit != null) {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingMultiEyeSplit = pendingSplit,
+                            statusMessage = pendingSplit.plan.summaryTitle
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingQuickImportAsset = asset,
+                            layoutPulseNonce = it.layoutPulseNonce + 1,
+                            statusMessage = "已流式导入 PSD 合并成品图"
+                        )
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 导入异常: ${err.message}") }
@@ -366,9 +429,24 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     layerNodes = editedNodes,
-                    maxOutputDimension = 1600
+                    maxOutputDimension = 2048
                 )
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val baseName = "${session.sourceFileName.substringBeforeLast('.')}·图层合成"
+
+                val pendingSplit = tryPrepareMultiEyeSplit(
+                    bmp = bmp,
+                    assetDir = assetDir,
+                    sourceFileName = session.sourceFileName,
+                    baseName = baseName,
+                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                    psdLayers = editedNodes
+                )
+                if (pendingSplit != null) {
+                    return@runCatching pendingSplit to null
+                }
+
                 val id = "psdl_${UUID.randomUUID().toString().take(8)}"
                 val outFile = File(assetDir, "$id.png")
                 ImageImportHelper.saveBitmapAsPng(bmp, outFile)
@@ -379,7 +457,7 @@ class WorkspaceViewModel(
                 val nextIdx = _uiState.value.assets.size + 1
                 val asset = EyeAsset(
                     id = id,
-                    name = "${session.sourceFileName.substringBeforeLast('.')}·图层合成",
+                    name = baseName,
                     code = "#%02d".format(nextIdx),
                     sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
                     localBitmapPath = outFile.absolutePath,
@@ -389,15 +467,25 @@ class WorkspaceViewModel(
                     originalHeightPx = h
                 )
                 addAssetAndRelayout(asset)
-                asset
-            }.onSuccess { asset ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        pendingQuickImportAsset = asset,
-                        layoutPulseNonce = it.layoutPulseNonce + 1,
-                        statusMessage = "已按选定图层流式合成并导入"
-                    )
+                null to asset
+            }.onSuccess { (pendingSplit, asset) ->
+                if (pendingSplit != null) {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingMultiEyeSplit = pendingSplit,
+                            statusMessage = pendingSplit.plan.summaryTitle
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingQuickImportAsset = asset,
+                            layoutPulseNonce = it.layoutPulseNonce + 1,
+                            statusMessage = "已按选定图层流式合成并导入"
+                        )
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "图层合成失败: ${err.message}") }
@@ -407,53 +495,245 @@ class WorkspaceViewModel(
 
     fun importPsdSplitBatch(session: PsdImportSession, selectedIds: Set<String>) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式拆解 PSD 图层组...") }
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式拆解 PSD 图层组并智能去重...") }
             runCatching {
                 val splitItems = psdDecoder.splitIntoIndependentEyes(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     selectedGroupOrLayerIds = selectedIds.ifEmpty { null },
-                    maxItemDimension = 1280
+                    maxItemDimension = 1600
                 )
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 var count = 0
+                var autoDedupedCount = 0
                 for (item in splitItems) {
-                    val id = "psds_${UUID.randomUUID().toString().take(8)}"
-                    val outFile = File(assetDir, "$id.png")
-                    ImageImportHelper.saveBitmapAsPng(item.bitmap, outFile)
-                    val w = item.bitmap.width
-                    val h = item.bitmap.height
-                    item.bitmap.recycle()
+                    val splitPlan = withContext(Dispatchers.IO) { psdDecoder.analyzeMultiEyeBitmap(item.bitmap) }
+                    if (splitPlan.regions.size >= 2) {
+                        autoDedupedCount++
+                        val indicesToKeep = splitPlan.recommendedIndices.ifEmpty { listOf(0) }
+                        for ((seq, regionIdx) in indicesToKeep.withIndex()) {
+                            val region = splitPlan.regions[regionIdx]
+                            val cropBmp = psdDecoder.cropRegionBitmap(item.bitmap, region)
+                            val id = "psds_${UUID.randomUUID().toString().take(8)}"
+                            val outFile = File(assetDir, "$id.png")
+                            withContext(Dispatchers.IO) {
+                                ImageImportHelper.saveBitmapAsPng(cropBmp, outFile)
+                            }
+                            val w = cropBmp.width
+                            val h = cropBmp.height
+                            cropBmp.recycle()
 
-                    val nextIdx = _uiState.value.assets.size + 1
-                    addAssetAndRelayout(
-                        EyeAsset(
-                            id = id,
-                            name = item.name.take(20),
-                            code = "#%02d".format(nextIdx),
-                            sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
-                            localBitmapPath = outFile.absolutePath,
-                            psdSourcePath = session.localTempPsdFile.absolutePath,
-                            psdGroupId = item.groupId,
-                            originalWidthPx = w,
-                            originalHeightPx = h
+                            val nextIdx = _uiState.value.assets.size + 1
+                            val suffix = if (indicesToKeep.size > 1) "_${seq + 1}" else ""
+                            addAssetAndRelayout(
+                                EyeAsset(
+                                    id = id,
+                                    name = "${item.name.take(16)}$suffix",
+                                    code = "#%02d".format(nextIdx),
+                                    sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
+                                    localBitmapPath = outFile.absolutePath,
+                                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                                    psdGroupId = item.groupId,
+                                    originalWidthPx = w,
+                                    originalHeightPx = h
+                                )
+                            )
+                            count++
+                        }
+                        item.bitmap.recycle()
+                    } else {
+                        val id = "psds_${UUID.randomUUID().toString().take(8)}"
+                        val outFile = File(assetDir, "$id.png")
+                        withContext(Dispatchers.IO) {
+                            ImageImportHelper.saveBitmapAsPng(item.bitmap, outFile)
+                        }
+                        val w = item.bitmap.width
+                        val h = item.bitmap.height
+                        item.bitmap.recycle()
+
+                        val nextIdx = _uiState.value.assets.size + 1
+                        addAssetAndRelayout(
+                            EyeAsset(
+                                id = id,
+                                name = item.name.take(20),
+                                code = "#%02d".format(nextIdx),
+                                sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
+                                localBitmapPath = outFile.absolutePath,
+                                psdSourcePath = session.localTempPsdFile.absolutePath,
+                                psdGroupId = item.groupId,
+                                originalWidthPx = w,
+                                originalHeightPx = h
+                            )
                         )
-                    )
-                    count++
+                        count++
+                    }
                 }
-                count
-            }.onSuccess { count ->
+                count to autoDedupedCount
+            }.onSuccess { (count, deduped) ->
                 _uiState.update {
+                    val msg = when {
+                        count <= 0 -> "未检测到可拆分的独立可见图层"
+                        deduped > 0 -> "已从 PSD 智能拆出 $count 款独立眼珠（已自动识别去重 $deduped 组多瞳图层）"
+                        else -> "已从 PSD 流式拆出 $count 颗独立眼珠并排好"
+                    }
                     it.copy(
                         isBusy = false,
                         layoutPulseNonce = it.layoutPulseNonce + 1,
-                        statusMessage = if (count > 0) "已从 PSD 流式拆出 $count 颗独立眼珠并排好" else "未检测到可拆分的独立可见图层"
+                        statusMessage = msg
                     )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 拆分失败: ${err.message}") }
             }
         }
+    }
+
+    fun dismissMultiEyeSplitKeepUnsplit() {
+        val pending = _uiState.value.pendingMultiEyeSplit ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                pending.candidates.forEach { it.cropFile.delete() }
+            }
+            val nextIdx = _uiState.value.assets.size + 1
+            val asset = EyeAsset(
+                id = "raw_${UUID.randomUUID().toString().take(8)}",
+                name = pending.sourceFileName.substringBeforeLast('.').take(18),
+                code = "#%02d".format(nextIdx),
+                sourceType = pending.sourceType,
+                localBitmapPath = pending.unsplitFullFile.absolutePath,
+                psdSourcePath = pending.psdSourcePath,
+                psdLayers = pending.psdLayers,
+                psdGroupId = pending.psdGroupId,
+                originalWidthPx = pending.unsplitWidthPx,
+                originalHeightPx = pending.unsplitHeightPx
+            )
+            addAssetAndRelayout(asset)
+            _uiState.update {
+                it.copy(
+                    pendingMultiEyeSplit = null,
+                    pendingQuickImportAsset = asset,
+                    layoutPulseNonce = it.layoutPulseNonce + 1,
+                    statusMessage = "已保留完整原图导入"
+                )
+            }
+        }
+    }
+
+    fun applyMultiEyeSplitSelection(selectedIndices: List<Int>, forcePairModeIfSingle: Boolean) {
+        val pending = _uiState.value.pendingMultiEyeSplit ?: return
+        val chosen = selectedIndices.distinct().filter { idx -> pending.candidates.any { it.index == idx } }
+        if (chosen.isEmpty()) {
+            dismissMultiEyeSplitKeepUnsplit()
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                pending.unsplitFullFile.delete()
+                pending.candidates.filter { it.index !in chosen }.forEach { it.cropFile.delete() }
+            }
+
+            val baseName = pending.sourceFileName.substringBeforeLast('.').take(14)
+            var lastAdded: EyeAsset? = null
+            val chosenSet = chosen.toSet()
+            val chosenCandidates = pending.candidates.filter { it.index in chosenSet }
+
+            chosenCandidates.forEachIndexed { seq, cand ->
+                val nextIdx = _uiState.value.assets.size + 1
+                val suffix = if (chosenCandidates.size > 1) "_#${cand.index + 1}" else ""
+                val asset = EyeAsset(
+                    id = "split_${UUID.randomUUID().toString().take(8)}",
+                    name = "$baseName$suffix",
+                    code = "#%02d".format(nextIdx),
+                    sourceType = pending.sourceType,
+                    localBitmapPath = cand.cropFile.absolutePath,
+                    psdSourcePath = pending.psdSourcePath,
+                    psdLayers = pending.psdLayers,
+                    psdGroupId = pending.psdGroupId,
+                    originalWidthPx = cand.widthPx,
+                    originalHeightPx = cand.heightPx
+                )
+                addAssetAndRelayout(asset)
+                lastAdded = asset
+            }
+
+            // If user extracted 1 pair [L, R] intentionally as 2 items (e.g. asymmetric heterochromia), set SINGLE unit mode so L+R isn't doubled into 4;
+            // if user collapsed to 1 clean rep or 2 distinct pair reps, prefer PAIR unit mode.
+            _uiState.update { state ->
+                val desiredUnitMode = when {
+                    chosenCandidates.size == 1 && forcePairModeIfSingle -> LayoutUnitMode.PAIR
+                    chosenCandidates.size == 2 && !forcePairModeIfSingle &&
+                        (pending.plan.topology == EyeSheetTopology.ONE_PAIR_ASYMMETRIC ||
+                            chosen == pending.plan.pairRepresentativeIndices) -> LayoutUnitMode.SINGLE
+                    else -> state.config.unitMode
+                }
+                val newCfg = state.config.copy(unitMode = desiredUnitMode)
+                val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+                val showQuick = chosenCandidates.size == 1 && lastAdded != null
+                state.copy(
+                    config = newCfg,
+                    plan = newPlan,
+                    pendingMultiEyeSplit = null,
+                    pendingQuickImportAsset = if (showQuick) lastAdded else null,
+                    layoutPulseNonce = state.layoutPulseNonce + 1,
+                    statusMessage = "已智能切分并提取 ${chosenCandidates.size} 颗纯净眼珠（${desiredUnitMode.displayName}）"
+                )
+            }
+        }
+    }
+
+    private suspend fun tryPrepareMultiEyeSplit(
+        bmp: Bitmap,
+        assetDir: File,
+        sourceFileName: String,
+        baseName: String,
+        sourceType: EyeSourceType,
+        psdSourcePath: String?,
+        psdLayers: List<PsdLayerNode>,
+        psdGroupId: String? = null
+    ): PendingMultiEyeSplit? = withContext(Dispatchers.IO) {
+        val analysis = psdDecoder.extractMultiEyeCrops(bmp)
+        if (analysis.plan.regions.size < 2 || analysis.crops.size < 2) {
+            analysis.crops.forEach { it.recycle() }
+            return@withContext null
+        }
+
+        val unsplitId = "unsplit_${UUID.randomUUID().toString().take(8)}"
+        val unsplitFile = File(assetDir, "$unsplitId.png")
+        ImageImportHelper.saveBitmapAsPng(bmp, unsplitFile)
+        val rawW = bmp.width
+        val rawH = bmp.height
+        bmp.recycle()
+
+        val recSet = analysis.plan.recommendedIndices.toSet()
+        val pairSet = analysis.plan.pairRepresentativeIndices.toSet()
+        val candidates = analysis.crops.mapIndexed { idx, cropBmp ->
+            val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
+            ImageImportHelper.saveBitmapAsPng(cropBmp, cropFile)
+            val cw = cropBmp.width
+            val ch = cropBmp.height
+            cropBmp.recycle()
+            DetectedEyeCandidate(
+                index = idx,
+                cropFile = cropFile,
+                widthPx = cw,
+                heightPx = ch,
+                isRecommended = idx in recSet,
+                isPairRepresentative = idx in pairSet
+            )
+        }
+
+        PendingMultiEyeSplit(
+            sourceFileName = sourceFileName,
+            sourceType = sourceType,
+            unsplitFullFile = unsplitFile,
+            unsplitWidthPx = rawW,
+            unsplitHeightPx = rawH,
+            psdSourcePath = psdSourcePath,
+            psdLayers = psdLayers,
+            psdGroupId = psdGroupId,
+            plan = analysis.plan,
+            candidates = candidates
+        )
     }
 
     fun openFissionEditor(asset: EyeAsset?) {
@@ -549,14 +829,15 @@ class WorkspaceViewModel(
 
     fun exportShowcasePng() {
         val state = _uiState.value
+        val freshPlan = showcaseEngine.generateShowcase(state.assets, state.config)
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染色卡展示图...") }
+            _uiState.update { it.copy(showcasePlan = freshPlan, isBusy = true, statusMessage = "正在渲染色卡展示图...") }
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
                 val file = File(outDir, "IrisCraft_Showcase_${System.currentTimeMillis()}.png")
                 SheetExporter.exportShowcasePng(
                     context = appContext,
-                    plan = state.showcasePlan,
+                    plan = freshPlan,
                     assetsById = state.assets.associateBy { it.id },
                     config = state.config,
                     outputFile = file

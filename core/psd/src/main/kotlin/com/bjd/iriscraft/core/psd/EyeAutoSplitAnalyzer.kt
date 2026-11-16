@@ -1,0 +1,725 @@
+package com.bjd.iriscraft.core.psd
+
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class EyeSheetTopology {
+    SINGLE_OR_EMPTY,
+    ONE_PAIR_SYMMETRIC,
+    ONE_PAIR_ASYMMETRIC,
+    TWO_PAIRS_IDENTICAL,
+    TWO_PAIRS_DISTINCT,
+    MULTI_EYE_GRID
+}
+
+data class DetectedEyeRegion(
+    val index: Int,
+    val boundsLeft: Int,
+    val boundsTop: Int,
+    val boundsRight: Int,
+    val boundsBottom: Int,
+    val cropLeft: Int,
+    val cropTop: Int,
+    val cropSize: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val areaPixels: Int,
+    val rowIndex: Int,
+    val colIndex: Int
+)
+
+data class EyeAutoSplitPlan(
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val topology: EyeSheetTopology,
+    val regions: List<DetectedEyeRegion>,
+    val recommendedIndices: List<Int>,
+    val pairRepresentativeIndices: List<Int>,
+    val allIndices: List<Int>,
+    val summaryTitle: String,
+    val summaryDetail: String
+)
+
+/**
+ * Pure-Kotlin computer vision analyzer that detects multiple BJD eyes on a single composite sheet
+ * (e.g. 1 pair = 2 eyes, or 2 pairs = 4 eyes in 2x2 / 1x4 grid), crops them cleanly with
+ * neighbor-safe padding, and deduplicates mirrored/identical pairs into clean representative eye(s).
+ */
+class EyeAutoSplitAnalyzer {
+
+    private data class ProxyComponent(
+        val minX: Int,
+        val maxX: Int,
+        val minY: Int,
+        val maxY: Int,
+        val area: Int
+    ) {
+        val width: Int get() = (maxX - minX + 1).coerceAtLeast(1)
+        val height: Int get() = (maxY - minY + 1).coerceAtLeast(1)
+        val centerX: Float get() = (minX + maxX + 1) * 0.5f
+        val centerY: Float get() = (minY + maxY + 1) * 0.5f
+    }
+
+    private data class RegionFingerprint(
+        val patchPremulRgb: IntArray, // size = PATCH_SIZE * PATCH_SIZE * 3
+        val bgR: Int,
+        val bgG: Int,
+        val bgB: Int
+    )
+
+    fun analyze(raster: DecodedRaster): EyeAutoSplitPlan {
+        val srcW = raster.width
+        val srcH = raster.height
+        val pixels = raster.argbPixels
+        if (srcW <= 1 || srcH <= 1 || pixels.size < srcW * srcH) {
+            return singleOrEmptyPlan(srcW, srcH, emptyList())
+        }
+
+        // Fast <= 256px proxy downsampling
+        val scale = min(1f, 256f / max(srcW, srcH).toFloat())
+        val pw = (srcW * scale).roundToInt().coerceAtLeast(1)
+        val ph = (srcH * scale).roundToInt().coerceAtLeast(1)
+        val proxyPixels = IntArray(pw * ph)
+        var transparentCount = 0
+
+        for (py in 0 until ph) {
+            val sy = ((py + 0.5f) / ph * srcH).toInt().coerceIn(0, srcH - 1)
+            val rowOff = sy * srcW
+            val outOff = py * pw
+            for (px in 0 until pw) {
+                val sx = ((px + 0.5f) / pw * srcW).toInt().coerceIn(0, srcW - 1)
+                val argb = pixels[rowOff + sx]
+                proxyPixels[outOff + px] = argb
+                if (((argb ushr 24) and 0xFF) < 32) {
+                    transparentCount++
+                }
+            }
+        }
+
+        val usesAlphaMask = transparentCount.toFloat() / (pw * ph).toFloat() > 0.12f
+        val (bgR, bgG, bgB) = if (usesAlphaMask) Triple(255, 255, 255) else estimateBorderBgColor(proxyPixels, pw, ph)
+
+        // Foreground binary mask on proxy
+        val fg = BooleanArray(pw * ph)
+        for (i in proxyPixels.indices) {
+            val argb = proxyPixels[i]
+            val a = (argb ushr 24) and 0xFF
+            if (usesAlphaMask) {
+                fg[i] = a >= 32
+            } else {
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
+                fg[i] = a >= 32 && maxDiff > 22
+            }
+        }
+
+        // Separable 3x3 dilation (radius=1) bridges highlight sparkles without merging distinct eyeballs
+        val dilH = BooleanArray(pw * ph)
+        for (y in 0 until ph) {
+            val rowOff = y * pw
+            for (x in 0 until pw) {
+                val left = if (x > 0) fg[rowOff + x - 1] else false
+                val mid = fg[rowOff + x]
+                val right = if (x + 1 < pw) fg[rowOff + x + 1] else false
+                dilH[rowOff + x] = left || mid || right
+            }
+        }
+        val connectedMask = BooleanArray(pw * ph)
+        for (y in 0 until ph) {
+            val rowOff = y * pw
+            val prevOff = if (y > 0) (y - 1) * pw else rowOff
+            val nextOff = if (y + 1 < ph) (y + 1) * pw else rowOff
+            for (x in 0 until pw) {
+                connectedMask[rowOff + x] = dilH[prevOff + x] || dilH[rowOff + x] || dilH[nextOff + x]
+            }
+        }
+
+        // BFS connected components, keeping tight bounds over undilated foreground pixels
+        val rawComponents = extractConnectedComponents(connectedMask, fg, pw, ph)
+        if (rawComponents.isEmpty()) {
+            return singleOrEmptyPlan(srcW, srcH, emptyList())
+        }
+
+        // Remove whole-canvas outer border frames and tiny specks before filtering
+        val nonFrame = rawComponents.filterNot { comp ->
+            val fillRatio = comp.area.toFloat() / (comp.width * comp.height).toFloat()
+            comp.width > pw * 0.88f && comp.height > ph * 0.88f && fillRatio < 0.16f
+        }
+        if (nonFrame.isEmpty()) {
+            return singleOrEmptyPlan(srcW, srcH, emptyList())
+        }
+
+        // Attempt valley projection split if touching shadows joined two adjacent eyes into one capsule
+        val splitAdjusted = ArrayList<ProxyComponent>(nonFrame.size * 2)
+        for (comp in nonFrame) {
+            splitAdjusted.addAll(tryValleySplitIfJoinedPair(comp, fg, pw))
+        }
+
+        val minProxyDim = max(4, (min(pw, ph) * 0.04f).roundToInt())
+        val plausibleCircular = splitAdjusted.filter { comp ->
+            val w = comp.width.toFloat()
+            val h = comp.height.toFloat()
+            val aspect = max(w, h) / min(w, h).coerceAtLeast(1f)
+            comp.width >= minProxyDim && comp.height >= minProxyDim && aspect <= 2.6f
+        }
+        if (plausibleCircular.isEmpty()) {
+            return singleOrEmptyPlan(srcW, srcH, emptyList())
+        }
+
+        val maxEyeArea = plausibleCircular.maxOf { it.area }
+        val filtered = plausibleCircular.filter { it.area >= max(9, (maxEyeArea * 0.24f).roundToInt()) }
+        if (filtered.size <= 1) {
+            val singleList = filtered.firstOrNull()?.let { comp ->
+                buildRegions(listOf(comp to (0 to 0)), srcW, srcH, pw, ph)
+            } ?: emptyList()
+            return singleOrEmptyPlan(srcW, srcH, singleList)
+        }
+
+        // Sort components in row-major reading order (top-to-bottom rows, left-to-right columns)
+        val sorted = sortReadingOrder(filtered)
+        val regions = buildRegions(sorted, srcW, srcH, pw, ph)
+
+        // Compute normalized visual fingerprints on original high-res raster for similarity matching
+        val fingerprints = regions.map { buildFingerprint(raster, it, usesAlphaMask, bgR, bgG, bgB) }
+        return buildSplitPlan(srcW, srcH, regions, fingerprints)
+    }
+
+    fun extractCropRaster(source: DecodedRaster, region: DetectedEyeRegion): DecodedRaster {
+        val cw = region.cropSize.coerceAtLeast(1).coerceAtMost(source.width)
+        val ch = region.cropSize.coerceAtLeast(1).coerceAtMost(source.height)
+        val out = IntArray(cw * ch)
+        for (y in 0 until ch) {
+            val sy = (region.cropTop + y).coerceIn(0, source.height - 1)
+            val srcOff = sy * source.width + region.cropLeft.coerceIn(0, source.width - 1)
+            val copyCount = min(cw, source.width - region.cropLeft.coerceIn(0, source.width - 1))
+            System.arraycopy(source.argbPixels, srcOff, out, y * cw, copyCount)
+        }
+        return DecodedRaster(width = cw, height = ch, argbPixels = out)
+    }
+
+    private fun estimateBorderBgColor(proxyPixels: IntArray, pw: Int, ph: Int): Triple<Int, Int, Int> {
+        val coords = listOf(
+            0 to 0, (pw - 1) to 0, 0 to (ph - 1), (pw - 1) to (ph - 1),
+            (pw / 2) to 0, (pw / 2) to (ph - 1), 0 to (ph / 2), (pw - 1) to (ph / 2)
+        )
+        val rs = IntArray(coords.size)
+        val gs = IntArray(coords.size)
+        val bs = IntArray(coords.size)
+        for (i in coords.indices) {
+            val (x, y) = coords[i]
+            val p = proxyPixels[y * pw + x]
+            rs[i] = (p ushr 16) and 0xFF
+            gs[i] = (p ushr 8) and 0xFF
+            bs[i] = p and 0xFF
+        }
+        rs.sort(); gs.sort(); bs.sort()
+        val mid = coords.size / 2
+        return Triple(rs[mid], gs[mid], bs[mid])
+    }
+
+    private fun extractConnectedComponents(
+        connectedMask: BooleanArray,
+        fg: BooleanArray,
+        pw: Int,
+        ph: Int
+    ): List<ProxyComponent> {
+        val visited = BooleanArray(pw * ph)
+        val queue = IntArray(pw * ph)
+        val result = ArrayList<ProxyComponent>()
+
+        for (start in connectedMask.indices) {
+            if (!connectedMask[start] || visited[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            visited[start] = true
+
+            var minX = pw
+            var maxX = -1
+            var minY = ph
+            var maxY = -1
+            var fgArea = 0
+
+            while (head < tail) {
+                val idx = queue[head++]
+                val x = idx % pw
+                val y = idx / pw
+
+                if (fg[idx]) {
+                    fgArea++
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+
+                if (x > 0) {
+                    val n = idx - 1
+                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                }
+                if (x + 1 < pw) {
+                    val n = idx + 1
+                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                }
+                if (y > 0) {
+                    val n = idx - pw
+                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                }
+                if (y + 1 < ph) {
+                    val n = idx + pw
+                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                }
+            }
+
+            if (fgArea > 0 && maxX >= minX && maxY >= minY) {
+                result.add(ProxyComponent(minX, maxX, minY, maxY, fgArea))
+            }
+        }
+        return result
+    }
+
+    private fun tryValleySplitIfJoinedPair(
+        comp: ProxyComponent,
+        fg: BooleanArray,
+        pw: Int
+    ): List<ProxyComponent> {
+        val w = comp.width
+        val h = comp.height
+        if (w > h * 1.68f && w >= 24) {
+            val colCounts = IntArray(w)
+            var peak = 0
+            for (dx in 0 until w) {
+                var c = 0
+                val x = comp.minX + dx
+                for (y in comp.minY..comp.maxY) {
+                    if (fg[y * pw + x]) c++
+                }
+                colCounts[dx] = c
+                if (c > peak) peak = c
+            }
+            val searchStart = (w * 0.34f).roundToInt()
+            val searchEnd = (w * 0.66f).roundToInt()
+            var minDx = -1
+            var minCount = Int.MAX_VALUE
+            for (dx in searchStart..searchEnd) {
+                if (colCounts[dx] < minCount) {
+                    minCount = colCounts[dx]
+                    minDx = dx
+                }
+            }
+            if (minDx in 1 until (w - 1) && minCount <= max(1, (peak * 0.22f).roundToInt())) {
+                val splitX = comp.minX + minDx
+                val left = tighterSubBounds(fg, pw, comp.minX, splitX - 1, comp.minY, comp.maxY)
+                val right = tighterSubBounds(fg, pw, splitX + 1, comp.maxX, comp.minY, comp.maxY)
+                if (left != null && right != null &&
+                    left.area >= comp.area * 0.25f && right.area >= comp.area * 0.25f
+                ) {
+                    return listOf(left, right)
+                }
+            }
+        } else if (h > w * 1.68f && h >= 24) {
+            val rowCounts = IntArray(h)
+            var peak = 0
+            for (dy in 0 until h) {
+                var c = 0
+                val y = comp.minY + dy
+                for (x in comp.minX..comp.maxX) {
+                    if (fg[y * pw + x]) c++
+                }
+                rowCounts[dy] = c
+                if (c > peak) peak = c
+            }
+            val searchStart = (h * 0.34f).roundToInt()
+            val searchEnd = (h * 0.66f).roundToInt()
+            var minDy = -1
+            var minCount = Int.MAX_VALUE
+            for (dy in searchStart..searchEnd) {
+                if (rowCounts[dy] < minCount) {
+                    minCount = rowCounts[dy]
+                    minDy = dy
+                }
+            }
+            if (minDy in 1 until (h - 1) && minCount <= max(1, (peak * 0.22f).roundToInt())) {
+                val splitY = comp.minY + minDy
+                val top = tighterSubBounds(fg, pw, comp.minX, comp.maxX, comp.minY, splitY - 1)
+                val bottom = tighterSubBounds(fg, pw, comp.minX, comp.maxX, splitY + 1, comp.maxY)
+                if (top != null && bottom != null &&
+                    top.area >= comp.area * 0.25f && bottom.area >= comp.area * 0.25f
+                ) {
+                    return listOf(top, bottom)
+                }
+            }
+        }
+        return listOf(comp)
+    }
+
+    private fun tighterSubBounds(
+        fg: BooleanArray,
+        pw: Int,
+        x0: Int,
+        x1: Int,
+        y0: Int,
+        y1: Int
+    ): ProxyComponent? {
+        val w = (x1 - x0 + 1).coerceAtLeast(1)
+        val h = (y1 - y0 + 1).coerceAtLeast(1)
+        val colCounts = IntArray(w)
+        val rowCounts = IntArray(h)
+        var peakCol = 0
+        var peakRow = 0
+        var area = 0
+        for (y in y0..y1) {
+            val off = y * pw
+            for (x in x0..x1) {
+                if (fg[off + x]) {
+                    area++
+                    colCounts[x - x0]++
+                    rowCounts[y - y0]++
+                }
+            }
+        }
+        if (area <= 0) return null
+        for (c in colCounts) if (c > peakCol) peakCol = c
+        for (r in rowCounts) if (r > peakRow) peakRow = r
+
+        // Trim thin connecting shadow stubs near cut boundaries (<18% of main body thickness)
+        val minCol = (peakCol * 0.18f).roundToInt().coerceAtLeast(1)
+        val minRow = (peakRow * 0.18f).roundToInt().coerceAtLeast(1)
+        var minX = x0
+        while (minX < x1 && colCounts[minX - x0] < minCol) minX++
+        var maxX = x1
+        while (maxX > minX && colCounts[maxX - x0] < minCol) maxX--
+        var minY = y0
+        while (minY < y1 && rowCounts[minY - y0] < minRow) minY++
+        var maxY = y1
+        while (maxY > minY && rowCounts[maxY - y0] < minRow) maxY--
+
+        var trimmedArea = 0
+        for (y in minY..maxY) {
+            val off = y * pw
+            for (x in minX..maxX) {
+                if (fg[off + x]) trimmedArea++
+            }
+        }
+        return if (trimmedArea > 0 && maxX >= minX && maxY >= minY) {
+            ProxyComponent(minX, maxX, minY, maxY, trimmedArea)
+        } else {
+            null
+        }
+    }
+
+    private fun sortReadingOrder(items: List<ProxyComponent>): List<Pair<ProxyComponent, Pair<Int, Int>>> {
+        val avgH = items.map { it.height }.average().toFloat().coerceAtLeast(1f)
+        val rowTol = avgH * 0.55f
+        val byY = items.sortedBy { it.centerY }
+
+        val rows = ArrayList<MutableList<ProxyComponent>>()
+        for (comp in byY) {
+            val targetRow = rows.lastOrNull()
+            if (targetRow == null) {
+                rows.add(mutableListOf(comp))
+            } else {
+                val rowMeanY = targetRow.map { it.centerY }.average().toFloat()
+                if (abs(comp.centerY - rowMeanY) <= rowTol) {
+                    targetRow.add(comp)
+                } else {
+                    rows.add(mutableListOf(comp))
+                }
+            }
+        }
+
+        val ordered = ArrayList<Pair<ProxyComponent, Pair<Int, Int>>>(items.size)
+        rows.forEachIndexed { rowIdx, row ->
+            row.sortBy { it.centerX }
+            row.forEachIndexed { colIdx, comp ->
+                ordered.add(comp to (rowIdx to colIdx))
+            }
+        }
+        return ordered
+    }
+
+    private fun buildRegions(
+        ordered: List<Pair<ProxyComponent, Pair<Int, Int>>>,
+        srcW: Int,
+        srcH: Int,
+        pw: Int,
+        ph: Int
+    ): List<DetectedEyeRegion> {
+        val sxScale = srcW.toFloat() / pw.toFloat()
+        val syScale = srcH.toFloat() / ph.toFloat()
+        val areaScale = sxScale * syScale
+
+        val srcBoxes = ordered.mapIndexed { idx, (c, rowCol) ->
+            val l = (c.minX * sxScale).roundToInt().coerceIn(0, srcW - 1)
+            val t = (c.minY * syScale).roundToInt().coerceIn(0, srcH - 1)
+            val r = ((c.maxX + 1) * sxScale).roundToInt().coerceIn(l + 1, srcW)
+            val b = ((c.maxY + 1) * syScale).roundToInt().coerceIn(t + 1, srcH)
+            val cx = (l + r) * 0.5f
+            val cy = (t + b) * 0.5f
+            Triple(intArrayOf(idx, l, t, r, b, rowCol.first, rowCol.second), cx to cy, (c.area * areaScale).roundToInt())
+        }
+
+        return srcBoxes.mapIndexed { idx, (ints, center, area) ->
+            val l = ints[1]
+            val t = ints[2]
+            val r = ints[3]
+            val b = ints[4]
+            val bw = r - l
+            val bh = b - t
+            val cx = center.first
+            val cy = center.second
+
+            var minNeighborDist = Float.MAX_VALUE
+            for (j in srcBoxes.indices) {
+                if (j == idx) continue
+                val other = srcBoxes[j].second
+                val d = hypot(cx - other.first, cy - other.second)
+                if (d < minNeighborDist) minNeighborDist = d
+            }
+
+            val desiredSide = max(bw, bh) * 1.08f
+            val neighborClamped = if (minNeighborDist < Float.MAX_VALUE) {
+                min(desiredSide, minNeighborDist * 0.94f)
+            } else {
+                desiredSide
+            }
+            val cropSide = neighborClamped.roundToInt()
+                .coerceAtLeast(min(bw, bh))
+                .coerceIn(1, min(srcW, srcH))
+
+            val half = cropSide * 0.5f
+            val cropL = (cx - half).roundToInt().coerceIn(0, (srcW - cropSide).coerceAtLeast(0))
+            val cropT = (cy - half).roundToInt().coerceIn(0, (srcH - cropSide).coerceAtLeast(0))
+
+            DetectedEyeRegion(
+                index = idx,
+                boundsLeft = l,
+                boundsTop = t,
+                boundsRight = r,
+                boundsBottom = b,
+                cropLeft = cropL,
+                cropTop = cropT,
+                cropSize = cropSide,
+                centerX = cx,
+                centerY = cy,
+                areaPixels = area,
+                rowIndex = ints[5],
+                colIndex = ints[6]
+            )
+        }
+    }
+
+    private fun buildFingerprint(
+        raster: DecodedRaster,
+        region: DetectedEyeRegion,
+        usesAlphaMask: Boolean,
+        bgR: Int,
+        bgG: Int,
+        bgB: Int
+    ): RegionFingerprint {
+        val patch = IntArray(PATCH_SIZE * PATCH_SIZE * 3)
+        val bw = (region.boundsRight - region.boundsLeft).coerceAtLeast(1)
+        val bh = (region.boundsBottom - region.boundsTop).coerceAtLeast(1)
+        val pixels = raster.argbPixels
+
+        var k = 0
+        for (py in 0 until PATCH_SIZE) {
+            val sy = (region.boundsTop + ((py + 0.5f) / PATCH_SIZE * bh)).toInt().coerceIn(0, raster.height - 1)
+            val rowOff = sy * raster.width
+            for (px in 0 until PATCH_SIZE) {
+                val sx = (region.boundsLeft + ((px + 0.5f) / PATCH_SIZE * bw)).toInt().coerceIn(0, raster.width - 1)
+                val argb = pixels[rowOff + sx]
+                val a = ((argb ushr 24) and 0xFF) / 255f
+                val rr = (argb ushr 16) and 0xFF
+                val gg = (argb ushr 8) and 0xFF
+                val bb = argb and 0xFF
+                // Composite onto uniform background so transparent & matte PNGs compare uniformly
+                patch[k++] = (rr * a + bgR * (1f - a)).roundToInt().coerceIn(0, 255)
+                patch[k++] = (gg * a + bgG * (1f - a)).roundToInt().coerceIn(0, 255)
+                patch[k++] = (bb * a + bgB * (1f - a)).roundToInt().coerceIn(0, 255)
+            }
+        }
+        val effectiveBg = if (usesAlphaMask) Triple(255, 255, 255) else Triple(bgR, bgG, bgB)
+        return RegionFingerprint(patch, effectiveBg.first, effectiveBg.second, effectiveBg.third)
+    }
+
+    private fun computeMatchScore(a: RegionFingerprint, b: RegionFingerprint, mirrorB: Boolean): Pair<Float, Float> {
+        var weightedDiff = 0f
+        var activeWeight = 0f
+        var activeCount = 0
+        var strongDiffCount = 0
+        val pa = a.patchPremulRgb
+        val pb = b.patchPremulRgb
+
+        for (y in 0 until PATCH_SIZE) {
+            for (x in 0 until PATCH_SIZE) {
+                val idxA = (y * PATCH_SIZE + x) * 3
+                val bx = if (mirrorB) (PATCH_SIZE - 1 - x) else x
+                val idxB = (y * PATCH_SIZE + bx) * 3
+
+                val ar = pa[idxA]; val ag = pa[idxA + 1]; val ab = pa[idxA + 2]
+                val br = pb[idxB]; val bg = pb[idxB + 1]; val bb = pb[idxB + 2]
+
+                val distA = max(abs(ar - a.bgR), max(abs(ag - a.bgG), abs(ab - a.bgB)))
+                val distB = max(abs(br - b.bgR), max(abs(bg - b.bgG), abs(bb - b.bgB)))
+                val isForeground = max(distA, distB) > 20
+                val w = if (isForeground) 1f else 0.1f
+
+                val maxChDiff = max(abs(ar - br), max(abs(ag - bg), abs(ab - bb)))
+                if (isForeground) {
+                    activeCount++
+                    if (maxChDiff > 44) strongDiffCount++
+                }
+
+                val rgbDiff = (abs(ar - br) + abs(ag - bg) + abs(ab - bb)) / (3f * 255f)
+                weightedDiff += rgbDiff * w
+                activeWeight += w
+            }
+        }
+        val meanSim = if (activeWeight <= 0f) 1f else (1f - (weightedDiff / activeWeight)).coerceIn(0f, 1f)
+        val strongDiffFraction = if (activeCount <= 0) 0f else strongDiffCount.toFloat() / activeCount.toFloat()
+        return meanSim to strongDiffFraction
+    }
+
+    private fun isSameEyeDesign(fps: List<RegionFingerprint>, idxA: Int, idxB: Int): Boolean {
+        val (simDirect, strongDirect) = computeMatchScore(fps[idxA], fps[idxB], mirrorB = false)
+        if (simDirect >= SIMILARITY_THRESHOLD && strongDirect <= MAX_STRONG_DIFF_FRACTION) return true
+        val (simMirror, strongMirror) = computeMatchScore(fps[idxA], fps[idxB], mirrorB = true)
+        return simMirror >= SIMILARITY_THRESHOLD && strongMirror <= MAX_STRONG_DIFF_FRACTION
+    }
+
+    private fun greedyDeduplicate(indices: List<Int>, fps: List<RegionFingerprint>): List<Int> {
+        val kept = ArrayList<Int>()
+        for (idx in indices) {
+            val dup = kept.any { rep -> isSameEyeDesign(fps, rep, idx) }
+            if (!dup) kept.add(idx)
+        }
+        return kept
+    }
+
+    private fun buildSplitPlan(
+        srcW: Int,
+        srcH: Int,
+        regions: List<DetectedEyeRegion>,
+        fps: List<RegionFingerprint>
+    ): EyeAutoSplitPlan {
+        val all = regions.indices.toList()
+        return when (regions.size) {
+            0, 1 -> singleOrEmptyPlan(srcW, srcH, regions)
+            2 -> {
+                val symmetric = isSameEyeDesign(fps, 0, 1)
+                if (symmetric) {
+                    EyeAutoSplitPlan(
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        topology = EyeSheetTopology.ONE_PAIR_SYMMETRIC,
+                        regions = regions,
+                        recommendedIndices = listOf(0),
+                        pairRepresentativeIndices = listOf(0, 1),
+                        allIndices = all,
+                        summaryTitle = "检测到 1 对（2 颗）同款眼珠",
+                        summaryDetail = "两颗为对称同款，推荐提取 1 颗纯净基准瞳（成对排版自动镜像成对），避免两颗挤入同一个圆框。"
+                    )
+                } else {
+                    EyeAutoSplitPlan(
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        topology = EyeSheetTopology.ONE_PAIR_ASYMMETRIC,
+                        regions = regions,
+                        recommendedIndices = listOf(0, 1),
+                        pairRepresentativeIndices = listOf(0, 1),
+                        allIndices = all,
+                        summaryTitle = "检测到 1 对（2 颗）异色/差异眼珠",
+                        summaryDetail = "左眼与右眼高光或虹膜存在差异，推荐切分为左+右 2 颗独立素材再排版。"
+                    )
+                }
+            }
+            4 -> {
+                // Pair 1 = (0, 1), Pair 2 = (2, 3) (supports both 2x2 grid and 1x4 horizontal/vertical strip)
+                val pair1MatchesPair2Direct = isSameEyeDesign(fps, 0, 2) && isSameEyeDesign(fps, 1, 3)
+                val pair1MatchesPair2Cross = isSameEyeDesign(fps, 0, 3) && isSameEyeDesign(fps, 1, 2)
+                val pairsIdentical = pair1MatchesPair2Direct || pair1MatchesPair2Cross
+
+                if (pairsIdentical) {
+                    val leftRightSymmetric = isSameEyeDesign(fps, 0, 1)
+                    val rec = if (leftRightSymmetric) listOf(0) else listOf(0, 1)
+                    val detail = if (leftRightSymmetric) {
+                        "检测到两对完全同款（共 4 颗），已智能去重折合为 1 对（提取 1 颗高清基准图，成对排版自动输出一对）。如需分别调控左右高光，也可提取第 1 对 [左+右]。"
+                    } else {
+                        "检测到两对重复的异色/定向对眼（共 4 颗），已自动去重折合为第 1 对（左+右 2 颗），省去重复废片。"
+                    }
+                    EyeAutoSplitPlan(
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        topology = EyeSheetTopology.TWO_PAIRS_IDENTICAL,
+                        regions = regions,
+                        recommendedIndices = rec,
+                        pairRepresentativeIndices = listOf(0, 1),
+                        allIndices = all,
+                        summaryTitle = "检测到 2 对（4 颗）重复眼珠 · 已自动变成 1 对",
+                        summaryDetail = detail
+                    )
+                } else {
+                    val rec1 = if (isSameEyeDesign(fps, 0, 1)) listOf(0) else listOf(0, 1)
+                    val rec2 = if (isSameEyeDesign(fps, 2, 3)) listOf(2) else listOf(2, 3)
+                    val rec = greedyDeduplicate(rec1 + rec2, fps)
+                    EyeAutoSplitPlan(
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        topology = EyeSheetTopology.TWO_PAIRS_DISTINCT,
+                        regions = regions,
+                        recommendedIndices = rec,
+                        pairRepresentativeIndices = listOf(0, 1),
+                        allIndices = all,
+                        summaryTitle = "检测到 2 对（4 颗）不同款式瞳孔",
+                        summaryDetail = "第 1 对与第 2 对配色不同，已自动对每对去重提取代表单瞳（推荐保留 ${rec.size} 款，亦可展开保留第 1 对或全部 4 颗）。"
+                    )
+                }
+            }
+            else -> {
+                val rec = greedyDeduplicate(all, fps)
+                EyeAutoSplitPlan(
+                    sourceWidth = srcW,
+                    sourceHeight = srcH,
+                    topology = EyeSheetTopology.MULTI_EYE_GRID,
+                    regions = regions,
+                    recommendedIndices = rec,
+                    pairRepresentativeIndices = if (regions.size >= 2) listOf(0, 1) else rec,
+                    allIndices = all,
+                    summaryTitle = "检测到 ${regions.size} 颗独立眼珠",
+                    summaryDetail = "已按视觉特征智能去重为 ${rec.size} 款独立眼珠，也可全部拆开导入。"
+                )
+            }
+        }
+    }
+
+    private fun singleOrEmptyPlan(
+        srcW: Int,
+        srcH: Int,
+        regions: List<DetectedEyeRegion>
+    ): EyeAutoSplitPlan {
+        val indices = regions.indices.toList()
+        return EyeAutoSplitPlan(
+            sourceWidth = srcW,
+            sourceHeight = srcH,
+            topology = EyeSheetTopology.SINGLE_OR_EMPTY,
+            regions = regions,
+            recommendedIndices = indices,
+            pairRepresentativeIndices = indices,
+            allIndices = indices,
+            summaryTitle = "单颗眼珠原图",
+            summaryDetail = "无需切分，直接进入排版。"
+        )
+    }
+
+    companion object {
+        private const val PATCH_SIZE = 20
+        private const val SIMILARITY_THRESHOLD = 0.87f
+        private const val MAX_STRONG_DIFF_FRACTION = 0.12f
+    }
+}

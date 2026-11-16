@@ -3,11 +3,15 @@ package com.bjd.iriscraft.feature.workspace
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -29,8 +33,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +57,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -69,12 +76,28 @@ import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.UnitConverter
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/** Mutable draw-phase viewport telemetry read by gestures without triggering recomposition. */
+@Stable
+private class SheetViewportMetrics {
+    var basePxPerMm: Float = 1f
+    var pxPerMm: Float = 1f
+    var originX: Float = 0f
+    var originY: Float = 0f
+    var width: Float = 0f
+    var height: Float = 0f
+    var sheetW: Float = 0f
+    var sheetH: Float = 0f
+}
 
 /**
  * 60-120fps Interactive zoomable, pannable print sheet canvas.
@@ -174,8 +197,8 @@ fun InteractiveSheetCanvas(
         )
     }
 
-    var lastPaperOrigin by remember { mutableStateOf(Offset.Zero) }
-    var lastPxPerMm by remember { mutableFloatStateOf(1f) }
+    val metrics = remember { SheetViewportMetrics() }
+    var flingJob by remember { mutableStateOf<Job?>(null) }
 
     // Keep latest references without restarting pointerInput mid-drag!
     val latestPage by rememberUpdatedState(page)
@@ -183,9 +206,38 @@ fun InteractiveSheetCanvas(
     val latestOnSelect by rememberUpdatedState(onSelectPlacedInstance)
     val latestOnNudge by rememberUpdatedState(onNudgePlacedInstance)
     val latestOnInteracting by rememberUpdatedState(onInteractingChange)
+    val latestStyle by rememberUpdatedState(style)
 
-    val zoomScale = zoomAnim.value
-    val panOffset = Offset(panXAnim.value, panYAnim.value)
+    // Only the zoom badge text subscribes to rounded integer %, keeping pan/zoom completely draw-phase only.
+    val zoomPercent by remember { derivedStateOf { (zoomAnim.value * 100f).roundToInt() } }
+
+    fun clampPanForZoom(rawPanX: Float, rawPanY: Float, targetZoom: Float): Offset {
+        val pageNow = latestPage
+        val sw = pageNow.widthMm * metrics.basePxPerMm * targetZoom
+        val sh = pageNow.heightMm * metrics.basePxPerMm * targetZoom
+        val maxX = (sw * 0.55f + metrics.width * 0.35f).coerceAtLeast(160f)
+        val maxY = (sh * 0.55f + metrics.height * 0.35f).coerceAtLeast(160f)
+        return Offset(rawPanX.coerceIn(-maxX, maxX), rawPanY.coerceIn(-maxY, maxY))
+    }
+
+    fun computeFocalZoomTarget(
+        focalScreen: Offset,
+        panDelta: Offset,
+        targetZoomRaw: Float
+    ): Triple<Float, Float, Float> {
+        val curZoom = zoomAnim.value.coerceAtLeast(0.01f)
+        val nextZoom = targetZoomRaw.coerceIn(0.45f, 4.5f)
+        if (metrics.width <= 0f || metrics.height <= 0f) {
+            return Triple(nextZoom, panXAnim.value + panDelta.x, panYAnim.value + panDelta.y)
+        }
+        val cxView = metrics.width * 0.5f
+        val cyView = metrics.height * 0.5f
+        val ratio = nextZoom / curZoom
+        val rawX = (focalScreen.x - cxView) + panDelta.x - (focalScreen.x - (cxView + panXAnim.value)) * ratio
+        val rawY = (focalScreen.y - cyView) + panDelta.y - (focalScreen.y - (cyView + panYAnim.value)) * ratio
+        val clamped = clampPanForZoom(rawX, rawY, nextZoom)
+        return Triple(nextZoom, clamped.x, clamped.y)
+    }
 
     Box(
         modifier = modifier
@@ -200,63 +252,209 @@ fun InteractiveSheetCanvas(
                     scaleY = layoutPulseAnim.value
                 }
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        latestOnInteracting(true)
-                        scope.launch {
-                            zoomAnim.snapTo((zoomAnim.value * zoom).coerceIn(0.45f, 4.5f))
-                            panXAnim.snapTo(panXAnim.value + pan.x)
-                            panYAnim.snapTo(panYAnim.value + pan.y)
-                        }.invokeOnCompletion {
-                            latestOnInteracting(false)
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        flingJob?.cancel()
+                        flingJob = null
+
+                        // Hit-test currently selected eye so dragging directly on it nudges the item instead of panning sheet
+                        val curPxPerMm = metrics.pxPerMm.coerceAtLeast(0.01f)
+                        val downMmX = (firstDown.position.x - metrics.originX) / curPxPerMm
+                        val downMmY = (firstDown.position.y - metrics.originY) / curPxPerMm
+                        val activeSelId = latestSelectedId
+                        var draggingSelectedId = if (activeSelId != null) {
+                            val selItem = latestPage.items.firstOrNull { it.instanceId == activeSelId && !it.deleted }
+                            if (selItem != null && hypot(
+                                    downMmX - selItem.effectiveCenterXMm,
+                                    downMmY - selItem.effectiveCenterYMm
+                                ) <= (selItem.printedWidthMm * 0.65f)
+                            ) {
+                                activeSelId
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+
+                        var pastSlop = false
+                        var zoomAccum = 1f
+                        var panAccum = Offset.Zero
+                        var usedMultiTouch = false
+                        var interactingSignaled = false
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = false)
+
+                            if (pressed.size >= 2) {
+                                usedMultiTouch = true
+                                draggingSelectedId = null
+                            }
+
+                            if (!pastSlop) {
+                                zoomAccum *= zoomChange
+                                panAccum += panChange
+                                val centroidSize = if (pressed.size >= 2) 120f else 0f
+                                val zoomMotion = kotlin.math.abs(1f - zoomAccum) * centroidSize
+                                val panMotion = panAccum.getDistance()
+                                if (pressed.size >= 2 && (zoomMotion > slop || panMotion > slop) || panMotion > slop) {
+                                    pastSlop = true
+                                }
+                            }
+
+                            if (pastSlop) {
+                                if (!interactingSignaled) {
+                                    interactingSignaled = true
+                                    latestOnInteracting(true)
+                                }
+                                if (pressed.size >= 2 || usedMultiTouch) {
+                                    val (nextZ, nextX, nextY) = computeFocalZoomTarget(
+                                        focalScreen = centroid,
+                                        panDelta = panChange,
+                                        targetZoomRaw = zoomAnim.value * zoomChange
+                                    )
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        zoomAnim.snapTo(nextZ)
+                                        panXAnim.snapTo(nextX)
+                                        panYAnim.snapTo(nextY)
+                                    }
+                                } else {
+                                    val single = pressed.first()
+                                    velocityTracker.addPosition(single.uptimeMillis, single.position)
+                                    val selDrag = draggingSelectedId
+                                    if (selDrag != null) {
+                                        val pxMm = metrics.pxPerMm
+                                        if (pxMm > 0.01f) {
+                                            latestOnNudge(selDrag, panChange.x / pxMm, panChange.y / pxMm)
+                                        }
+                                    } else {
+                                        val clamped = clampPanForZoom(
+                                            panXAnim.value + panChange.x,
+                                            panYAnim.value + panChange.y,
+                                            zoomAnim.value
+                                        )
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            panXAnim.snapTo(clamped.x)
+                                            panYAnim.snapTo(clamped.y)
+                                        }
+                                    }
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+
+                        if (pastSlop) {
+                            if (!usedMultiTouch && draggingSelectedId == null) {
+                                val vel = velocityTracker.calculateVelocity()
+                                if (hypot(vel.x, vel.y) > 110f) {
+                                    val pageNow = latestPage
+                                    val curZoom = zoomAnim.value
+                                    val sw = pageNow.widthMm * metrics.basePxPerMm * curZoom
+                                    val sh = pageNow.heightMm * metrics.basePxPerMm * curZoom
+                                    val maxX = (sw * 0.55f + metrics.width * 0.35f).coerceAtLeast(160f)
+                                    val maxY = (sh * 0.55f + metrics.height * 0.35f).coerceAtLeast(160f)
+                                    flingJob = scope.launch {
+                                        try {
+                                            panXAnim.updateBounds(-maxX, maxX)
+                                            panYAnim.updateBounds(-maxY, maxY)
+                                            val decaySpec = exponentialDecay<Float>(frictionMultiplier = 1.65f, absVelocityThreshold = 0.5f)
+                                            val jobX = launch { panXAnim.animateDecay(vel.x, decaySpec) }
+                                            val jobY = launch { panYAnim.animateDecay(vel.y, decaySpec) }
+                                            jobX.join()
+                                            jobY.join()
+                                        } finally {
+                                            panXAnim.updateBounds(null, null)
+                                            panYAnim.updateBounds(null, null)
+                                            latestOnInteracting(false)
+                                        }
+                                    }
+                                } else {
+                                    latestOnInteracting(false)
+                                }
+                            } else {
+                                latestOnInteracting(false)
+                            }
                         }
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { tapOffset ->
-                        val pxPerMm = lastPxPerMm
-                        val origin = lastPaperOrigin
-                        val tapMmX = (tapOffset.x - origin.x) / pxPerMm
-                        val tapMmY = (tapOffset.y - origin.y) / pxPerMm
-                        val hit = latestPage.items.lastOrNull { item ->
-                            !item.deleted && hypot(
-                                tapMmX - item.effectiveCenterXMm,
-                                tapMmY - item.effectiveCenterYMm
-                            ) <= (item.printedWidthMm * 0.58f)
-                        }
-                        if (hit != null) {
+                    detectTapGestures(
+                        onTap = { tapOffset ->
+                            val pxPerMm = metrics.pxPerMm.coerceAtLeast(0.01f)
+                            val tapMmX = (tapOffset.x - metrics.originX) / pxPerMm
+                            val tapMmY = (tapOffset.y - metrics.originY) / pxPerMm
+                            val hit = latestPage.items.lastOrNull { item ->
+                                !item.deleted && hypot(
+                                    tapMmX - item.effectiveCenterXMm,
+                                    tapMmY - item.effectiveCenterYMm
+                                ) <= (item.printedWidthMm * 0.6f)
+                            }
+                            if (hit != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            latestOnSelect(hit?.instanceId)
+                        },
+                        onDoubleTap = { tapOffset ->
+                            flingJob?.cancel()
+                            flingJob = null
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        latestOnSelect(hit?.instanceId)
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { latestOnInteracting(true) },
-                        onDragEnd = { latestOnInteracting(false) },
-                        onDragCancel = { latestOnInteracting(false) },
-                        onDrag = { change, dragAmount ->
-                            val selId = latestSelectedId ?: return@detectDragGestures
-                            val pxPerMm = lastPxPerMm
-                            if (pxPerMm > 0.01f) {
-                                change.consume()
-                                latestOnNudge(selId, dragAmount.x / pxPerMm, dragAmount.y / pxPerMm)
+                            val springSpec = StudioMotion.floatSpring(latestStyle)
+                            val (targetZ, targetX, targetY) = if (zoomAnim.value > 1.35f) {
+                                Triple(1f, 0f, 0f)
+                            } else {
+                                computeFocalZoomTarget(
+                                    focalScreen = tapOffset,
+                                    panDelta = Offset.Zero,
+                                    targetZoomRaw = 2.25f
+                                )
+                            }
+                            scope.launch {
+                                panXAnim.updateBounds(null, null)
+                                panYAnim.updateBounds(null, null)
+                                latestOnInteracting(true)
+                                try {
+                                    val j1 = launch { zoomAnim.animateTo(targetZ, springSpec) }
+                                    val j2 = launch { panXAnim.animateTo(targetX, springSpec) }
+                                    val j3 = launch { panYAnim.animateTo(targetY, springSpec) }
+                                    j1.join(); j2.join(); j3.join()
+                                } finally {
+                                    latestOnInteracting(false)
+                                }
                             }
                         }
                     )
                 }
         ) {
+            val zoomScale = zoomAnim.value
+            val panOffset = Offset(panXAnim.value, panYAnim.value)
             val rulerSize = 24.dp.toPx()
             val availW = (size.width - rulerSize * 1.6f).coerceAtLeast(100f)
             val availH = (size.height - rulerSize * 2.2f).coerceAtLeast(100f)
             val basePxPerMm = min(availW / page.widthMm, availH / page.heightMm) * 0.92f
             val pxPerMm = basePxPerMm * zoomScale
-            lastPxPerMm = pxPerMm
 
             val sheetW = page.widthMm * pxPerMm
             val sheetH = page.heightMm * pxPerMm
             val originX = (size.width - sheetW) * 0.5f + panOffset.x
             val originY = (size.height - sheetH) * 0.5f + panOffset.y
-            lastPaperOrigin = Offset(originX, originY)
+
+            metrics.basePxPerMm = basePxPerMm
+            metrics.pxPerMm = pxPerMm
+            metrics.originX = originX
+            metrics.originY = originY
+            metrics.width = size.width
+            metrics.height = size.height
+            metrics.sheetW = sheetW
+            metrics.sheetH = sheetH
 
             // Sheet shadow
             drawRect(
@@ -309,14 +507,23 @@ fun InteractiveSheetCanvas(
             for (item in page.items) {
                 if (item.deleted) continue
                 val asset = assetsById[item.assetId] ?: continue
-                val key = "${asset.id}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
-                val bmp = bitmapCache[key]
 
                 val cx = originX + item.effectiveCenterXMm * pxPerMm
                 val cy = originY + item.effectiveCenterYMm * pxPerMm
                 val wPx = item.printedWidthMm * pxPerMm
                 val hPx = item.printedHeightMm * pxPerMm
                 val bleedPx = config.guides.bleedMm * pxPerMm
+
+                // Viewport culling: skip off-screen items completely when zoomed in
+                val halfExtent = max(wPx, hPx) * 0.6f + bleedPx
+                if (cx + halfExtent < -20f || cx - halfExtent > size.width + 20f ||
+                    cy + halfExtent + 48f < -20f || cy - halfExtent > size.height + 20f
+                ) {
+                    continue
+                }
+
+                val key = "${asset.id}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
+                val bmp = bitmapCache[key]
 
                 if (bmp != null) {
                     if (item.rotationDeg != 0f || item.mirrorHorizontal) {
@@ -458,19 +665,43 @@ fun InteractiveSheetCanvas(
             ) {
                 IconButton(
                     onClick = {
+                        flingJob?.cancel()
+                        val (targetZ, targetX, targetY) = computeFocalZoomTarget(
+                            focalScreen = Offset(metrics.width * 0.5f, metrics.height * 0.5f),
+                            panDelta = Offset.Zero,
+                            targetZoomRaw = zoomAnim.value / 1.25f
+                        )
+                        val springSpec = StudioMotion.floatSpring(style)
                         scope.launch {
-                            zoomAnim.animateTo((zoomAnim.value / 1.2f).coerceAtLeast(0.45f), StudioMotion.floatSpring(style))
+                            panXAnim.updateBounds(null, null)
+                            panYAnim.updateBounds(null, null)
+                            val j1 = launch { zoomAnim.animateTo(targetZ, springSpec) }
+                            val j2 = launch { panXAnim.animateTo(targetX, springSpec) }
+                            val j3 = launch { panYAnim.animateTo(targetY, springSpec) }
+                            j1.join(); j2.join(); j3.join()
                         }
                     },
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(Icons.Rounded.Remove, contentDescription = "缩小", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
                 }
-                Text("${(zoomScale * 100).roundToInt()}%", fontSize = 11.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                Text("$zoomPercent%", fontSize = 11.sp, color = palette.textPrimary, fontWeight = FontWeight.Medium)
                 IconButton(
                     onClick = {
+                        flingJob?.cancel()
+                        val (targetZ, targetX, targetY) = computeFocalZoomTarget(
+                            focalScreen = Offset(metrics.width * 0.5f, metrics.height * 0.5f),
+                            panDelta = Offset.Zero,
+                            targetZoomRaw = zoomAnim.value * 1.25f
+                        )
+                        val springSpec = StudioMotion.floatSpring(style)
                         scope.launch {
-                            zoomAnim.animateTo((zoomAnim.value * 1.2f).coerceAtMost(4.5f), StudioMotion.floatSpring(style))
+                            panXAnim.updateBounds(null, null)
+                            panYAnim.updateBounds(null, null)
+                            val j1 = launch { zoomAnim.animateTo(targetZ, springSpec) }
+                            val j2 = launch { panXAnim.animateTo(targetX, springSpec) }
+                            val j3 = launch { panYAnim.animateTo(targetY, springSpec) }
+                            j1.join(); j2.join(); j3.join()
                         }
                     },
                     modifier = Modifier.size(32.dp)
@@ -479,10 +710,17 @@ fun InteractiveSheetCanvas(
                 }
                 IconButton(
                     onClick = {
+                        flingJob?.cancel()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch { zoomAnim.animateTo(1f, StudioMotion.floatSpring(style)) }
-                        scope.launch { panXAnim.animateTo(0f, StudioMotion.floatSpring(style)) }
-                        scope.launch { panYAnim.animateTo(0f, StudioMotion.floatSpring(style)) }
+                        val springSpec = StudioMotion.floatSpring(style)
+                        scope.launch {
+                            panXAnim.updateBounds(null, null)
+                            panYAnim.updateBounds(null, null)
+                            val j1 = launch { zoomAnim.animateTo(1f, springSpec) }
+                            val j2 = launch { panXAnim.animateTo(0f, springSpec) }
+                            val j3 = launch { panYAnim.animateTo(0f, springSpec) }
+                            j1.join(); j2.join(); j3.join()
+                        }
                     },
                     modifier = Modifier.size(32.dp)
                 ) {

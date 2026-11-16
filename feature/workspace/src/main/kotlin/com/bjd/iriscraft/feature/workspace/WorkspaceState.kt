@@ -1,10 +1,13 @@
 package com.bjd.iriscraft.feature.workspace
 
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeSourceType
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
+import com.bjd.iriscraft.core.model.PsdLayerNode
 import com.bjd.iriscraft.core.model.ShowcasePlan
+import com.bjd.iriscraft.core.psd.EyeAutoSplitPlan
 import com.bjd.iriscraft.core.psd.ParsedPsdDocument
 import java.io.File
 
@@ -12,6 +15,28 @@ data class PsdImportSession(
     val sourceFileName: String,
     val localTempPsdFile: File,
     val document: ParsedPsdDocument
+)
+
+data class DetectedEyeCandidate(
+    val index: Int,
+    val cropFile: File,
+    val widthPx: Int,
+    val heightPx: Int,
+    val isRecommended: Boolean,
+    val isPairRepresentative: Boolean
+)
+
+data class PendingMultiEyeSplit(
+    val sourceFileName: String,
+    val sourceType: EyeSourceType,
+    val unsplitFullFile: File,
+    val unsplitWidthPx: Int,
+    val unsplitHeightPx: Int,
+    val psdSourcePath: String?,
+    val psdLayers: List<PsdLayerNode>,
+    val psdGroupId: String? = null,
+    val plan: EyeAutoSplitPlan,
+    val candidates: List<DetectedEyeCandidate>
 )
 
 data class ExportResultFeedback(
@@ -33,6 +58,7 @@ data class WorkspaceUiState(
     val savedPresets: List<LayoutPresetTemplate> = emptyList(),
     val psdSession: PsdImportSession? = null,
     val pendingQuickImportAsset: EyeAsset? = null,
+    val pendingMultiEyeSplit: PendingMultiEyeSplit? = null,
     val editingAssetForFission: EyeAsset? = null,
     val hasManualFillStrategyOverride: Boolean = false,
     val layoutPulseNonce: Int = 0,

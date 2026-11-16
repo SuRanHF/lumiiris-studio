@@ -1,0 +1,163 @@
+package com.bjd.iriscraft.core.psd
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.hypot
+
+class EyeAutoSplitAnalyzerTest {
+
+    private val analyzer = EyeAutoSplitAnalyzer()
+
+    @Test
+    fun `detects single eye with detached catchlight sparkle as SINGLE_OR_EMPTY`() {
+        val w = 320
+        val h = 320
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(pixels, w, cx = 160, cy = 160, radius = 72, irisColor = 0xFF2E7BE6.toInt(), highlightLeft = true)
+        // Detached sparkle 2px outside sclera/iris
+        drawFilledCircle(pixels, w, cx = 160 + 75, cy = 160, radius = 3, color = 0xFF88AAFF.toInt())
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.SINGLE_OR_EMPTY, plan.topology)
+        assertEquals(1, plan.regions.size)
+        assertEquals(listOf(0), plan.recommendedIndices)
+    }
+
+    @Test
+    fun `detects 1 symmetric mirrored pair as ONE_PAIR_SYMMETRIC and recommends single base`() {
+        val w = 520
+        val h = 280
+        val pixels = IntArray(w * h) { 0x00000000 } // transparent canvas
+        drawSyntheticEye(pixels, w, cx = 140, cy = 140, radius = 70, irisColor = 0xFF3A82F6.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 380, cy = 140, radius = 70, irisColor = 0xFF3A82F6.toInt(), highlightLeft = false)
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.ONE_PAIR_SYMMETRIC, plan.topology)
+        assertEquals(2, plan.regions.size)
+        assertEquals(listOf(0), plan.recommendedIndices)
+        assertEquals(listOf(0, 1), plan.pairRepresentativeIndices)
+    }
+
+    @Test
+    fun `detects 2 identical pairs 2x2 and collapses 4 eyes into 1 clean pair representative`() {
+        val w = 560
+        val h = 560
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Pair 1 (top row)
+        drawSyntheticEye(pixels, w, cx = 150, cy = 150, radius = 72, irisColor = 0xFF6B4EFF.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 150, radius = 72, irisColor = 0xFF6B4EFF.toInt(), highlightLeft = false)
+        // Pair 2 (bottom row, duplicate pair)
+        drawSyntheticEye(pixels, w, cx = 150, cy = 410, radius = 72, irisColor = 0xFF6B4EFF.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 410, radius = 72, irisColor = 0xFF6B4EFF.toInt(), highlightLeft = false)
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.TWO_PAIRS_IDENTICAL, plan.topology)
+        assertEquals(4, plan.regions.size)
+        assertEquals(listOf(0), plan.recommendedIndices)
+        assertEquals(listOf(0, 1), plan.pairRepresentativeIndices)
+
+        val crop0 = analyzer.extractCropRaster(DecodedRaster(w, h, pixels), plan.regions[0])
+        assertTrue("Crop should remain crisp square", crop0.width == crop0.height && crop0.width >= 140)
+        // Must not overlap neighbor right eye center (410)
+        assertTrue(plan.regions[0].cropLeft + plan.regions[0].cropSize < 340)
+    }
+
+    @Test
+    fun `detects 2 duplicate heterochromia pairs and preserves L plus R pair`() {
+        val w = 560
+        val h = 560
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Pair 1: Blue + Amber
+        drawSyntheticEye(pixels, w, cx = 150, cy = 150, radius = 72, irisColor = 0xFF1E88E5.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 150, radius = 72, irisColor = 0xFFE53935.toInt(), highlightLeft = false)
+        // Pair 2: Blue + Amber duplicate
+        drawSyntheticEye(pixels, w, cx = 150, cy = 410, radius = 72, irisColor = 0xFF1E88E5.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 410, radius = 72, irisColor = 0xFFE53935.toInt(), highlightLeft = false)
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.TWO_PAIRS_IDENTICAL, plan.topology)
+        assertEquals(4, plan.regions.size)
+        assertEquals(listOf(0, 1), plan.recommendedIndices)
+    }
+
+    @Test
+    fun `detects 2 distinct colorway pairs and extracts 1 representative per pair`() {
+        val w = 560
+        val h = 560
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Pair 1: Ocean Blue
+        drawSyntheticEye(pixels, w, cx = 150, cy = 150, radius = 72, irisColor = 0xFF1565C0.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 150, radius = 72, irisColor = 0xFF1565C0.toInt(), highlightLeft = false)
+        // Pair 2: Crimson Sakura
+        drawSyntheticEye(pixels, w, cx = 150, cy = 410, radius = 72, irisColor = 0xFFD81B60.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 410, cy = 410, radius = 72, irisColor = 0xFFD81B60.toInt(), highlightLeft = false)
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.TWO_PAIRS_DISTINCT, plan.topology)
+        assertEquals(4, plan.regions.size)
+        assertEquals(listOf(0, 2), plan.recommendedIndices)
+    }
+
+    @Test
+    fun `valley split separates horizontally touching shadow pair into 2 regions`() {
+        val w = 440
+        val h = 240
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(pixels, w, cx = 140, cy = 120, radius = 64, irisColor = 0xFF00897B.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 300, cy = 120, radius = 64, irisColor = 0xFF00897B.toInt(), highlightLeft = true)
+        // Thin touching drop shadow bridge across middle
+        for (y in 118..122) {
+            for (x in 198..242) {
+                pixels[y * w + x] = 0xFFCCCCCC.toInt()
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(2, plan.regions.size)
+        assertEquals(EyeSheetTopology.ONE_PAIR_SYMMETRIC, plan.topology)
+    }
+
+    private fun drawSyntheticEye(
+        pixels: IntArray,
+        stride: Int,
+        cx: Int,
+        cy: Int,
+        radius: Int,
+        irisColor: Int,
+        highlightLeft: Boolean
+    ) {
+        // Dark limbal outer sclera border
+        drawFilledCircle(pixels, stride, cx, cy, radius, 0xFF444854.toInt())
+        // Inner soft sclera ring
+        drawFilledCircle(pixels, stride, cx, cy, (radius * 0.90f).toInt(), 0xFFE6EAF2.toInt())
+        // Rich colored iris
+        drawFilledCircle(pixels, stride, cx, cy, (radius * 0.68f).toInt(), irisColor)
+        // Pupil
+        drawFilledCircle(pixels, stride, cx, cy, (radius * 0.28f).toInt(), 0xFF0D0F14.toInt())
+        // Mirrored highlight dot
+        val hlX = if (highlightLeft) cx - (radius * 0.25f).toInt() else cx + (radius * 0.25f).toInt()
+        val hlY = cy - (radius * 0.25f).toInt()
+        drawFilledCircle(pixels, stride, hlX, hlY, (radius * 0.14f).toInt().coerceAtLeast(3), 0xFFFFFFFF.toInt())
+    }
+
+    private fun drawFilledCircle(
+        pixels: IntArray,
+        stride: Int,
+        cx: Int,
+        cy: Int,
+        radius: Int,
+        color: Int
+    ) {
+        val h = pixels.size / stride
+        for (y in (cy - radius)..(cy + radius)) {
+            if (y !in 0 until h) continue
+            for (x in (cx - radius)..(cx + radius)) {
+                if (x !in 0 until stride) continue
+                if (hypot((x - cx).toFloat(), (y - cy).toFloat()) <= radius) {
+                    pixels[y * stride + x] = color
+                }
+            }
+        }
+    }
+}

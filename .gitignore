@@ -11,6 +11,7 @@ build/
 *.aab
 *.keystore
 *.jks
+backups/
 server-reference/.venv/
 server-reference/__pycache__/
 server-reference/uploads/

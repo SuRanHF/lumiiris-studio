@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bjd.iriscraft.core.designsystem.FloatingNavItem
+import com.bjd.iriscraft.core.designsystem.GlassSuspensionController
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioAmbientBackdrop
 import com.bjd.iriscraft.core.designsystem.StudioFloatingBottomBar
@@ -57,8 +58,7 @@ class MainActivity : ComponentActivity() {
             val prefs by container.prefsStore.preferences.collectAsStateWithLifecycle(
                 initialValue = com.bjd.iriscraft.core.model.AppPreferencesModel()
             )
-            var isCanvasInteracting by remember { mutableStateOf(false) }
-            var isTabTransitioning by remember { mutableStateOf(false) }
+            val glassSuspension = remember { GlassSuspensionController() }
 
             val workspaceVm: WorkspaceViewModel = viewModel(
                 factory = object : ViewModelProvider.Factory {
@@ -91,14 +91,13 @@ class MainActivity : ComponentActivity() {
             StudioThemeWrapper(
                 uiStyle = prefs.uiStyle,
                 colorMode = prefs.colorMode,
-                suspendHeavyGlass = isCanvasInteracting || isTabTransitioning
+                glassSuspension = glassSuspension
             ) {
                 MainShell(
                     workspaceVm = workspaceVm,
                     settingsVm = settingsVm,
                     autoCheckOnLaunch = prefs.autoCheckUpdateOnLaunch,
-                    onCanvasInteractingChange = { isCanvasInteracting = it },
-                    onTabTransitioningChange = { isTabTransitioning = it }
+                    glassSuspension = glassSuspension
                 )
             }
         }
@@ -110,8 +109,7 @@ private fun MainShell(
     workspaceVm: WorkspaceViewModel,
     settingsVm: SettingsViewModel,
     autoCheckOnLaunch: Boolean,
-    onCanvasInteractingChange: (Boolean) -> Unit,
-    onTabTransitioningChange: (Boolean) -> Unit
+    glassSuspension: GlassSuspensionController
 ) {
     val workspaceState by workspaceVm.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
@@ -119,9 +117,9 @@ private fun MainShell(
     var currentTab by remember { mutableStateOf("workspace") }
 
     LaunchedEffect(currentTab) {
-        onTabTransitioningChange(true)
-        delay(280)
-        onTabTransitioningChange(false)
+        glassSuspension.isSuspended = true
+        delay(240)
+        glassSuspension.isSuspended = false
     }
 
     LaunchedEffect(autoCheckOnLaunch) {
@@ -170,7 +168,7 @@ private fun MainShell(
                             currentTab = "showcase"
                         },
                         bottomBarInsetPadding = bottomDockHeight,
-                        onCanvasInteractingChange = onCanvasInteractingChange
+                        onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )
                     "showcase" -> ShowcaseScreen(
                         state = workspaceState,

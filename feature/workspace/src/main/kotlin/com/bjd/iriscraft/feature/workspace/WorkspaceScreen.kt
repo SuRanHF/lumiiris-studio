@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
@@ -441,6 +442,14 @@ fun WorkspaceScreen(
         }
     }
 
+    state.pendingMultiEyeSplit?.let { multiSplit ->
+        MultiEyeSplitDialog(
+            split = multiSplit,
+            onDismissKeepUnsplit = viewModel::dismissMultiEyeSplitKeepUnsplit,
+            onApplySelection = viewModel::applyMultiEyeSplitSelection
+        )
+    }
+
     state.pendingQuickImportAsset?.let { importedAsset ->
         QuickImportConfirmDialog(
             asset = importedAsset,
@@ -527,6 +536,13 @@ private fun AssetThumbnailCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    val thumbReq = remember(asset.localBitmapPath) {
+        ImageRequest.Builder(context)
+            .data(File(asset.localBitmapPath))
+            .size(144)
+            .build()
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = palette.cardBackground,
@@ -544,7 +560,7 @@ private fun AssetThumbnailCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = File(asset.localBitmapPath),
+                model = thumbReq,
                 contentDescription = asset.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -586,6 +602,13 @@ private fun CompactPhoneAssetPill(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    val pillThumbReq = remember(asset.localBitmapPath) {
+        ImageRequest.Builder(context)
+            .data(File(asset.localBitmapPath))
+            .size(128)
+            .build()
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = palette.cardBackground,
@@ -603,7 +626,7 @@ private fun CompactPhoneAssetPill(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AsyncImage(
-                model = File(asset.localBitmapPath),
+                model = pillThumbReq,
                 contentDescription = asset.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(34.dp).clip(CircleShape)

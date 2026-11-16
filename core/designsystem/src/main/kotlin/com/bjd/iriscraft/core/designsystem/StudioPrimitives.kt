@@ -2,7 +2,6 @@ package com.bjd.iriscraft.core.designsystem
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -12,7 +11,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -576,25 +575,29 @@ fun <T> StudioSegmentedSelector(
     } else {
         val outerShape = RoundedCornerShape(12.dp)
         val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
-        BoxWithConstraints(
+        var innerWidthPx by remember { mutableIntStateOf(0) }
+        val animatedIndex by animateFloatAsState(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = StudioMotion.floatSpring(style),
+            label = "segThumbFloat"
+        )
+        Box(
             modifier = modifier
                 .fillMaxWidth()
                 .height(38.dp)
                 .clip(outerShape)
                 .background(palette.surfaceElevated)
                 .padding(3.dp)
+                .onSizeChanged { innerWidthPx = it.width }
         ) {
-            val slotW = maxWidth / options.size
-            val thumbOffset by animateDpAsState(
-                targetValue = slotW * selectedIndex,
-                animationSpec = StudioMotion.dpSpring(style),
-                label = "segThumbOffset"
-            )
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .width(slotW)
+                    .fillMaxWidth(1f / options.size)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        val slotPx = innerWidthPx.toFloat() / options.size.coerceAtLeast(1)
+                        translationX = slotPx * animatedIndex
+                    }
                     .clip(RoundedCornerShape(9.dp))
                     .background(palette.cardBackground)
             )

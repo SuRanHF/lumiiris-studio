@@ -93,7 +93,7 @@ fun SettingsScreen(
             }
 
             // 1. UI Design System Switcher
-            StudioCard(title = "界面风格自由切换（全部内置，悬浮底栏）") {
+            StudioCard(title = "界面风格自由切换（四套原生系统质感）") {
                 UiDesignStyle.entries.forEach { style ->
                     val active = style == state.preferences.uiStyle
                     Row(
