@@ -1,0 +1,15 @@
+{
+  "notices": [
+    {
+      "id": "welcome_20261116",
+      "title": "欢迎使用瞳排工坊 (IrisCraft)",
+      "body": "支持导入 PNG/PSD 一键排好 BJD 眼珠打印纸与展示色卡！打印店建议直接导出 PDF 锁定物理毫米尺寸。",
+      "priority": "NORMAL",
+      "actionLabel": "开始排版",
+      "actionUrl": null,
+      "showAsModalOnStartup": true,
+      "publishedAt": "2026-11-16T22:00:00+08:00",
+      "expiresAt": null
+    }
+  ]
+}

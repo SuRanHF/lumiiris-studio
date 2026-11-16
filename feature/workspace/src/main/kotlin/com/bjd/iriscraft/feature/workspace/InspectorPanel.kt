@@ -1,0 +1,391 @@
+package com.bjd.iriscraft.feature.workspace
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioCard
+import com.bjd.iriscraft.core.designsystem.StudioChip
+import com.bjd.iriscraft.core.designsystem.StudioColorSwatchRow
+import com.bjd.iriscraft.core.designsystem.StudioDropdownRow
+import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
+import com.bjd.iriscraft.core.designsystem.StudioSliderRow
+import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
+import com.bjd.iriscraft.core.model.ArrangementMode
+import com.bjd.iriscraft.core.model.CutLineStyle
+import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.LayoutConfig
+import com.bjd.iriscraft.core.model.LayoutPresetTemplate
+import com.bjd.iriscraft.core.model.LayoutStatistics
+import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.PaperPresets
+import com.bjd.iriscraft.core.model.UnitConverter
+import com.bjd.iriscraft.core.model.UnitType
+import com.bjd.iriscraft.core.model.WorkMode
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun InspectorPanel(
+    config: LayoutConfig,
+    statistics: LayoutStatistics,
+    savedPresets: List<LayoutPresetTemplate>,
+    onUpdateConfig: (Boolean, (LayoutConfig) -> LayoutConfig) -> Unit,
+    onOneClickLayout: () -> Unit,
+    onSavePreset: (String) -> Unit,
+    onApplyPreset: (LayoutPresetTemplate) -> Unit,
+    onSaveProject: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStudioPalette.current
+    var sectionTab by remember { mutableIntStateOf(0) } // 0=纸张间距, 1=光学辅线, 2=统计预设
+    var newPresetName by remember { mutableStateOf("") }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Mode switcher (Print vs Showcase)
+        StudioSegmentedSelector(
+            options = WorkMode.entries,
+            selected = config.workMode,
+            labelOf = { it.displayName },
+            onSelect = { mode -> onUpdateConfig(false) { it.copy(workMode = mode) } }
+        )
+
+        StudioSegmentedSelector(
+            options = listOf(0, 1, 2),
+            selected = sectionTab,
+            labelOf = {
+                when (it) {
+                    0 -> "排版与宽距"
+                    1 -> "光学与辅线"
+                    else -> "预设与统计"
+                }
+            },
+            onSelect = { sectionTab = it }
+        )
+
+        AnimatedContent(
+            targetState = sectionTab,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "inspectorTab"
+        ) { activeTab ->
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (activeTab) {
+                    0 -> {
+                StudioCard(title = "纸张与单位") {
+                    StudioDropdownRow(
+                        title = "纸张规格",
+                        selectedLabel = PaperPresets.byId(config.paperPresetId).name,
+                        options = PaperPresets.all,
+                        optionLabel = { it.name },
+                        onSelect = { p ->
+                            onUpdateConfig(false) {
+                                it.copy(
+                                    paperPresetId = p.id,
+                                    paperWidthMm = if (p.id == "custom") it.paperWidthMm else p.widthMm,
+                                    paperHeightMm = if (p.id == "custom") it.paperHeightMm else p.heightMm
+                                )
+                            }
+                        }
+                    )
+
+                    if (config.paperPresetId == PaperPresets.CUSTOM.id) {
+                        StudioSliderRow(
+                            label = "自定义宽度",
+                            valueText = UnitConverter.formatValue(config.paperWidthMm, config.displayUnit, config.dpi),
+                            value = config.paperWidthMm,
+                            valueRange = 50f..450f,
+                            onValueChange = { w -> onUpdateConfig(false) { it.copy(paperWidthMm = w) } }
+                        )
+                        StudioSliderRow(
+                            label = "自定义高度",
+                            valueText = UnitConverter.formatValue(config.paperHeightMm, config.displayUnit, config.dpi),
+                            value = config.paperHeightMm,
+                            valueRange = 50f..600f,
+                            onValueChange = { h -> onUpdateConfig(false) { it.copy(paperHeightMm = h) } }
+                        )
+                    }
+
+                    StudioSegmentedSelector(
+                        options = listOf(UnitType.MM, UnitType.CM, UnitType.PX),
+                        selected = config.displayUnit,
+                        labelOf = { it.suffix },
+                        onSelect = { u -> onUpdateConfig(false) { it.copy(displayUnit = u) } }
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    StudioSwitchRow(
+                        title = "横向纸张",
+                        checked = config.landscapePaper,
+                        onCheckedChange = { l -> onUpdateConfig(false) { it.copy(landscapePaper = l) } }
+                    )
+
+                    StudioDropdownRow(
+                        title = "导出分辨率 (DPI)",
+                        selectedLabel = "${config.dpi} DPI",
+                        options = listOf(150, 300, 450, 600),
+                        optionLabel = { "$it DPI" },
+                        onSelect = { d -> onUpdateConfig(false) { it.copy(dpi = d) } }
+                    )
+
+                    StudioColorSwatchRow(
+                        label = "纸张背景色（支持透明）",
+                        colorArgb = config.backgroundColorArgb,
+                        onColorSelected = { col -> onUpdateConfig(false) { it.copy(backgroundColorArgb = col) } }
+                    )
+                }
+
+                StudioCard(title = "排列方式与宽距间距") {
+                    StudioSegmentedSelector(
+                        options = ArrangementMode.entries,
+                        selected = config.arrangementMode,
+                        labelOf = { it.displayName },
+                        onSelect = { a -> onUpdateConfig(false) { it.copy(arrangementMode = a) } }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    StudioSegmentedSelector(
+                        options = LayoutUnitMode.entries,
+                        selected = config.unitMode,
+                        labelOf = { it.displayName },
+                        onSelect = { u -> onUpdateConfig(false) { it.copy(unitMode = u) } }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    StudioSegmentedSelector(
+                        options = FillStrategy.entries,
+                        selected = config.fillStrategy,
+                        labelOf = { it.displayName },
+                        onSelect = { f -> onUpdateConfig(true) { it.copy(fillStrategy = f) } }
+                    )
+
+                    StudioSliderRow(
+                        label = "横向宽距（列间距）",
+                        valueText = UnitConverter.formatValue(config.horizontalGapMm, config.displayUnit, config.dpi),
+                        value = config.horizontalGapMm,
+                        valueRange = 0f..25f,
+                        onValueChange = { g -> onUpdateConfig(false) { it.copy(horizontalGapMm = g) } }
+                    )
+                    StudioSliderRow(
+                        label = "纵向行距",
+                        valueText = UnitConverter.formatValue(config.verticalGapMm, config.displayUnit, config.dpi),
+                        value = config.verticalGapMm,
+                        valueRange = 0f..25f,
+                        onValueChange = { g -> onUpdateConfig(false) { it.copy(verticalGapMm = g) } }
+                    )
+                    if (config.unitMode == LayoutUnitMode.PAIR) {
+                        StudioSliderRow(
+                            label = "成对左右眼内间距",
+                            valueText = UnitConverter.formatValue(config.pairInnerGapMm, config.displayUnit, config.dpi),
+                            value = config.pairInnerGapMm,
+                            valueRange = 0f..15f,
+                            onValueChange = { g -> onUpdateConfig(false) { it.copy(pairInnerGapMm = g) } }
+                        )
+                        StudioSwitchRow(
+                            title = "右眼自动水平镜像",
+                            checked = config.pairRightEyeMirror,
+                            onCheckedChange = { m -> onUpdateConfig(false) { it.copy(pairRightEyeMirror = m) } }
+                        )
+                    }
+
+                    StudioSliderRow(
+                        label = "四边安全边距",
+                        valueText = UnitConverter.formatValue(config.margins.left, config.displayUnit, config.dpi),
+                        value = config.margins.left,
+                        valueRange = 0f..30f,
+                        onValueChange = { m ->
+                            onUpdateConfig(false) {
+                                it.copy(margins = it.margins.copy(top = m, left = m, right = m, bottom = maxOf(m, 10f)))
+                            }
+                        }
+                    )
+
+                    StudioSwitchRow(
+                        title = "放不下时自动分页",
+                        subtitle = "关闭则保留单页并提示溢出数量",
+                        checked = config.autoMultiPage,
+                        onCheckedChange = { mp -> onUpdateConfig(false) { it.copy(autoMultiPage = mp) } }
+                    )
+                }
+            }
+
+            1 -> {
+                StudioCard(title = "BJD 玻璃/滴胶折射补偿") {
+                    StudioSwitchRow(
+                        title = "启用光学放大补偿",
+                        subtitle = "玻璃片盖上会显大，开启后打印自动按倍率缩印",
+                        checked = config.opticalCompensation.enabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(opticalCompensation = it.opticalCompensation.copy(enabled = en)) }
+                        }
+                    )
+                    if (config.opticalCompensation.enabled) {
+                        val mag = config.opticalCompensation.magnificationFactor
+                        val samplePrinted = 14f / mag
+                        StudioSliderRow(
+                            label = "玻璃放大倍率",
+                            valueText = "${"%.2f".format(mag)}x (14mm→${"%.2f".format(samplePrinted)}mm)",
+                            value = mag,
+                            valueRange = 0.85f..1.35f,
+                            onValueChange = { f ->
+                                onUpdateConfig(false) { it.copy(opticalCompensation = it.opticalCompensation.copy(magnificationFactor = f)) }
+                            }
+                        )
+                    }
+                }
+
+                StudioCard(title = "裁剪与印刷辅助线") {
+                    StudioSwitchRow(
+                        title = "外围裁切圆框",
+                        checked = config.guides.cutCircleEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(cutCircleEnabled = en)) }
+                        }
+                    )
+                    if (config.guides.cutCircleEnabled) {
+                        StudioSegmentedSelector(
+                            options = CutLineStyle.entries,
+                            selected = config.guides.cutCircleStyle,
+                            labelOf = { it.displayName },
+                            onSelect = { s -> onUpdateConfig(false) { it.copy(guides = it.guides.copy(cutCircleStyle = s)) } }
+                        )
+                        StudioColorSwatchRow(
+                            label = "裁切线颜色",
+                            colorArgb = config.guides.cutCircleColorArgb,
+                            onColorSelected = { c -> onUpdateConfig(false) { it.copy(guides = it.guides.copy(cutCircleColorArgb = c)) } }
+                        )
+                    }
+                    StudioSwitchRow(
+                        title = "外径 / 虹膜双参考环（仅预览）",
+                        checked = config.guides.irisGuideEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(irisGuideEnabled = en)) }
+                        }
+                    )
+                    StudioSwitchRow(
+                        title = "圆心十字准星",
+                        subtitle = "方便圆规刀或打孔冲子对准圆心",
+                        checked = config.guides.crosshairEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(crosshairEnabled = en)) }
+                        }
+                    )
+                    StudioSliderRow(
+                        label = "外扩出血位 (Bleed)",
+                        valueText = "${"%.1f".format(config.guides.bleedMm)} mm",
+                        value = config.guides.bleedMm,
+                        valueRange = 0f..3f,
+                        onValueChange = { b -> onUpdateConfig(false) { it.copy(guides = it.guides.copy(bleedMm = b)) } }
+                    )
+                    StudioSwitchRow(
+                        title = "打印尺寸与编号小字",
+                        checked = config.guides.labelEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(labelEnabled = en)) }
+                        }
+                    )
+                    StudioSwitchRow(
+                        title = "底部打印机校色测试条",
+                        checked = config.guides.colorCalibrationBarEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(colorCalibrationBarEnabled = en)) }
+                        }
+                    )
+                }
+            }
+
+            else -> {
+                StudioCard(title = "当前排版统计") {
+                    Text("有效眼珠总数：${statistics.totalActiveItems} 颗（${statistics.totalPairs} 对）", color = palette.textPrimary, fontSize = 13.sp)
+                    Text("页数：${statistics.pageCount} 页 · 纸张面积利用率：${"%.1f".format(statistics.areaUtilizationPercent)}%", color = palette.textSecondary, fontSize = 12.sp)
+                    if (statistics.overflowCount > 0) {
+                        Text(
+                            "⚠ 有 ${statistics.overflowCount} 组超出当前页未能排入",
+                            color = androidx.compose.ui.graphics.Color(0xFFEF4444),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    StudioPrimaryButton(
+                        text = "保存当前工程草稿",
+                        secondary = true,
+                        onClick = onSaveProject,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                StudioCard(title = "常用参数预设模板") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newPresetName,
+                            onValueChange = { newPresetName = it },
+                            placeholder = { Text("例如：A4 14mm 玻璃眼") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "存预设",
+                            onClick = {
+                                onSavePreset(newPresetName)
+                                newPresetName = ""
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (savedPresets.isEmpty()) {
+                        Text("暂无已保存的预设模板", color = palette.textSecondary, fontSize = 12.sp)
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            savedPresets.forEach { preset ->
+                                StudioChip(
+                                    label = preset.name,
+                                    selected = false,
+                                    onClick = { onApplyPreset(preset) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+            }
+        }
+
+        StudioPrimaryButton(
+            text = "一键排好",
+            onClick = onOneClickLayout,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}

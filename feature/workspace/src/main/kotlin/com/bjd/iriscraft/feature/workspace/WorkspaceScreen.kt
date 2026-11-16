@@ -1,0 +1,620 @@
+package com.bjd.iriscraft.feature.workspace
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import coil3.compose.AsyncImage
+import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.designsystem.StudioTopBar
+import com.bjd.iriscraft.core.designsystem.studioBounceClick
+import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.WorkMode
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WorkspaceScreen(
+    state: WorkspaceUiState,
+    viewModel: WorkspaceViewModel,
+    onNavigateToShowcase: () -> Unit,
+    bottomBarInsetPadding: PaddingValues,
+    onCanvasInteractingChange: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val palette = LocalStudioPalette.current
+
+    var showPhoneInspectorSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) viewModel.importFilesFromUris(uris)
+    }
+
+    val launchImport = {
+        filePicker.launch(
+            arrayOf(
+                "image/*",
+                "application/octet-stream",
+                "image/vnd.adobe.photoshop",
+                "application/x-photoshop"
+            )
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+    ) {
+        StudioTopBar(
+            title = "瞳排工坊",
+            subtitle = "${state.config.workMode.displayName} · ${state.plan.statistics.totalActiveItems}颗 / ${state.plan.statistics.pageCount}页",
+            actions = {
+                IconButton(onClick = launchImport) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "导入图片或PSD", tint = palette.primary)
+                }
+                IconButton(onClick = { showExportSheet = true }) {
+                    Icon(Icons.Rounded.IosShare, contentDescription = "导出与打印", tint = palette.primary)
+                }
+            }
+        )
+
+        AnimatedVisibility(
+            visible = !state.statusMessage.isNullOrBlank(),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            if (!state.statusMessage.isNullOrBlank()) {
+                Surface(
+                    color = palette.primary.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            state.statusMessage,
+                            color = palette.primary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { viewModel.clearStatusMessage() }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val isTabletExpanded = maxWidth >= 760.dp
+
+            val currentPage = state.plan.pages.getOrNull(state.currentPageIndex)
+                ?: state.plan.pages.first()
+
+            if (isTabletExpanded) {
+                // Tablet / Landscape Adaptive 3-Pane Studio Workbench
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = bottomBarInsetPadding.calculateBottomPadding())
+                ) {
+                    // Left Asset Library Strip
+                    Column(
+                        modifier = Modifier
+                            .width(196.dp)
+                            .fillMaxHeight()
+                            .background(palette.background)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StudioPrimaryButton(
+                            text = "+ 导入 PNG/PSD",
+                            onClick = launchImport,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(state.assets, key = { it.id }) { asset ->
+                                AssetThumbnailCard(
+                                    asset = asset,
+                                    selected = asset.id == state.selectedAssetId,
+                                    onSelect = { viewModel.selectAsset(asset.id) },
+                                    onEdit = { viewModel.openFissionEditor(asset) },
+                                    onRemove = { viewModel.removeAsset(asset.id) },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
+                    }
+
+                    // Center Interactive Canvas
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        InteractiveSheetCanvas(
+                            page = currentPage,
+                            totalPages = state.plan.pages.size,
+                            assets = state.assets,
+                            config = state.config,
+                            selectedPlacedInstanceId = state.selectedPlacedInstanceId,
+                            layoutPulseNonce = state.layoutPulseNonce,
+                            onSelectPlacedInstance = viewModel::selectPlacedInstance,
+                            onNudgePlacedInstance = viewModel::nudgePlacedItem,
+                            onDeletePlacedInstance = viewModel::deletePlacedItem,
+                            onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                            onPageChange = viewModel::selectPage,
+                            onInteractingChange = onCanvasInteractingChange
+                        )
+                        if (state.config.workMode == WorkMode.SHOWCASE) {
+                            Surface(
+                                color = palette.primary,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(14.dp)
+                                    .clickable { onNavigateToShowcase() }
+                            ) {
+                                Text(
+                                    "前往展示色卡预览 →",
+                                    color = palette.onPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Right Inspector Panel
+                    InspectorPanel(
+                        config = state.config,
+                        statistics = state.plan.statistics,
+                        savedPresets = state.savedPresets,
+                        onUpdateConfig = viewModel::updateConfig,
+                        onOneClickLayout = viewModel::runOneClickLayout,
+                        onSavePreset = viewModel::saveCurrentAsPreset,
+                        onApplyPreset = viewModel::applyPreset,
+                        onSaveProject = { viewModel.saveCurrentProject() },
+                        modifier = Modifier
+                            .width(330.dp)
+                            .fillMaxHeight()
+                            .background(palette.background)
+                    )
+                }
+            } else {
+                // Phone / Portrait Compact Workbench
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Horizontal compact asset strip
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.primary.copy(alpha = 0.14f),
+                                modifier = Modifier.clickable(onClick = launchImport)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = palette.primary)
+                                    Text("导入图/PSD", fontSize = 10.sp, color = palette.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        items(state.assets, key = { it.id }) { asset ->
+                            CompactPhoneAssetPill(
+                                asset = asset,
+                                selected = asset.id == state.selectedAssetId,
+                                onSelect = { viewModel.selectAsset(asset.id) },
+                                onEdit = { viewModel.openFissionEditor(asset) },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
+
+                    // Canvas with quick floating parameter & one-click layout capsule above FloatingBottomBar
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        InteractiveSheetCanvas(
+                            page = currentPage,
+                            totalPages = state.plan.pages.size,
+                            assets = state.assets,
+                            config = state.config,
+                            selectedPlacedInstanceId = state.selectedPlacedInstanceId,
+                            layoutPulseNonce = state.layoutPulseNonce,
+                            onSelectPlacedInstance = viewModel::selectPlacedInstance,
+                            onNudgePlacedInstance = viewModel::nudgePlacedItem,
+                            onDeletePlacedInstance = viewModel::deletePlacedItem,
+                            onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                            onPageChange = viewModel::selectPage,
+                            onInteractingChange = onCanvasInteractingChange,
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Floating quick action row just above the global Floating Bottom Dock
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(
+                                    bottom = bottomBarInsetPadding.calculateBottomPadding() + 8.dp,
+                                    start = 16.dp,
+                                    end = 16.dp
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = palette.cardBackground.copy(alpha = 0.95f),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier.studioBounceClick(withHaptic = true) { showPhoneInspectorSheet = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                    Text("参数调节", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                }
+                            }
+                            StudioPrimaryButton(
+                                text = "一键排好",
+                                onClick = {
+                                    if (state.assets.isEmpty()) launchImport()
+                                    else viewModel.runOneClickLayout()
+                                }
+                            )
+                            if (state.config.workMode == WorkMode.SHOWCASE) {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = palette.cardBackground.copy(alpha = 0.95f),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.clickable { onNavigateToShowcase() }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.GridView,
+                                        contentDescription = "展示色卡",
+                                        tint = palette.primary,
+                                        modifier = Modifier.padding(10.dp).size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.isBusy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = palette.primary)
+                }
+            }
+        }
+    }
+
+    if (showPhoneInspectorSheet) {
+        ModalBottomSheet(onDismissRequest = { showPhoneInspectorSheet = false }) {
+            InspectorPanel(
+                config = state.config,
+                statistics = state.plan.statistics,
+                savedPresets = state.savedPresets,
+                onUpdateConfig = viewModel::updateConfig,
+                onOneClickLayout = {
+                    viewModel.runOneClickLayout()
+                    showPhoneInspectorSheet = false
+                },
+                onSavePreset = viewModel::saveCurrentAsPreset,
+                onApplyPreset = viewModel::applyPreset,
+                onSaveProject = { viewModel.saveCurrentProject() },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
+            )
+        }
+    }
+
+    if (showExportSheet) {
+        ModalBottomSheet(onDismissRequest = { showExportSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("导出与打印", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text(
+                    "打印店推荐导出 PDF（精确锁定物理毫米尺寸，不会被自动拉伸缩放）。",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary
+                )
+                StudioPrimaryButton(
+                    text = "导出当前页高清 PNG (${state.config.dpi} DPI)",
+                    onClick = {
+                        showExportSheet = false
+                        viewModel.exportCurrentPrintPng()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                StudioPrimaryButton(
+                    text = "导出多页精确尺寸 PDF (${state.plan.pages.size} 页)",
+                    onClick = {
+                        showExportSheet = false
+                        viewModel.exportAllPagesPdf()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                StudioPrimaryButton(
+                    text = "直接调用安卓系统无线打印",
+                    secondary = true,
+                    onClick = {
+                        showExportSheet = false
+                        viewModel.triggerSystemPrint(context)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    state.pendingQuickImportAsset?.let { importedAsset ->
+        QuickImportConfirmDialog(
+            asset = importedAsset,
+            currentConfig = state.config,
+            isOnlyAsset = state.assets.size <= 1,
+            onDismiss = viewModel::dismissQuickImportDialog,
+            onConfirmAndLayout = { dMm, ratio, strategy, count, unitMode, hGap, vGap ->
+                viewModel.confirmQuickImport(
+                    asset = importedAsset,
+                    diameterMm = dMm,
+                    irisRatio = ratio,
+                    fillStrategy = strategy,
+                    desiredCount = count,
+                    unitMode = unitMode,
+                    hGapMm = hGap,
+                    vGapMm = vGap
+                )
+            }
+        )
+    }
+
+    state.psdSession?.let { session ->
+        PsdImportDialog(
+            session = session,
+            onDismiss = viewModel::dismissPsdDialog,
+            onImportComposite = { viewModel.importPsdComposite(session) },
+            onImportCustomLayers = { nodes -> viewModel.importPsdCustomLayers(session, nodes) },
+            onImportSplitBatch = { ids -> viewModel.importPsdSplitBatch(session, ids) }
+        )
+    }
+
+    state.editingAssetForFission?.let { asset ->
+        AssetDetailAndFissionDialog(
+            asset = asset,
+            onDismiss = { viewModel.openFissionEditor(null) },
+            onApplyAssetEdit = { updated ->
+                viewModel.updateAsset(asset.id) { updated }
+                viewModel.openFissionEditor(null)
+            },
+            onGenerateColorVariants = { curated, count ->
+                viewModel.generateColorVariants(asset, curated, count)
+            }
+        )
+    }
+
+    state.lastExport?.let { feedback ->
+        AlertDialog(
+            onDismissRequest = viewModel::clearExportFeedback,
+            title = { Text(feedback.title) },
+            text = { Text("已保存至：${feedback.file.name}") },
+            confirmButton = {
+                StudioPrimaryButton(
+                    text = "分享 / 用其他应用打开",
+                    onClick = {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            feedback.file
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = feedback.mimeType
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "分享排版成果"))
+                        viewModel.clearExportFeedback()
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::clearExportFeedback) { Text("完成") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AssetThumbnailCard(
+    asset: EyeAsset,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStudioPalette.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.cardBackground,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                width = if (selected) 2.dp else 0.5.dp,
+                color = if (selected) palette.primary else palette.divider,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .studioBounceClick(onClick = onSelect)
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = File(asset.localBitmapPath),
+                contentDescription = asset.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "${asset.code} ${asset.name}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${"%.0f".format(asset.targetWidthMm)}mm × ${asset.desiredCount}",
+                    fontSize = 10.sp,
+                    color = palette.textSecondary
+                )
+            }
+            IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Palette, contentDescription = "调色/裂变/尺寸", tint = palette.primary, modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onRemove, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "移除", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactPhoneAssetPill(
+    asset: EyeAsset,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStudioPalette.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.cardBackground,
+        modifier = modifier
+            .border(
+                width = if (selected) 2.dp else 0.5.dp,
+                color = if (selected) palette.primary else palette.divider,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .studioBounceClick(onClick = onSelect)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AsyncImage(
+                model = File(asset.localBitmapPath),
+                contentDescription = asset.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(34.dp).clip(CircleShape)
+            )
+            Column {
+                Text(asset.code, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text("${"%.0f".format(asset.targetWidthMm)}mm", fontSize = 10.sp, color = palette.textSecondary)
+            }
+            IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = "编辑/裂变", tint = palette.primary, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}

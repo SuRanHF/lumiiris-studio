@@ -1,0 +1,70 @@
+package com.bjd.iriscraft.core.network
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.bjd.iriscraft.core.model.AppPreferencesModel
+import com.bjd.iriscraft.core.model.ThemeColorMode
+import com.bjd.iriscraft.core.model.UiDesignStyle
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.appDataStore by preferencesDataStore(name = "iriscraft_prefs")
+
+class AppPreferencesStore(private val context: Context) {
+
+    private object Keys {
+        val UI_STYLE = stringPreferencesKey("ui_style")
+        val COLOR_MODE = stringPreferencesKey("color_mode")
+        val SERVER_BASE_URL = stringPreferencesKey("server_base_url")
+        val AUTO_UPDATE = booleanPreferencesKey("auto_check_update")
+        val BACKGROUND_SYNC = booleanPreferencesKey("background_notice_sync")
+        val LAST_NOTICE_VER = intPreferencesKey("last_notice_ver")
+        val DISMISSED_NOTICES = stringSetPreferencesKey("dismissed_notices")
+    }
+
+    val preferences: Flow<AppPreferencesModel> = context.appDataStore.data.map { prefs ->
+        val styleName = prefs[Keys.UI_STYLE] ?: UiDesignStyle.CUPERTINO.name
+        val colorName = prefs[Keys.COLOR_MODE] ?: ThemeColorMode.SYSTEM.name
+        AppPreferencesModel(
+            uiStyle = UiDesignStyle.entries.firstOrNull { it.name == styleName } ?: UiDesignStyle.CUPERTINO,
+            colorMode = ThemeColorMode.entries.firstOrNull { it.name == colorName } ?: ThemeColorMode.SYSTEM,
+            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "http://127.0.0.1:8080",
+            autoCheckUpdateOnLaunch = prefs[Keys.AUTO_UPDATE] ?: true,
+            enableBackgroundNoticeSync = prefs[Keys.BACKGROUND_SYNC] ?: true,
+            lastSeenNoticeVersion = prefs[Keys.LAST_NOTICE_VER] ?: 0,
+            dismissedNoticeIds = prefs[Keys.DISMISSED_NOTICES] ?: emptySet()
+        )
+    }
+
+    suspend fun setUiStyle(style: UiDesignStyle) {
+        context.appDataStore.edit { it[Keys.UI_STYLE] = style.name }
+    }
+
+    suspend fun setColorMode(mode: ThemeColorMode) {
+        context.appDataStore.edit { it[Keys.COLOR_MODE] = mode.name }
+    }
+
+    suspend fun setServerBaseUrl(url: String) {
+        context.appDataStore.edit { it[Keys.SERVER_BASE_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun setAutoCheckUpdate(enabled: Boolean) {
+        context.appDataStore.edit { it[Keys.AUTO_UPDATE] = enabled }
+    }
+
+    suspend fun setBackgroundSync(enabled: Boolean) {
+        context.appDataStore.edit { it[Keys.BACKGROUND_SYNC] = enabled }
+    }
+
+    suspend fun dismissNotice(noticeId: String) {
+        context.appDataStore.edit { prefs ->
+            val current = prefs[Keys.DISMISSED_NOTICES] ?: emptySet()
+            prefs[Keys.DISMISSED_NOTICES] = current + noticeId
+        }
+    }
+}

@@ -1,0 +1,25 @@
+server {
+    listen 80;
+    server_name api.yourdomain.com;
+
+    root /var/www/iriscraft;
+    default_type application/json;
+    charset utf-8;
+
+    location = /api/v1/app/version {
+        alias /var/www/iriscraft/data/version.json;
+    }
+
+    location = /api/v1/notices {
+        alias /var/www/iriscraft/data/notices.json;
+    }
+
+    location = /api/v1/resources {
+        alias /var/www/iriscraft/data/resources.json;
+    }
+
+    location /files/ {
+        alias /var/www/iriscraft/uploads/;
+        autoindex off;
+    }
+}

@@ -1,0 +1,269 @@
+package com.bjd.iriscraft.feature.workspace
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioChip
+import com.bjd.iriscraft.core.designsystem.StudioDropdownRow
+import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
+import com.bjd.iriscraft.core.designsystem.StudioSliderRow
+import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
+import com.bjd.iriscraft.core.image.HighlightOverlayProvider
+import com.bjd.iriscraft.core.model.BjdEyePresets
+import com.bjd.iriscraft.core.model.EyeAsset
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AssetDetailAndFissionDialog(
+    asset: EyeAsset,
+    onDismiss: () -> Unit,
+    onApplyAssetEdit: (EyeAsset) -> Unit,
+    onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit
+) {
+    val context = LocalContext.current
+    val palette = LocalStudioPalette.current
+    var tab by remember { mutableIntStateOf(0) } // 0=尺寸调色预处理, 1=一稿多色裂变
+
+    var edited by remember(asset) { mutableStateOf(asset) }
+    var useCurated by remember { mutableStateOf(true) }
+    var fissionCount by remember { mutableIntStateOf(6) }
+
+    val overlays = remember(context) { HighlightOverlayProvider.listAll(context) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("眼珠编辑 · ${asset.name}", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                StudioSegmentedSelector(
+                    options = listOf(0, 1),
+                    selected = tab,
+                    labelOf = { if (it == 0) "尺寸与修图" else "一稿多色裂变" },
+                    onSelect = { tab = it }
+                )
+
+                if (tab == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = edited.code,
+                            onValueChange = { edited = edited.copy(code = it) },
+                            label = { Text("色号/编号") },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.4f)
+                        )
+                        OutlinedTextField(
+                            value = edited.name,
+                            onValueChange = { edited = edited.copy(name = it) },
+                            label = { Text("名称") },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.6f)
+                        )
+                    }
+
+                    Text("BJD 标准尺寸一键套用", fontSize = 12.sp, color = palette.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BjdEyePresets.all.forEach { preset ->
+                            StudioChip(
+                                label = preset.label,
+                                selected = kotlin.math.abs(edited.targetWidthMm - preset.diameterMm) < 0.1f,
+                                onClick = {
+                                    edited = edited.copy(
+                                        targetWidthMm = preset.diameterMm,
+                                        targetHeightMm = preset.diameterMm,
+                                        irisRatio = preset.defaultIrisRatio
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    StudioSwitchRow(
+                        title = "锁定正圆 / 等比例",
+                        subtitle = "关闭后可单独微调宽度与高度（椭圆眼适用）",
+                        checked = edited.lockAspectRatio,
+                        onCheckedChange = { locked ->
+                            edited = if (locked) edited.copy(lockAspectRatio = true, targetHeightMm = edited.targetWidthMm)
+                            else edited.copy(lockAspectRatio = false)
+                        }
+                    )
+
+                    StudioSliderRow(
+                        label = if (edited.lockAspectRatio) "目标直径 (mm)" else "目标宽度 (mm)",
+                        valueText = "${"%.1f".format(edited.targetWidthMm)} mm",
+                        value = edited.targetWidthMm,
+                        valueRange = 4f..32f,
+                        onValueChange = { w ->
+                            edited = if (edited.lockAspectRatio) edited.copy(targetWidthMm = w, targetHeightMm = w)
+                            else edited.copy(targetWidthMm = w)
+                        }
+                    )
+
+                    if (!edited.lockAspectRatio) {
+                        StudioSliderRow(
+                            label = "目标高度 (mm)",
+                            valueText = "${"%.1f".format(edited.targetHeightMm)} mm",
+                            value = edited.targetHeightMm,
+                            valueRange = 4f..32f,
+                            onValueChange = { h -> edited = edited.copy(targetHeightMm = h) }
+                        )
+                    }
+
+                    StudioSliderRow(
+                        label = "虹膜参考占比",
+                        valueText = "${(edited.irisRatio * 100).toInt()}% (${"%.1f".format(edited.targetWidthMm * edited.irisRatio)}mm)",
+                        value = edited.irisRatio,
+                        valueRange = 0.25f..0.85f,
+                        onValueChange = { edited = edited.copy(irisRatio = it) }
+                    )
+
+                    StudioSliderRow(
+                        label = "排版数量（对 / 颗）",
+                        valueText = "${edited.desiredCount}",
+                        value = edited.desiredCount.toFloat(),
+                        valueRange = 1f..30f,
+                        onValueChange = { edited = edited.copy(desiredCount = it.toInt()) }
+                    )
+
+                    StudioSliderRow(
+                        label = "旋转角度",
+                        valueText = "${edited.rotationDeg.toInt()}°",
+                        value = edited.rotationDeg,
+                        valueRange = -180f..180f,
+                        onValueChange = { edited = edited.copy(rotationDeg = it) }
+                    )
+
+                    StudioSwitchRow(
+                        title = "水平镜像翻转",
+                        checked = edited.mirrorHorizontal,
+                        onCheckedChange = { edited = edited.copy(mirrorHorizontal = it) }
+                    )
+
+                    StudioSwitchRow(
+                        title = "自动圆形裁切",
+                        checked = edited.circularCrop,
+                        onCheckedChange = { edited = edited.copy(circularCrop = it) }
+                    )
+
+                    StudioSwitchRow(
+                        title = "白底一键透明去背",
+                        subtitle = "适合带白色方形底图的 JPG 素材",
+                        checked = edited.whiteBgRemoval.enabled,
+                        onCheckedChange = { en ->
+                            edited = edited.copy(whiteBgRemoval = edited.whiteBgRemoval.copy(enabled = en))
+                        }
+                    )
+
+                    StudioDropdownRow(
+                        title = "叠加高光 / 美瞳模板",
+                        selectedLabel = overlays.firstOrNull { it.id == edited.overlay.overlayId }?.name ?: "无叠加",
+                        options = listOf<String?>(null) + overlays.map { it.id },
+                        optionLabel = { id ->
+                            if (id == null) "无叠加" else overlays.firstOrNull { it.id == id }?.name ?: id
+                        },
+                        onSelect = { id ->
+                            edited = edited.copy(overlay = edited.overlay.copy(overlayId = id))
+                        }
+                    )
+
+                    StudioSliderRow(
+                        label = "色相偏移 (Hue)",
+                        valueText = "${edited.colorAdjustment.hueShiftDeg.toInt()}°",
+                        value = edited.colorAdjustment.hueShiftDeg,
+                        valueRange = -180f..180f,
+                        onValueChange = {
+                            edited = edited.copy(colorAdjustment = edited.colorAdjustment.copy(hueShiftDeg = it))
+                        }
+                    )
+                    StudioSliderRow(
+                        label = "饱和度",
+                        valueText = "${"%.2f".format(edited.colorAdjustment.saturation)}x",
+                        value = edited.colorAdjustment.saturation,
+                        valueRange = 0f..2f,
+                        onValueChange = {
+                            edited = edited.copy(colorAdjustment = edited.colorAdjustment.copy(saturation = it))
+                        }
+                    )
+                    StudioSliderRow(
+                        label = "亮度 / 对比度调整",
+                        valueText = "${(edited.colorAdjustment.brightness * 100).toInt()}%",
+                        value = edited.colorAdjustment.brightness,
+                        valueRange = -0.5f..0.5f,
+                        onValueChange = {
+                            edited = edited.copy(colorAdjustment = edited.colorAdjustment.copy(brightness = it))
+                        }
+                    )
+                } else {
+                    Text(
+                        "基于当前眼珠花纹，一键裂变生成多组不同配色的衍生眼珠并自动排进画布，适合快速打样整盘多色眼！",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary
+                    )
+                    StudioSegmentedSelector(
+                        options = listOf(true, false),
+                        selected = useCurated,
+                        labelOf = { if (it) "精选 BJD 配色盘" else "均匀色谱分布" },
+                        onSelect = { useCurated = it }
+                    )
+                    StudioSliderRow(
+                        label = "生成色号数量",
+                        valueText = "$fissionCount 个色号",
+                        value = fissionCount.toFloat(),
+                        valueRange = 2f..if (useCurated) 8f else 12f,
+                        onValueChange = { fissionCount = it.toInt() }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (tab == 0) {
+                StudioPrimaryButton(
+                    text = "应用参数",
+                    onClick = { onApplyAssetEdit(edited) }
+                )
+            } else {
+                StudioPrimaryButton(
+                    text = "一键生成并加入排版",
+                    onClick = { onGenerateColorVariants(useCurated, fissionCount) }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}

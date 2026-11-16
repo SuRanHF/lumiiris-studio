@@ -1,0 +1,472 @@
+package com.bjd.iriscraft.core.layout
+
+import com.bjd.iriscraft.core.model.ArrangementMode
+import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.LayoutConfig
+import com.bjd.iriscraft.core.model.LayoutPage
+import com.bjd.iriscraft.core.model.LayoutPlan
+import com.bjd.iriscraft.core.model.LayoutStatistics
+import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.PlacedEyeItem
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Deterministic 2D millimeter layout engine supporting:
+ * - Grid & Honeycomb staggered packing
+ * - Single & Left/Right Pair grouping
+ * - Single-asset sheet fill & Mixed-size multi-asset batch packing
+ * - Optical glass/resin magnification compensation
+ * - Auto multi-page spillover or overflow reporting
+ * - Post-layout manual nudge / delete / replace
+ */
+class DefaultPrintLayoutEngine : PrintLayoutEngine {
+
+    private data class UnitSpec(
+        val asset: EyeAsset,
+        val printedW: Float,
+        val printedH: Float,
+        val unitW: Float,
+        val unitH: Float,
+        val serialLabel: String
+    )
+
+    override fun generatePlan(
+        assets: List<EyeAsset>,
+        config: LayoutConfig,
+        primaryAssetId: String?
+    ): LayoutPlan {
+        val paperW = config.effectivePaperWidthMm.coerceAtLeast(20f)
+        val paperH = config.effectivePaperHeightMm.coerceAtLeast(20f)
+
+        if (assets.isEmpty()) {
+            return LayoutPlan(
+                pages = listOf(LayoutPage(0, paperW, paperH, emptyList())),
+                statistics = LayoutStatistics()
+            )
+        }
+
+        val scale = config.opticalCompensation.effectiveScale()
+        val labelExtraH = if (config.guides.labelEnabled) 3.4f else 0f
+        val calibrationReserve = if (config.guides.colorCalibrationBarEnabled) 8.5f else 0f
+
+        val minX = config.margins.left.coerceAtLeast(0f)
+        val minY = config.margins.top.coerceAtLeast(0f)
+        val maxX = (paperW - config.margins.right).coerceAtLeast(minX + 5f)
+        val maxY = (paperH - config.margins.bottom - calibrationReserve).coerceAtLeast(minY + 5f)
+        val usableW = maxX - minX
+        val usableH = maxY - minY
+
+        return when (config.fillStrategy) {
+            FillStrategy.AUTO_FILL_SINGLE -> {
+                val primary = assets.firstOrNull { it.id == primaryAssetId } ?: assets.first()
+                layoutSingleFill(primary, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+            }
+            FillStrategy.MIXED_BATCH -> {
+                layoutMixedBatch(assets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+            }
+        }
+    }
+
+    private fun layoutSingleFill(
+        asset: EyeAsset,
+        config: LayoutConfig,
+        scale: Float,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        paperW: Float,
+        paperH: Float,
+        labelExtraH: Float,
+        usableW: Float,
+        usableH: Float
+    ): LayoutPlan {
+        val printedW = (asset.targetWidthMm * scale).coerceAtLeast(2f)
+        val printedH = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+        val isPair = config.unitMode == LayoutUnitMode.PAIR
+        val unitW = if (isPair) printedW * 2f + config.pairInnerGapMm else printedW
+        val stepX = unitW + config.horizontalGapMm
+
+        val rowStepY = computeRowStepY(
+            printedW = printedW,
+            printedH = printedH,
+            unitW = unitW,
+            isPair = isPair,
+            config = config,
+            labelExtraH = labelExtraH
+        )
+
+        val items = mutableListOf<PlacedEyeItem>()
+        var y = minY
+        var rowIndex = 0
+        var counter = 1
+
+        while (y + printedH + labelExtraH <= maxY + 0.01f) {
+            val staggerOffset = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
+                stepX * 0.5f
+            } else {
+                0f
+            }
+            var x = minX + staggerOffset
+            while (x + unitW <= maxX + 0.01f) {
+                addUnitItems(
+                    target = items,
+                    asset = asset,
+                    pageIndex = 0,
+                    x = x,
+                    y = y,
+                    printedW = printedW,
+                    printedH = printedH,
+                    config = config,
+                    serial = counter
+                )
+                counter++
+                x += stepX
+            }
+            y += rowStepY
+            rowIndex++
+        }
+
+        val page = LayoutPage(0, paperW, paperH, items)
+        return LayoutPlan(
+            pages = listOf(page),
+            statistics = computeStats(listOf(page), usableW, usableH, overflowCount = 0)
+        )
+    }
+
+    private fun layoutMixedBatch(
+        assets: List<EyeAsset>,
+        config: LayoutConfig,
+        scale: Float,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        paperW: Float,
+        paperH: Float,
+        labelExtraH: Float,
+        usableW: Float,
+        usableH: Float
+    ): LayoutPlan {
+        val isPair = config.unitMode == LayoutUnitMode.PAIR
+        val queue = mutableListOf<UnitSpec>()
+        for (asset in assets) {
+            val count = asset.desiredCount.coerceAtLeast(0)
+            if (count == 0) continue
+            val pw = (asset.targetWidthMm * scale).coerceAtLeast(2f)
+            val ph = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+            val uw = if (isPair) pw * 2f + config.pairInnerGapMm else pw
+            for (i in 1..count) {
+                queue += UnitSpec(
+                    asset = asset,
+                    printedW = pw,
+                    printedH = ph,
+                    unitW = uw,
+                    unitH = ph,
+                    serialLabel = "${asset.code.ifBlank { asset.name }} #$i"
+                )
+            }
+        }
+
+        if (queue.isEmpty()) {
+            val emptyPage = LayoutPage(0, paperW, paperH, emptyList())
+            return LayoutPlan(listOf(emptyPage), LayoutStatistics())
+        }
+
+        // Sort largest height first while preserving original order for equal heights (shelf-packing efficiency)
+        val sortedQueue = queue.sortedByDescending { it.unitH }
+
+        val pagesItems = mutableListOf<MutableList<PlacedEyeItem>>(mutableListOf())
+        var pageIndex = 0
+        var rowIndex = 0
+        var cursorY = minY
+        var rowMaxH = 0f
+        var rowStaggerOffset = 0f
+        var cursorX = minX
+        var overflowCount = 0
+        var lastUnitInRow: UnitSpec? = null
+
+        for ((idx, unit) in sortedQueue.withIndex()) {
+            // Skip items physically larger than usable paper width/height
+            if (unit.unitW > usableW + 0.01f || unit.unitH + labelExtraH > usableH + 0.01f) {
+                overflowCount++
+                continue
+            }
+
+            if (cursorX + unit.unitW > maxX + 0.01f) {
+                // Advance to next row
+                val prev = lastUnitInRow
+                val rowAdvance = if (prev != null && prev.printedW == unit.printedW && prev.printedH == unit.printedH) {
+                    computeRowStepY(prev.printedW, prev.printedH, prev.unitW, isPair, config, labelExtraH)
+                } else {
+                    rowMaxH + config.verticalGapMm + labelExtraH
+                }
+                cursorY += rowAdvance
+                rowIndex++
+                rowMaxH = 0f
+                lastUnitInRow = null
+
+                // Check vertical fit on current page
+                if (cursorY + unit.unitH + labelExtraH > maxY + 0.01f) {
+                    if (!config.autoMultiPage) {
+                        overflowCount += (sortedQueue.size - idx)
+                        break
+                    }
+                    pageIndex++
+                    pagesItems.add(mutableListOf())
+                    cursorY = minY
+                    rowIndex = 0
+                }
+
+                rowStaggerOffset = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
+                    (unit.unitW + config.horizontalGapMm) * 0.5f
+                } else {
+                    0f
+                }
+                cursorX = minX + rowStaggerOffset
+                // If staggered row leaves no room for even 1 unit, fall back to aligned left edge for this row
+                if (cursorX + unit.unitW > maxX + 0.01f) {
+                    cursorX = minX
+                }
+            }
+
+            // Check first item vertical fit
+            if (cursorY + unit.unitH + labelExtraH > maxY + 0.01f) {
+                if (!config.autoMultiPage) {
+                    overflowCount += (sortedQueue.size - idx)
+                    break
+                }
+                pageIndex++
+                pagesItems.add(mutableListOf())
+                cursorY = minY
+                cursorX = minX
+                rowIndex = 0
+                rowMaxH = 0f
+            }
+
+            addUnitItems(
+                target = pagesItems[pageIndex],
+                asset = unit.asset,
+                pageIndex = pageIndex,
+                x = cursorX,
+                y = cursorY,
+                printedW = unit.printedW,
+                printedH = unit.printedH,
+                config = config,
+                serial = idx + 1,
+                overrideLabel = "${"%.0f".format(unit.asset.targetWidthMm)}mm ${unit.asset.code}"
+            )
+
+            cursorX += unit.unitW + config.horizontalGapMm
+            rowMaxH = max(rowMaxH, unit.unitH)
+            lastUnitInRow = unit
+        }
+
+        val pages = pagesItems.mapIndexed { idx, list ->
+            LayoutPage(idx, paperW, paperH, list)
+        }
+        return LayoutPlan(
+            pages = pages,
+            statistics = computeStats(pages, usableW, usableH, overflowCount)
+        )
+    }
+
+    private fun computeRowStepY(
+        printedW: Float,
+        printedH: Float,
+        unitW: Float,
+        isPair: Boolean,
+        config: LayoutConfig,
+        labelExtraH: Float
+    ): Float {
+        if (config.arrangementMode != ArrangementMode.HONEYCOMB) {
+            return printedH + config.verticalGapMm + labelExtraH
+        }
+        if (!isPair && kotlin.math.abs(printedW - printedH) < 0.2f) {
+            val d = max(printedW, printedH)
+            val minGap = min(config.horizontalGapMm, config.verticalGapMm)
+            val minCenterDist = d + minGap
+            val halfStepX = (unitW + config.horizontalGapMm) * 0.5f
+            val dyHex = sqrt(max(0f, minCenterDist * minCenterDist - halfStepX * halfStepX))
+            return max(printedH * 0.72f + minGap, dyHex) + labelExtraH
+        }
+        return printedH + config.verticalGapMm * 0.85f + labelExtraH
+    }
+
+    private fun addUnitItems(
+        target: MutableList<PlacedEyeItem>,
+        asset: EyeAsset,
+        pageIndex: Int,
+        x: Float,
+        y: Float,
+        printedW: Float,
+        printedH: Float,
+        config: LayoutConfig,
+        serial: Int,
+        overrideLabel: String? = null
+    ) {
+        val label = overrideLabel ?: "${"%.0f".format(asset.targetWidthMm)}mm ${asset.code}"
+        if (config.unitMode == LayoutUnitMode.SINGLE) {
+            target += PlacedEyeItem(
+                instanceId = "p${pageIndex}_${asset.id}_$serial",
+                assetId = asset.id,
+                pairGroupId = null,
+                isRightEyeInPair = false,
+                pageIndex = pageIndex,
+                centerXMm = x + printedW * 0.5f,
+                centerYMm = y + printedH * 0.5f,
+                printedWidthMm = printedW,
+                printedHeightMm = printedH,
+                targetWidthMm = asset.targetWidthMm,
+                targetHeightMm = asset.targetHeightMm,
+                rotationDeg = asset.rotationDeg,
+                mirrorHorizontal = asset.mirrorHorizontal,
+                irisRatio = asset.irisRatio,
+                label = label
+            )
+        } else {
+            val pairId = "pair_${pageIndex}_${asset.id}_$serial"
+            target += PlacedEyeItem(
+                instanceId = "${pairId}_L",
+                assetId = asset.id,
+                pairGroupId = pairId,
+                isRightEyeInPair = false,
+                pageIndex = pageIndex,
+                centerXMm = x + printedW * 0.5f,
+                centerYMm = y + printedH * 0.5f,
+                printedWidthMm = printedW,
+                printedHeightMm = printedH,
+                targetWidthMm = asset.targetWidthMm,
+                targetHeightMm = asset.targetHeightMm,
+                rotationDeg = asset.rotationDeg,
+                mirrorHorizontal = asset.mirrorHorizontal,
+                irisRatio = asset.irisRatio,
+                label = label
+            )
+            target += PlacedEyeItem(
+                instanceId = "${pairId}_R",
+                assetId = asset.id,
+                pairGroupId = pairId,
+                isRightEyeInPair = true,
+                pageIndex = pageIndex,
+                centerXMm = x + printedW + config.pairInnerGapMm + printedW * 0.5f,
+                centerYMm = y + printedH * 0.5f,
+                printedWidthMm = printedW,
+                printedHeightMm = printedH,
+                targetWidthMm = asset.targetWidthMm,
+                targetHeightMm = asset.targetHeightMm,
+                rotationDeg = asset.rotationDeg,
+                mirrorHorizontal = asset.mirrorHorizontal xor config.pairRightEyeMirror,
+                irisRatio = asset.irisRatio,
+                label = ""
+            )
+        }
+    }
+
+    override fun nudgeItem(
+        plan: LayoutPlan,
+        instanceId: String,
+        deltaXMm: Float,
+        deltaYMm: Float
+    ): LayoutPlan {
+        val newPages = plan.pages.map { page ->
+            page.copy(
+                items = page.items.map { item ->
+                    if (item.instanceId == instanceId) {
+                        item.copy(
+                            manualOffsetXMm = item.manualOffsetXMm + deltaXMm,
+                            manualOffsetYMm = item.manualOffsetYMm + deltaYMm
+                        )
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+        return plan.copy(pages = newPages)
+    }
+
+    override fun deleteItem(plan: LayoutPlan, instanceId: String): LayoutPlan {
+        val newPages = plan.pages.map { page ->
+            page.copy(
+                items = page.items.map { item ->
+                    if (item.instanceId == instanceId) item.copy(deleted = true) else item
+                }
+            )
+        }
+        val first = newPages.firstOrNull()
+        val usableArea = if (first != null) (first.widthMm * first.heightMm) else 1f
+        return plan.copy(
+            pages = newPages,
+            statistics = computeStatsFromArea(newPages, usableArea, plan.statistics.overflowCount)
+        )
+    }
+
+    override fun replaceItemAsset(
+        plan: LayoutPlan,
+        instanceId: String,
+        newAsset: EyeAsset,
+        config: LayoutConfig
+    ): LayoutPlan {
+        val scale = config.opticalCompensation.effectiveScale()
+        val newPages = plan.pages.map { page ->
+            page.copy(
+                items = page.items.map { item ->
+                    if (item.instanceId == instanceId) {
+                        item.copy(
+                            assetId = newAsset.id,
+                            printedWidthMm = newAsset.targetWidthMm * scale,
+                            printedHeightMm = newAsset.targetHeightMm * scale,
+                            targetWidthMm = newAsset.targetWidthMm,
+                            targetHeightMm = newAsset.targetHeightMm,
+                            rotationDeg = newAsset.rotationDeg,
+                            mirrorHorizontal = if (item.isRightEyeInPair) {
+                                newAsset.mirrorHorizontal xor config.pairRightEyeMirror
+                            } else {
+                                newAsset.mirrorHorizontal
+                            },
+                            irisRatio = newAsset.irisRatio,
+                            label = if (item.label.isNotBlank()) "${"%.0f".format(newAsset.targetWidthMm)}mm ${newAsset.code}" else ""
+                        )
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+        return plan.copy(pages = newPages)
+    }
+
+    private fun computeStats(
+        pages: List<LayoutPage>,
+        usableW: Float,
+        usableH: Float,
+        overflowCount: Int
+    ): LayoutStatistics = computeStatsFromArea(pages, (usableW * usableH).coerceAtLeast(1f), overflowCount)
+
+    private fun computeStatsFromArea(
+        pages: List<LayoutPage>,
+        singlePageUsableArea: Float,
+        overflowCount: Int
+    ): LayoutStatistics {
+        val activeItems = pages.flatMap { it.items }.filter { !it.deleted }
+        val totalItems = activeItems.size
+        val pairCount = activeItems.mapNotNull { it.pairGroupId }.distinct().size
+        val eyeAreaSum = activeItems.sumOf {
+            PI * (it.printedWidthMm * 0.5) * (it.printedHeightMm * 0.5)
+        }.toFloat()
+        val totalArea = singlePageUsableArea * pages.size.coerceAtLeast(1)
+        val utilPct = ((eyeAreaSum / totalArea) * 100f).coerceIn(0f, 100f)
+        return LayoutStatistics(
+            totalActiveItems = totalItems,
+            totalPairs = pairCount,
+            pageCount = pages.size.coerceAtLeast(1),
+            areaUtilizationPercent = utilPct,
+            overflowCount = overflowCount
+        )
+    }
+}

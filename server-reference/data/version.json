@@ -1,0 +1,11 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "minSupportedVersionCode": 1,
+  "forceUpdate": false,
+  "changelog": "初始发布版本：支持 PNG/JPG/PSD(A/B/C) 导入、蜂窝/网格排版、光学补偿、4套现代 UI 风格切换与悬浮底栏。",
+  "apkUrl": "http://127.0.0.1:8080/files/IrisCraft-v1.0.0.apk",
+  "sha256": "",
+  "fileSizeBytes": 0,
+  "publishedAt": "2026-11-16T22:00:00+08:00"
+}

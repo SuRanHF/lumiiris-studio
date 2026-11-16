@@ -1,0 +1,42 @@
+package com.bjd.iriscraft.feature.workspace
+
+import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.LayoutConfig
+import com.bjd.iriscraft.core.model.LayoutPlan
+import com.bjd.iriscraft.core.model.LayoutPresetTemplate
+import com.bjd.iriscraft.core.model.ShowcasePlan
+import com.bjd.iriscraft.core.psd.ParsedPsdDocument
+import java.io.File
+
+data class PsdImportSession(
+    val sourceFileName: String,
+    val localTempPsdFile: File,
+    val document: ParsedPsdDocument
+)
+
+data class ExportResultFeedback(
+    val title: String,
+    val file: File,
+    val mimeType: String
+)
+
+data class WorkspaceUiState(
+    val projectId: String = "default_project",
+    val projectName: String = "未命名 BJD 眼珠工程",
+    val config: LayoutConfig = LayoutConfig(),
+    val assets: List<EyeAsset> = emptyList(),
+    val selectedAssetId: String? = null,
+    val selectedPlacedInstanceId: String? = null,
+    val plan: LayoutPlan = LayoutPlan(),
+    val showcasePlan: ShowcasePlan = ShowcasePlan(1800, 2160, 3, 1, emptyList()),
+    val currentPageIndex: Int = 0,
+    val savedPresets: List<LayoutPresetTemplate> = emptyList(),
+    val psdSession: PsdImportSession? = null,
+    val pendingQuickImportAsset: EyeAsset? = null,
+    val editingAssetForFission: EyeAsset? = null,
+    val hasManualFillStrategyOverride: Boolean = false,
+    val layoutPulseNonce: Int = 0,
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
+    val lastExport: ExportResultFeedback? = null
+)

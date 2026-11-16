@@ -1,0 +1,102 @@
+package com.bjd.iriscraft.core.layout
+
+import com.bjd.iriscraft.core.model.ArrangementMode
+import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.LayoutConfig
+import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.OpticalCompensationConfig
+import com.bjd.iriscraft.core.model.PaperPresets
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DefaultPrintLayoutEngineTest {
+
+    private val engine = DefaultPrintLayoutEngine()
+
+    private fun sampleAsset(
+        id: String = "a1",
+        diameterMm: Float = 14f,
+        count: Int = 4
+    ) = EyeAsset(
+        id = id,
+        name = "Blue Starry",
+        code = "#01",
+        localBitmapPath = "/tmp/sample.png",
+        targetWidthMm = diameterMm,
+        targetHeightMm = diameterMm,
+        desiredCount = count
+    )
+
+    @Test
+    fun `honeycomb single circle fill fits at least as many as grid`() {
+        val asset = sampleAsset(diameterMm = 14f)
+        val baseConfig = LayoutConfig(
+            paperWidthMm = PaperPresets.A4.widthMm,
+            paperHeightMm = PaperPresets.A4.heightMm,
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            horizontalGapMm = 2f,
+            verticalGapMm = 2f
+        )
+        val gridPlan = engine.generatePlan(listOf(asset), baseConfig.copy(arrangementMode = ArrangementMode.GRID))
+        val hexPlan = engine.generatePlan(listOf(asset), baseConfig.copy(arrangementMode = ArrangementMode.HONEYCOMB))
+
+        assertTrue(hexPlan.statistics.totalActiveItems >= gridPlan.statistics.totalActiveItems)
+        assertTrue(hexPlan.statistics.areaUtilizationPercent > 0f)
+    }
+
+    @Test
+    fun `pair mode mirrors right eye when configured`() {
+        val asset = sampleAsset(count = 2)
+        val config = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            pairRightEyeMirror = true,
+            pairInnerGapMm = 2f
+        )
+        val plan = engine.generatePlan(listOf(asset), config)
+        val items = plan.pages.first().items
+        assertEquals(4, items.size)
+        assertEquals(2, plan.statistics.totalPairs)
+        val left = items[0]
+        val right = items[1]
+        assertEquals(false, left.mirrorHorizontal)
+        assertEquals(true, right.mirrorHorizontal)
+        assertEquals(16f, right.centerXMm - left.centerXMm, 0.05f)
+    }
+
+    @Test
+    fun `optical compensation shrinks physical printed diameter`() {
+        val asset = sampleAsset(diameterMm = 14f, count = 1)
+        val config = LayoutConfig(
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            opticalCompensation = OpticalCompensationConfig(enabled = true, magnificationFactor = 1.08f)
+        )
+        val plan = engine.generatePlan(listOf(asset), config)
+        val placed = plan.pages.first().items.single()
+        assertEquals(14f / 1.08f, placed.printedWidthMm, 0.01f)
+        assertEquals(14f, placed.targetWidthMm, 0.01f)
+    }
+
+    @Test
+    fun `multi-page spillover creates multiple pages when enabled and reports overflow when disabled`() {
+        val bigAsset = sampleAsset(diameterMm = 40f, count = 30)
+        val baseConfig = LayoutConfig(
+            paperWidthMm = 102f,
+            paperHeightMm = 152f,
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.MIXED_BATCH
+        )
+        val multiPagePlan = engine.generatePlan(listOf(bigAsset), baseConfig.copy(autoMultiPage = true))
+        assertTrue(multiPagePlan.pages.size > 1)
+        assertEquals(30, multiPagePlan.statistics.totalActiveItems)
+        assertEquals(0, multiPagePlan.statistics.overflowCount)
+
+        val singlePagePlan = engine.generatePlan(listOf(bigAsset), baseConfig.copy(autoMultiPage = false))
+        assertEquals(1, singlePagePlan.pages.size)
+        assertTrue(singlePagePlan.statistics.overflowCount > 0)
+    }
+}

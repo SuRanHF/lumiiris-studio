@@ -1,0 +1,133 @@
+package com.bjd.iriscraft.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class WorkMode(val displayName: String) {
+    PRINT("打印生产"),
+    SHOWCASE("展示色卡")
+}
+
+@Serializable
+enum class ArrangementMode(val displayName: String) {
+    GRID("标准网格"),
+    HONEYCOMB("错位蜂窝")
+}
+
+@Serializable
+enum class LayoutUnitMode(val displayName: String) {
+    SINGLE("单颗独立"),
+    PAIR("左右成对")
+}
+
+@Serializable
+enum class FillStrategy(val displayName: String) {
+    AUTO_FILL_SINGLE("单款铺满整页"),
+    MIXED_BATCH("多款按数量混排")
+}
+
+@Serializable
+enum class CutLineStyle(val displayName: String) {
+    SOLID("细实线"),
+    DASHED("虚线")
+}
+
+@Serializable
+data class MarginsMm(
+    val top: Float = 8f,
+    val bottom: Float = 14f,
+    val left: Float = 8f,
+    val right: Float = 8f
+)
+
+@Serializable
+data class PrintGuidesConfig(
+    val cutCircleEnabled: Boolean = true,
+    val cutCircleStyle: CutLineStyle = CutLineStyle.DASHED,
+    val cutCircleColorArgb: Int = 0xFF6B7280.toInt(),
+    val cutCircleStrokeMm: Float = 0.18f,
+    val crosshairEnabled: Boolean = false,
+    val bleedMm: Float = 0.5f,
+    val irisGuideEnabled: Boolean = true,
+    val irisGuideColorArgb: Int = 0x802563EB.toInt(),
+    val labelEnabled: Boolean = true,
+    val labelFontSizePt: Float = 6.5f,
+    val colorCalibrationBarEnabled: Boolean = true
+)
+
+/**
+ * Compensates for optical dome magnification caused by glass cabochons or UV resin domes.
+ * Example: when [magnificationFactor] = 1.08f, a 14.0mm target eye is printed at 14.0 / 1.08 = 12.96mm.
+ */
+@Serializable
+data class OpticalCompensationConfig(
+    val enabled: Boolean = false,
+    val magnificationFactor: Float = 1.08f
+) {
+    fun effectiveScale(): Float = if (!enabled || magnificationFactor <= 0.1f) 1f else 1f / magnificationFactor
+}
+
+@Serializable
+enum class ShowcaseTemplateStyle(val displayName: String) {
+    GRID_CARD("九宫格色卡"),
+    COLOR_CHART("色号图鉴表"),
+    DETAIL_LONG("电商长详情图")
+}
+
+@Serializable
+enum class WatermarkPosition(val displayName: String) {
+    BOTTOM_RIGHT("右下角"),
+    BOTTOM_CENTER("底部居中"),
+    TILED("全图斜向平铺")
+}
+
+@Serializable
+data class ShowcaseConfig(
+    val templateStyle: ShowcaseTemplateStyle = ShowcaseTemplateStyle.GRID_CARD,
+    val columns: Int = 3,
+    val cardPaddingMm: Float = 6f,
+    val itemSpacingMm: Float = 6f,
+    val cornerRadiusMm: Float = 5f,
+    val shadowEnabled: Boolean = true,
+    val showItemCode: Boolean = true,
+    val showSizeBadge: Boolean = true,
+    val headerTitle: String = "BJD 眼珠色卡图鉴",
+    val subtitle: String = "高透树脂 / 玻璃眼通用参考",
+    val watermarkText: String = "@IrisCraft Studio",
+    val watermarkEnabled: Boolean = true,
+    val watermarkOpacity: Float = 0.28f,
+    val watermarkPosition: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
+    val backgroundColorArgb: Int = 0xFFF3F4F6.toInt(),
+    val cardColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val exportWidthPx: Int = 1800
+)
+
+/**
+ * Full master configuration for both Print Production and Showcase modes.
+ */
+@Serializable
+data class LayoutConfig(
+    val workMode: WorkMode = WorkMode.PRINT,
+    val paperPresetId: String = PaperPresets.A4.id,
+    val paperWidthMm: Float = PaperPresets.A4.widthMm,
+    val paperHeightMm: Float = PaperPresets.A4.heightMm,
+    val landscapePaper: Boolean = false,
+    val dpi: Int = 300,
+    val displayUnit: UnitType = UnitType.MM,
+    val margins: MarginsMm = MarginsMm(),
+    val backgroundColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val arrangementMode: ArrangementMode = ArrangementMode.HONEYCOMB,
+    val unitMode: LayoutUnitMode = LayoutUnitMode.PAIR,
+    val fillStrategy: FillStrategy = FillStrategy.MIXED_BATCH,
+    val horizontalGapMm: Float = 3.0f,
+    val verticalGapMm: Float = 3.0f,
+    val pairInnerGapMm: Float = 1.5f,
+    val pairRightEyeMirror: Boolean = false,
+    val autoMultiPage: Boolean = true,
+    val guides: PrintGuidesConfig = PrintGuidesConfig(),
+    val opticalCompensation: OpticalCompensationConfig = OpticalCompensationConfig(),
+    val showcaseConfig: ShowcaseConfig = ShowcaseConfig()
+) {
+    val effectivePaperWidthMm: Float get() = if (landscapePaper) paperHeightMm else paperWidthMm
+    val effectivePaperHeightMm: Float get() = if (landscapePaper) paperWidthMm else paperHeightMm
+}

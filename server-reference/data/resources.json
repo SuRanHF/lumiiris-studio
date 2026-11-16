@@ -1,0 +1,15 @@
+{
+  "resources": [
+    {
+      "id": "sample_rainbow_glint",
+      "name": "幻彩细闪高光模板（示例）",
+      "type": "HIGHLIGHT_OVERLAY",
+      "description": "请将实际 1024px 透明高光 PNG 放到 server-reference/uploads/ 目录下并更新此下载链接",
+      "version": 1,
+      "downloadUrl": "http://127.0.0.1:8080/files/sample_rainbow_glint.png",
+      "previewUrl": null,
+      "sha256": "",
+      "fileSizeBytes": 0
+    }
+  ]
+}

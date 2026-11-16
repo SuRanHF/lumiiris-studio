@@ -1,0 +1,16 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+build/
+**/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+server-reference/.venv/
+server-reference/__pycache__/
+server-reference/uploads/

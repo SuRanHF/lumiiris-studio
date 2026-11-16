@@ -1,0 +1,689 @@
+package com.bjd.iriscraft.feature.workspace
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.bjd.iriscraft.core.image.EyeBitmapProcessor
+import com.bjd.iriscraft.core.image.ImageImportHelper
+import com.bjd.iriscraft.core.image.SheetExporter
+import com.bjd.iriscraft.core.layout.DefaultPrintLayoutEngine
+import com.bjd.iriscraft.core.layout.DefaultShowcaseLayoutEngine
+import com.bjd.iriscraft.core.layout.PrintLayoutEngine
+import com.bjd.iriscraft.core.layout.ShowcaseLayoutEngine
+import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeSourceType
+import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.IrisProject
+import com.bjd.iriscraft.core.model.LayoutConfig
+import com.bjd.iriscraft.core.model.LayoutPresetTemplate
+import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.project.ProjectRepository
+import com.bjd.iriscraft.core.psd.PsdAndroidDecoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+class WorkspaceViewModel(
+    private val appContext: Context,
+    private val projectRepository: ProjectRepository,
+    private val printEngine: PrintLayoutEngine = DefaultPrintLayoutEngine(),
+    private val showcaseEngine: ShowcaseLayoutEngine = DefaultShowcaseLayoutEngine(),
+    private val psdDecoder: PsdAndroidDecoder = PsdAndroidDecoder()
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(WorkspaceUiState())
+    val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val presets = projectRepository.listPresets()
+            val existing = projectRepository.listProjects().firstOrNull()
+            if (existing != null) {
+                _uiState.update {
+                    it.copy(
+                        projectId = existing.id,
+                        projectName = existing.name,
+                        config = existing.config,
+                        assets = existing.assets,
+                        selectedAssetId = existing.assets.firstOrNull()?.id,
+                        plan = existing.plan,
+                        showcasePlan = showcaseEngine.generateShowcase(existing.assets, existing.config),
+                        savedPresets = presets
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(savedPresets = presets) }
+            }
+        }
+    }
+
+    fun updateConfig(manualStrategyChanged: Boolean = false, transform: (LayoutConfig) -> LayoutConfig) {
+        _uiState.update { state ->
+            val newCfg = transform(state.config)
+            val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(state.assets, newCfg)
+            state.copy(
+                config = newCfg,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                hasManualFillStrategyOverride = state.hasManualFillStrategyOverride || manualStrategyChanged,
+                currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
+            )
+        }
+    }
+
+    fun runOneClickLayout() {
+        val current = _uiState.value
+        if (current.assets.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "请先导入至少 1 张眼珠图片或 PSD 文件") }
+            return
+        }
+
+        _uiState.update { state ->
+            // Smart strategy (Choice 4A): 1 asset -> auto-fill whole sheet; >=2 assets -> mixed batch
+            val effectiveStrategy = when {
+                state.hasManualFillStrategyOverride -> state.config.fillStrategy
+                state.assets.size == 1 -> FillStrategy.AUTO_FILL_SINGLE
+                else -> FillStrategy.MIXED_BATCH
+            }
+            val effectiveCfg = state.config.copy(fillStrategy = effectiveStrategy)
+            val plan = printEngine.generatePlan(state.assets, effectiveCfg, state.selectedAssetId)
+            val showcase = showcaseEngine.generateShowcase(state.assets, effectiveCfg)
+            val msg = if (plan.statistics.overflowCount > 0) {
+                "已排好 ${plan.statistics.totalActiveItems} 颗（有 ${plan.statistics.overflowCount} 组溢出当前页，可开启自动多页）"
+            } else {
+                "一键排好（${effectiveStrategy.displayName}）：共 ${plan.statistics.totalActiveItems} 颗 / ${plan.statistics.pageCount} 页（利用率 ${"%.1f".format(plan.statistics.areaUtilizationPercent)}%）"
+            }
+            state.copy(
+                config = effectiveCfg,
+                plan = plan,
+                showcasePlan = showcase,
+                currentPageIndex = 0,
+                selectedPlacedInstanceId = null,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = msg
+            )
+        }
+    }
+
+    fun selectPage(index: Int) {
+        _uiState.update {
+            it.copy(currentPageIndex = index.coerceIn(0, (it.plan.pages.size - 1).coerceAtLeast(0)))
+        }
+    }
+
+    fun selectAsset(assetId: String) {
+        _uiState.update { it.copy(selectedAssetId = assetId) }
+    }
+
+    fun selectPlacedInstance(instanceId: String?) {
+        _uiState.update { it.copy(selectedPlacedInstanceId = instanceId) }
+    }
+
+    fun nudgePlacedItem(instanceId: String, deltaXMm: Float, deltaYMm: Float) {
+        _uiState.update { state ->
+            state.copy(plan = printEngine.nudgeItem(state.plan, instanceId, deltaXMm, deltaYMm))
+        }
+    }
+
+    fun deletePlacedItem(instanceId: String) {
+        _uiState.update { state ->
+            state.copy(
+                plan = printEngine.deleteItem(state.plan, instanceId),
+                selectedPlacedInstanceId = null
+            )
+        }
+    }
+
+    fun replacePlacedItemWithSelectedAsset(instanceId: String) {
+        val state = _uiState.value
+        val targetAsset = state.assets.firstOrNull { it.id == state.selectedAssetId } ?: return
+        _uiState.update {
+            it.copy(
+                plan = printEngine.replaceItemAsset(it.plan, instanceId, targetAsset, it.config),
+                statusMessage = "已替换为：${targetAsset.name}"
+            )
+        }
+    }
+
+    fun updateAsset(assetId: String, transform: (EyeAsset) -> EyeAsset) {
+        _uiState.update { state ->
+            val newAssets = state.assets.map { if (it.id == assetId) transform(it) else it }
+            val newPlan = printEngine.generatePlan(newAssets, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, state.config)
+            state.copy(assets = newAssets, plan = newPlan, showcasePlan = newShowcase)
+        }
+    }
+
+    fun removeAsset(assetId: String) {
+        _uiState.update { state ->
+            val newAssets = state.assets.filterNot { it.id == assetId }
+            val newSel = if (state.selectedAssetId == assetId) newAssets.firstOrNull()?.id else state.selectedAssetId
+            val autoCfg = if (!state.hasManualFillStrategyOverride && newAssets.size == 1) {
+                state.config.copy(fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
+            } else {
+                state.config
+            }
+            val newPlan = printEngine.generatePlan(newAssets, autoCfg, newSel)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, autoCfg)
+            state.copy(
+                assets = newAssets,
+                config = autoCfg,
+                selectedAssetId = newSel,
+                plan = newPlan,
+                showcasePlan = newShowcase
+            )
+        }
+    }
+
+    fun importFilesFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在解析素材...") }
+            val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+            var importedCount = 0
+            var lastImportedAsset: EyeAsset? = null
+
+            for (uri in uris) {
+                val fileName = resolveFileName(uri)
+                if (fileName.endsWith(".psd", ignoreCase = true) || fileName.endsWith(".psb", ignoreCase = true)) {
+                    runCatching {
+                        val tempPsd = File(appContext.cacheDir, "psd_imports/${UUID.randomUUID()}_$fileName")
+                        withContext(Dispatchers.IO) {
+                            tempPsd.parentFile?.mkdirs()
+                            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(tempPsd).use { out -> input.copyTo(out) }
+                            } ?: error("无法读取 PSD 文件流")
+                        }
+                        val parsedMeta = psdDecoder.parseMetadata(tempPsd)
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                psdSession = PsdImportSession(fileName, tempPsd, parsedMeta),
+                                statusMessage = null
+                            )
+                        }
+                        return@launch
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 解析失败: ${err.message}") }
+                    }
+                } else {
+                    runCatching {
+                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 1600)
+                        val id = "eye_${UUID.randomUUID().toString().take(8)}"
+                        val dest = File(assetDir, "$id.png")
+                        ImageImportHelper.saveBitmapAsPng(bmp, dest)
+                        val w = bmp.width
+                        val h = bmp.height
+                        bmp.recycle()
+
+                        val nextIndex = _uiState.value.assets.size + 1
+                        val newAsset = EyeAsset(
+                            id = id,
+                            name = fileName.substringBeforeLast('.').take(18),
+                            code = "#%02d".format(nextIndex),
+                            sourceType = EyeSourceType.IMAGE,
+                            localBitmapPath = dest.absolutePath,
+                            originalWidthPx = w,
+                            originalHeightPx = h
+                        )
+                        addAssetAndRelayout(newAsset)
+                        lastImportedAsset = newAsset
+                        importedCount++
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(statusMessage = "图片导入失败: ${err.message}") }
+                    }
+                }
+            }
+
+            _uiState.update { state ->
+                val showQuickConfirm = importedCount == 1 && lastImportedAsset != null
+                state.copy(
+                    isBusy = false,
+                    pendingQuickImportAsset = if (showQuickConfirm) lastImportedAsset else null,
+                    layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
+                    statusMessage = if (importedCount > 0) "已导入 $importedCount 个素材" else state.statusMessage
+                )
+            }
+        }
+    }
+
+    fun dismissQuickImportDialog() {
+        _uiState.update { it.copy(pendingQuickImportAsset = null) }
+    }
+
+    fun confirmQuickImport(
+        asset: EyeAsset,
+        diameterMm: Float,
+        irisRatio: Float,
+        fillStrategy: FillStrategy,
+        desiredCount: Int,
+        unitMode: LayoutUnitMode,
+        hGapMm: Float,
+        vGapMm: Float
+    ) {
+        _uiState.update { state ->
+            val updatedAssets = state.assets.map {
+                if (it.id == asset.id) {
+                    it.copy(
+                        targetWidthMm = diameterMm,
+                        targetHeightMm = diameterMm,
+                        irisRatio = irisRatio,
+                        desiredCount = desiredCount
+                    )
+                } else {
+                    it
+                }
+            }
+            val newCfg = state.config.copy(
+                fillStrategy = fillStrategy,
+                unitMode = unitMode,
+                horizontalGapMm = hGapMm,
+                verticalGapMm = vGapMm
+            )
+            val newPlan = printEngine.generatePlan(updatedAssets, newCfg, asset.id)
+            val newShowcase = showcaseEngine.generateShowcase(updatedAssets, newCfg)
+            state.copy(
+                assets = updatedAssets,
+                config = newCfg,
+                selectedAssetId = asset.id,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                pendingQuickImportAsset = null,
+                hasManualFillStrategyOverride = false,
+                currentPageIndex = 0,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已按 ${"%.1f".format(diameterMm)}mm 一键排好共 ${newPlan.statistics.totalActiveItems} 颗（${newPlan.statistics.pageCount} 页）"
+            )
+        }
+    }
+
+    fun dismissPsdDialog() {
+        _uiState.update { it.copy(psdSession = null) }
+    }
+
+    fun importPsdComposite(session: PsdImportSession) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式解码 PSD 合并图层...") }
+            runCatching {
+                val bmp = psdDecoder.getMergedPreviewBitmap(
+                    psdFile = session.localTempPsdFile,
+                    doc = session.document,
+                    maxOutputDimension = 1600
+                ) ?: error("PSD 未包含可用合并预览图层")
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val id = "psd_${UUID.randomUUID().toString().take(8)}"
+                val outFile = File(assetDir, "$id.png")
+                ImageImportHelper.saveBitmapAsPng(bmp, outFile)
+                val w = bmp.width
+                val h = bmp.height
+                bmp.recycle()
+
+                val nextIdx = _uiState.value.assets.size + 1
+                val asset = EyeAsset(
+                    id = id,
+                    name = session.sourceFileName.substringBeforeLast('.'),
+                    code = "#%02d".format(nextIdx),
+                    sourceType = EyeSourceType.PSD_COMPOSITE,
+                    localBitmapPath = outFile.absolutePath,
+                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                    psdLayers = session.document.layersTopToBottom.map { it.node },
+                    originalWidthPx = w,
+                    originalHeightPx = h
+                )
+                addAssetAndRelayout(asset)
+                asset
+            }.onSuccess { asset ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        pendingQuickImportAsset = asset,
+                        layoutPulseNonce = it.layoutPulseNonce + 1,
+                        statusMessage = "已流式导入 PSD 合并成品图"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 导入异常: ${err.message}") }
+            }
+        }
+    }
+
+    fun importPsdCustomLayers(session: PsdImportSession, editedNodes: List<PsdLayerNode>) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在逐层流式合成 PSD 图层...") }
+            runCatching {
+                val bmp = psdDecoder.composeLayers(
+                    psdFile = session.localTempPsdFile,
+                    doc = session.document,
+                    layerNodes = editedNodes,
+                    maxOutputDimension = 1600
+                )
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val id = "psdl_${UUID.randomUUID().toString().take(8)}"
+                val outFile = File(assetDir, "$id.png")
+                ImageImportHelper.saveBitmapAsPng(bmp, outFile)
+                val w = bmp.width
+                val h = bmp.height
+                bmp.recycle()
+
+                val nextIdx = _uiState.value.assets.size + 1
+                val asset = EyeAsset(
+                    id = id,
+                    name = "${session.sourceFileName.substringBeforeLast('.')}·图层合成",
+                    code = "#%02d".format(nextIdx),
+                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                    localBitmapPath = outFile.absolutePath,
+                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                    psdLayers = editedNodes,
+                    originalWidthPx = w,
+                    originalHeightPx = h
+                )
+                addAssetAndRelayout(asset)
+                asset
+            }.onSuccess { asset ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        pendingQuickImportAsset = asset,
+                        layoutPulseNonce = it.layoutPulseNonce + 1,
+                        statusMessage = "已按选定图层流式合成并导入"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "图层合成失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun importPsdSplitBatch(session: PsdImportSession, selectedIds: Set<String>) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式拆解 PSD 图层组...") }
+            runCatching {
+                val splitItems = psdDecoder.splitIntoIndependentEyes(
+                    psdFile = session.localTempPsdFile,
+                    doc = session.document,
+                    selectedGroupOrLayerIds = selectedIds.ifEmpty { null },
+                    maxItemDimension = 1280
+                )
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                var count = 0
+                for (item in splitItems) {
+                    val id = "psds_${UUID.randomUUID().toString().take(8)}"
+                    val outFile = File(assetDir, "$id.png")
+                    ImageImportHelper.saveBitmapAsPng(item.bitmap, outFile)
+                    val w = item.bitmap.width
+                    val h = item.bitmap.height
+                    item.bitmap.recycle()
+
+                    val nextIdx = _uiState.value.assets.size + 1
+                    addAssetAndRelayout(
+                        EyeAsset(
+                            id = id,
+                            name = item.name.take(20),
+                            code = "#%02d".format(nextIdx),
+                            sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
+                            localBitmapPath = outFile.absolutePath,
+                            psdSourcePath = session.localTempPsdFile.absolutePath,
+                            psdGroupId = item.groupId,
+                            originalWidthPx = w,
+                            originalHeightPx = h
+                        )
+                    )
+                    count++
+                }
+                count
+            }.onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        layoutPulseNonce = it.layoutPulseNonce + 1,
+                        statusMessage = if (count > 0) "已从 PSD 流式拆出 $count 颗独立眼珠并排好" else "未检测到可拆分的独立可见图层"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 拆分失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun openFissionEditor(asset: EyeAsset?) {
+        _uiState.update { it.copy(editingAssetForFission = asset) }
+    }
+
+    fun generateColorVariants(baseAsset: EyeAsset, useCurated: Boolean, count: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, editingAssetForFission = null, statusMessage = "正在生成多色号裂变...") }
+            runCatching {
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                EyeBitmapProcessor.generateColorVariants(baseAsset, assetDir, useCurated, count)
+            }.onSuccess { variants ->
+                _uiState.update { state ->
+                    val newAssets = state.assets + variants
+                    val newCfg = if (!state.hasManualFillStrategyOverride && newAssets.size > 1) {
+                        state.config.copy(fillStrategy = FillStrategy.MIXED_BATCH)
+                    } else state.config
+                    val newPlan = printEngine.generatePlan(newAssets, newCfg, state.selectedAssetId)
+                    val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
+                    state.copy(
+                        isBusy = false,
+                        assets = newAssets,
+                        config = newCfg,
+                        plan = newPlan,
+                        showcasePlan = newShowcase,
+                        layoutPulseNonce = state.layoutPulseNonce + 1,
+                        statusMessage = "已衍生 ${variants.size} 个色号并自动加入排版"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "多色衍生失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun exportCurrentPrintPng() {
+        val state = _uiState.value
+        val page = state.plan.pages.getOrNull(state.currentPageIndex) ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染高分辨率 PNG...") }
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val file = File(outDir, "IrisCraft_P${page.pageIndex + 1}_${System.currentTimeMillis()}.png")
+                SheetExporter.exportPrintPng(
+                    context = appContext,
+                    page = page,
+                    assetsById = state.assets.associateBy { it.id },
+                    config = state.config,
+                    outputFile = file
+                )
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = ExportResultFeedback("高清打印 PNG 已生成", file, "image/png"),
+                        statusMessage = "导出 PNG 成功：${file.name}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "PNG 导出失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun exportAllPagesPdf() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成精确毫米 PDF...") }
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val file = File(outDir, "IrisCraft_PrintSheet_${System.currentTimeMillis()}.pdf")
+                SheetExporter.exportPrintPdf(
+                    context = appContext,
+                    plan = state.plan,
+                    assetsById = state.assets.associateBy { it.id },
+                    config = state.config,
+                    outputFile = file
+                )
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = ExportResultFeedback("精确尺寸 PDF 已生成", file, "application/pdf"),
+                        statusMessage = "导出 PDF 成功（共 ${state.plan.pages.size} 页）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "PDF 导出失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun exportShowcasePng() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染色卡展示图...") }
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val file = File(outDir, "IrisCraft_Showcase_${System.currentTimeMillis()}.png")
+                SheetExporter.exportShowcasePng(
+                    context = appContext,
+                    plan = state.showcasePlan,
+                    assetsById = state.assets.associateBy { it.id },
+                    config = state.config,
+                    outputFile = file
+                )
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = ExportResultFeedback("展示色卡图已生成", file, "image/png"),
+                        statusMessage = "展示图导出成功：${file.name}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "展示图导出失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun triggerSystemPrint(activityContext: Context) {
+        val state = _uiState.value
+        SheetExporter.printWithSystemManager(
+            activityContext = activityContext,
+            jobName = "${state.projectName}_Print",
+            plan = state.plan,
+            assetsById = state.assets.associateBy { it.id },
+            config = state.config
+        )
+    }
+
+    fun saveCurrentProject(name: String? = null) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val finalName = name?.takeIf { it.isNotBlank() } ?: state.projectName
+            val proj = IrisProject(
+                id = state.projectId,
+                name = finalName,
+                createdAtEpochMs = System.currentTimeMillis(),
+                updatedAtEpochMs = System.currentTimeMillis(),
+                config = state.config,
+                assets = state.assets,
+                plan = state.plan
+            )
+            projectRepository.saveProject(proj)
+            _uiState.update { it.copy(projectName = finalName, statusMessage = "工程已保存：$finalName") }
+        }
+    }
+
+    fun loadProject(project: IrisProject) {
+        _uiState.update {
+            it.copy(
+                projectId = project.id,
+                projectName = project.name,
+                config = project.config,
+                assets = project.assets,
+                selectedAssetId = project.assets.firstOrNull()?.id,
+                plan = project.plan,
+                showcasePlan = showcaseEngine.generateShowcase(project.assets, project.config),
+                currentPageIndex = 0,
+                layoutPulseNonce = it.layoutPulseNonce + 1,
+                statusMessage = "已载入工程：${project.name}"
+            )
+        }
+    }
+
+    fun saveCurrentAsPreset(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val template = LayoutPresetTemplate(
+                id = "preset_${UUID.randomUUID().toString().take(8)}",
+                name = name.trim(),
+                description = "${_uiState.value.config.paperPresetId.uppercase()} · ${_uiState.value.config.arrangementMode.displayName}",
+                createdAtEpochMs = System.currentTimeMillis(),
+                config = _uiState.value.config
+            )
+            projectRepository.savePreset(template)
+            val updated = projectRepository.listPresets()
+            _uiState.update { it.copy(savedPresets = updated, statusMessage = "已保存预设：${template.name}") }
+        }
+    }
+
+    fun applyPreset(template: LayoutPresetTemplate) {
+        updateConfig(manualStrategyChanged = true) { template.config }
+        _uiState.update {
+            it.copy(
+                layoutPulseNonce = it.layoutPulseNonce + 1,
+                statusMessage = "已套用预设：${template.name}"
+            )
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun clearExportFeedback() {
+        _uiState.update { it.copy(lastExport = null) }
+    }
+
+    private fun addAssetAndRelayout(newAsset: EyeAsset) {
+        _uiState.update { state ->
+            val newAssets = state.assets + newAsset
+            // Smart strategy (Choice 4A)
+            val effectiveStrategy = when {
+                state.hasManualFillStrategyOverride -> state.config.fillStrategy
+                newAssets.size == 1 -> FillStrategy.AUTO_FILL_SINGLE
+                else -> FillStrategy.MIXED_BATCH
+            }
+            val effectiveCfg = state.config.copy(fillStrategy = effectiveStrategy)
+            val newPlan = printEngine.generatePlan(newAssets, effectiveCfg, newAsset.id)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, effectiveCfg)
+            state.copy(
+                assets = newAssets,
+                config = effectiveCfg,
+                selectedAssetId = newAsset.id,
+                plan = newPlan,
+                showcasePlan = newShowcase
+            )
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return cursor.getString(idx) ?: "eye_${System.currentTimeMillis()}.png"
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "eye_${System.currentTimeMillis()}.png"
+    }
+}

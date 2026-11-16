@@ -1,0 +1,101 @@
+package com.bjd.iriscraft.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class EyeSourceType {
+    IMAGE,
+    PSD_COMPOSITE,
+    PSD_LAYER_COMPOSE,
+    PSD_EXTRACTED_ITEM,
+    DERIVED_COLOR_VARIANT
+}
+
+@Serializable
+data class PsdLayerNode(
+    val id: String,
+    val name: String,
+    val depth: Int,
+    val isGroup: Boolean,
+    val visible: Boolean,
+    val opacity: Float, // 0f..1f
+    val blendKey: String,
+    val boundsLeft: Int,
+    val boundsTop: Int,
+    val boundsRight: Int,
+    val boundsBottom: Int,
+    val parentGroupId: String? = null
+)
+
+@Serializable
+data class ColorAdjustment(
+    val hueShiftDeg: Float = 0f,      // -180..180
+    val saturation: Float = 1f,       // 0..2
+    val brightness: Float = 0f,       // -1..1
+    val contrast: Float = 1f          // 0.2..2
+) {
+    val isIdentity: Boolean
+        get() = hueShiftDeg == 0f && saturation == 1f && brightness == 0f && contrast == 1f
+}
+
+@Serializable
+data class WhiteBgRemovalConfig(
+    val enabled: Boolean = false,
+    val threshold: Float = 0.90f, // 0.6..0.99 luminance threshold
+    val feather: Float = 0.08f
+)
+
+@Serializable
+data class OverlayConfig(
+    val overlayId: String? = null,
+    val opacity: Float = 0.85f
+)
+
+/**
+ * Single eye / iris graphic asset imported into the studio project.
+ */
+@Serializable
+data class EyeAsset(
+    val id: String,
+    val name: String,
+    val code: String = "#01",
+    val sourceType: EyeSourceType = EyeSourceType.IMAGE,
+    val localBitmapPath: String,
+    val psdSourcePath: String? = null,
+    val psdGroupId: String? = null,
+    val psdLayers: List<PsdLayerNode> = emptyList(),
+    val originalWidthPx: Int = 1000,
+    val originalHeightPx: Int = 1000,
+    val targetWidthMm: Float = 14.0f,
+    val targetHeightMm: Float = 14.0f,
+    val lockAspectRatio: Boolean = true,
+    val irisRatio: Float = 0.52f,
+    val rotationDeg: Float = 0f,
+    val mirrorHorizontal: Boolean = false,
+    val desiredCount: Int = 4, // Pairs in PAIR mode, singles in SINGLE mode
+    val colorAdjustment: ColorAdjustment = ColorAdjustment(),
+    val whiteBgRemoval: WhiteBgRemovalConfig = WhiteBgRemovalConfig(),
+    val circularCrop: Boolean = true,
+    val overlay: OverlayConfig = OverlayConfig()
+)
+
+@Serializable
+data class ColorVariantPreset(
+    val name: String,
+    val hueShiftDeg: Float,
+    val saturation: Float = 1f,
+    val brightness: Float = 0f
+)
+
+object CuratedBjdColorVariants {
+    val presets: List<ColorVariantPreset> = listOf(
+        ColorVariantPreset("樱花粉", -45f, 1.1f, 0.04f),
+        ColorVariantPreset("冰海蓝", 165f, 1.08f, 0.02f),
+        ColorVariantPreset("琥珀金", 32f, 1.15f, 0.03f),
+        ColorVariantPreset("紫罗兰", -110f, 1.05f, 0f),
+        ColorVariantPreset("翡翠绿", 110f, 1.1f, -0.02f),
+        ColorVariantPreset("薄荷青", 138f, 1.02f, 0.05f),
+        ColorVariantPreset("酒红魅", -15f, 1.2f, -0.04f),
+        ColorVariantPreset("冷烟灰", 0f, 0.25f, 0.04f)
+    )
+}
