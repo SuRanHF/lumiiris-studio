@@ -35,6 +35,7 @@ import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.image.HighlightOverlayProvider
 import com.bjd.iriscraft.core.model.BjdEyePresets
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeMetrics
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,7 +94,7 @@ fun AssetDetailAndFissionDialog(
                         )
                     }
 
-                    Text("BJD 标准尺寸一键套用", fontSize = 12.sp, color = palette.textSecondary)
+                    Text("BJD 眼柄常用尺寸（3~15mm，按实际上下高度）", fontSize = 12.sp, color = palette.textSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -101,46 +102,55 @@ fun AssetDetailAndFissionDialog(
                         BjdEyePresets.all.forEach { preset ->
                             StudioChip(
                                 label = preset.label,
-                                selected = kotlin.math.abs(edited.targetWidthMm - preset.diameterMm) < 0.1f,
+                                selected = kotlin.math.abs(edited.nominalDiameterMm - preset.diameterMm) < 0.1f,
                                 onClick = {
-                                    edited = edited.copy(
-                                        targetWidthMm = preset.diameterMm,
-                                        targetHeightMm = preset.diameterMm,
-                                        irisRatio = preset.defaultIrisRatio
-                                    )
+                                    edited = EyeMetrics.applyCalibratedVerticalDiameter(edited, preset.diameterMm)
+                                        .copy(irisRatio = preset.defaultIrisRatio)
                                 }
                             )
                         }
                     }
 
                     StudioSwitchRow(
-                        title = "锁定正圆 / 等比例",
-                        subtitle = "关闭后可单独微调宽度与高度（椭圆眼适用）",
+                        title = "锁定原图宽高比例",
+                        subtitle = "关闭后可单独微调宽度与高度",
                         checked = edited.lockAspectRatio,
                         onCheckedChange = { locked ->
-                            edited = if (locked) edited.copy(lockAspectRatio = true, targetHeightMm = edited.targetWidthMm)
-                            else edited.copy(lockAspectRatio = false)
+                            edited = if (locked) {
+                                EyeMetrics.applyCalibratedVerticalDiameter(
+                                    edited.copy(lockAspectRatio = true),
+                                    edited.nominalDiameterMm
+                                )
+                            } else {
+                                edited.copy(lockAspectRatio = false)
+                            }
                         }
                     )
 
-                    StudioSliderRow(
-                        label = if (edited.lockAspectRatio) "目标直径 (mm)" else "目标宽度 (mm)",
-                        valueText = "${"%.1f".format(edited.targetWidthMm)} mm",
-                        value = edited.targetWidthMm,
-                        valueRange = 4f..32f,
-                        onValueChange = { w ->
-                            edited = if (edited.lockAspectRatio) edited.copy(targetWidthMm = w, targetHeightMm = w)
-                            else edited.copy(targetWidthMm = w)
-                        }
-                    )
-
-                    if (!edited.lockAspectRatio) {
+                    if (edited.lockAspectRatio) {
+                        StudioSliderRow(
+                            label = "目标上下高度 (mm)",
+                            valueText = "${"%.1f".format(edited.nominalDiameterMm)} mm (输出 ${"%.1f".format(edited.targetWidthMm)}×${"%.1f".format(edited.targetHeightMm)})",
+                            value = edited.nominalDiameterMm,
+                            valueRange = 3f..32f,
+                            onValueChange = { hMm ->
+                                edited = EyeMetrics.applyCalibratedVerticalDiameter(edited, hMm)
+                            }
+                        )
+                    } else {
+                        StudioSliderRow(
+                            label = "目标宽度 (mm)",
+                            valueText = "${"%.1f".format(edited.targetWidthMm)} mm",
+                            value = edited.targetWidthMm,
+                            valueRange = 3f..32f,
+                            onValueChange = { w -> edited = edited.copy(targetWidthMm = w) }
+                        )
                         StudioSliderRow(
                             label = "目标高度 (mm)",
                             valueText = "${"%.1f".format(edited.targetHeightMm)} mm",
                             value = edited.targetHeightMm,
-                            valueRange = 4f..32f,
-                            onValueChange = { h -> edited = edited.copy(targetHeightMm = h) }
+                            valueRange = 3f..32f,
+                            onValueChange = { h -> edited = edited.copy(targetHeightMm = h, nominalDiameterMm = h) }
                         )
                     }
 
@@ -271,6 +281,74 @@ fun AssetDetailAndFissionDialog(
                 }
                 TextButton(onClick = onDismiss) { Text("关闭") }
             }
+        }
+    )
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun BatchResizeAllEyesDialog(
+    assetCount: Int,
+    initialHeightMm: Float,
+    onConfirm: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val targetHeightState = androidx.compose.runtime.remember(initialHeightMm) {
+        androidx.compose.runtime.mutableFloatStateOf(initialHeightMm.coerceIn(3f, 28f))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("统一修改全部眼珠大小") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            ) {
+                Text(
+                    text = "将按每张图的实际有效图案上下高度实时重测，并保持原图宽高比例，一键覆盖当前全部 $assetCount 组眼珠。",
+                    fontSize = 12.sp,
+                    color = LocalStudioPalette.current.textSecondary
+                )
+                Text(
+                    text = "BJD 眼柄常用尺寸（3~15mm，按实际上下高度）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LocalStudioPalette.current.textPrimary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BjdEyePresets.all.forEach { preset ->
+                        val selected = kotlin.math.abs(targetHeightState.floatValue - preset.diameterMm) < 0.08f
+                        StudioChip(
+                            label = preset.label,
+                            selected = selected,
+                            onClick = { targetHeightState.floatValue = preset.diameterMm }
+                        )
+                    }
+                }
+                StudioSliderRow(
+                    label = "目标上下高度",
+                    valueText = "%.1f mm".format(targetHeightState.floatValue),
+                    value = targetHeightState.floatValue,
+                    valueRange = 3f..28f,
+                    onValueChange = { targetHeightState.floatValue = it }
+                )
+            }
+        },
+        confirmButton = {
+            StudioPrimaryButton(
+                text = "覆盖全部 ($assetCount)",
+                onClick = { onConfirm(targetHeightState.floatValue) }
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

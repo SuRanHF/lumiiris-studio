@@ -1,14 +1,22 @@
 package com.bjd.iriscraft.feature.showcase
 
+import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -27,12 +34,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,17 +57,27 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioCard
+import com.bjd.iriscraft.core.designsystem.StudioChip
 import com.bjd.iriscraft.core.designsystem.StudioColorSwatchRow
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
+import com.bjd.iriscraft.core.image.EyeBitmapProcessor
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.ShowcaseTemplateStyle
 import com.bjd.iriscraft.core.model.WatermarkPosition
+import com.bjd.iriscraft.feature.workspace.ExportCompleteDialogHost
 import com.bjd.iriscraft.feature.workspace.WorkspaceUiState
 import com.bjd.iriscraft.feature.workspace.WorkspaceViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.round
+import kotlin.math.roundToInt
 
 @Composable
 fun ShowcaseScreen(
@@ -141,6 +164,11 @@ fun ShowcaseScreen(
             }
         }
     }
+
+    ExportCompleteDialogHost(
+        lastExport = state.lastExport,
+        viewModel = viewModel
+    )
 }
 
 @Composable
@@ -149,9 +177,21 @@ private fun ShowcasePreviewCardBoard(
     modifier: Modifier = Modifier
 ) {
     val sc = state.config.showcaseConfig
-    val bgCol = Color(sc.backgroundColorArgb)
-    val cardCol = Color(sc.cardColorArgb)
+    val bgCol = Color(EyeBitmapProcessor.proofArgbColor(sc.backgroundColorArgb, state.config.colorMode))
+    val cardCol = Color(EyeBitmapProcessor.proofArgbColor(sc.cardColorArgb, state.config.colorMode))
     val textDark = (0.299 * bgCol.red + 0.587 * bgCol.green + 0.114 * bgCol.blue) > 0.55
+
+    var wmPreviewBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sc.watermarkCustomImagePath) {
+        val path = sc.watermarkCustomImagePath
+        wmPreviewBmp = if (!path.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching { File(path).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -159,8 +199,8 @@ private fun ShowcasePreviewCardBoard(
         shadowElevation = 6.dp,
         modifier = modifier
     ) {
-        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
                 Text(
                     text = sc.headerTitle,
                     fontSize = 18.sp,
@@ -201,7 +241,7 @@ private fun ShowcasePreviewCardBoard(
                             val req = remember(asset.localBitmapPath) {
                                 ImageRequest.Builder(context)
                                     .data(File(asset.localBitmapPath))
-                                    .size(256)
+                                    .size(320)
                                     .build()
                             }
                             Surface(
@@ -218,10 +258,8 @@ private fun ShowcasePreviewCardBoard(
                                     AsyncImage(
                                         model = req,
                                         contentDescription = asset.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(64.dp)
-                                            .clip(CircleShape)
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(64.dp)
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Text(
@@ -235,8 +273,10 @@ private fun ShowcasePreviewCardBoard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (sc.showSizeBadge) {
+                                        val d = asset.nominalDiameterMm
+                                        val dLabel = if (abs(d - round(d)) < 0.05f) "${d.roundToInt()}mm" else "${"%.1f".format(d)}mm"
                                         Text(
-                                            text = "${"%.0f".format(asset.targetWidthMm)}mm",
+                                            text = dLabel,
                                             fontSize = 10.sp,
                                             color = Color.Gray
                                         )
@@ -248,25 +288,88 @@ private fun ShowcasePreviewCardBoard(
                 }
             }
 
-            if (sc.watermarkEnabled && sc.watermarkText.isNotBlank()) {
-                Text(
-                    text = sc.watermarkText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = (if (textDark) Color.Black else Color.White).copy(alpha = sc.watermarkOpacity),
-                    modifier = Modifier.align(
-                        when (sc.watermarkPosition) {
-                            WatermarkPosition.BOTTOM_CENTER -> Alignment.BottomCenter
-                            WatermarkPosition.TILED -> Alignment.Center
-                            WatermarkPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+            // Real-time interactive watermark preview layer (supports text + custom Logo + density + angle)
+            if (sc.watermarkEnabled && (sc.watermarkText.isNotBlank() || wmPreviewBmp != null)) {
+                val baseInk = if (textDark) Color.Black else Color.White
+                val wmPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+                val imgPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+
+                Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                    val w = size.width
+                    val h = size.height
+                    val opacity = sc.watermarkOpacity.coerceIn(0.05f, 0.92f)
+                    val scale = sc.watermarkScale.coerceIn(0.5f, 2.5f)
+                    wmPaint.color = baseInk.copy(alpha = opacity).toArgb()
+                    wmPaint.textSize = w * 0.030f * scale
+                    wmPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    imgPaint.alpha = (opacity * 255f).roundToInt().coerceIn(8, 255)
+
+                    val lines = sc.watermarkText.trim().takeIf { it.isNotEmpty() }?.lines()?.filter { it.isNotBlank() }.orEmpty()
+                    val lineH = wmPaint.textSize * 1.24f
+                    val textW = lines.maxOfOrNull { wmPaint.measureText(it) } ?: 0f
+                    val textH = lines.size * lineH
+                    val logo = wmPreviewBmp?.takeIf { !it.isRecycled }
+                    val logoH = if (logo != null) w * 0.075f * scale else 0f
+                    val logoW = if (logo != null) logoH * (logo.width.coerceAtLeast(1).toFloat() / logo.height.coerceAtLeast(1).toFloat()) else 0f
+                    val stampW = max(textW, logoW).coerceAtLeast(w * 0.08f)
+                    val stampH = logoH + (if (logoH > 0f && textH > 0f) lineH * 0.2f else 0f) + textH
+
+                    drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+                        fun drawStamp(cx: Float, cy: Float, align: Paint.Align) {
+                            wmPaint.textAlign = align
+                            var curTop = cy - stampH * 0.5f
+                            if (logo != null) {
+                                val left = when (align) {
+                                    Paint.Align.RIGHT -> cx - logoW
+                                    Paint.Align.LEFT -> cx
+                                    else -> cx - logoW * 0.5f
+                                }
+                                nc.drawBitmap(logo, null, RectF(left, curTop, left + logoW, curTop + logoH), imgPaint)
+                                curTop += logoH + lineH * 0.2f
+                            }
+                            var baseline = curTop + wmPaint.textSize * 0.9f
+                            for (line in lines) {
+                                nc.drawText(line, cx, baseline, wmPaint)
+                                baseline += lineH
+                            }
                         }
-                    )
-                )
+
+                        val pad = w * 0.045f
+                        when (sc.watermarkPosition) {
+                            WatermarkPosition.BOTTOM_RIGHT -> drawStamp(w - pad, h - pad - stampH * 0.35f, Paint.Align.RIGHT)
+                            WatermarkPosition.BOTTOM_CENTER -> drawStamp(w * 0.5f, h - pad - stampH * 0.35f, Paint.Align.CENTER)
+                            WatermarkPosition.TILED -> {
+                                val density = sc.watermarkDensity.coerceIn(0.4f, 2.6f)
+                                val angle = sc.watermarkAngleDeg.coerceIn(-65f, 65f)
+                                val stepX = max(stampW + w * 0.06f, (w * 0.38f) / density)
+                                val stepY = max(stampH + h * 0.05f, stepX * 0.72f)
+                                nc.save()
+                                nc.rotate(angle, w * 0.5f, h * 0.5f)
+                                val bound = max(w, h) * 1.45f
+                                var row = 0
+                                var y = -bound * 0.45f
+                                while (y < bound * 1.35f) {
+                                    val rowOffset = if (row % 2 == 1) stepX * 0.5f else 0f
+                                    var x = -bound * 0.45f + rowOffset
+                                    while (x < bound * 1.35f) {
+                                        drawStamp(x, y, Paint.Align.CENTER)
+                                        x += stepX
+                                    }
+                                    y += stepY
+                                    row++
+                                }
+                                nc.restore()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShowcaseInspectorColumn(
     state: WorkspaceUiState,
@@ -274,14 +377,52 @@ private fun ShowcaseInspectorColumn(
     modifier: Modifier = Modifier
 ) {
     val sc = state.config.showcaseConfig
+    val wmPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setCustomWatermarkImage(uri)
+        }
+    }
+
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        StudioCard(title = "展示版式") {
+        StudioCard(title = "展示版式与画质") {
             StudioSegmentedSelector(
                 options = ShowcaseTemplateStyle.entries,
                 selected = sc.templateStyle,
                 labelOf = { it.displayName },
                 onSelect = { st ->
                     viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(templateStyle = st)) }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            StudioSegmentedSelector(
+                options = listOf(1800, 2400, 3200),
+                selected = sc.exportWidthPx.coerceIn(1800, 3200).let { w ->
+                    when {
+                        w >= 2900 -> 3200
+                        w >= 2100 -> 2400
+                        else -> 1800
+                    }
+                },
+                labelOf = {
+                    when (it) {
+                        3200 -> "3200px 超清"
+                        2400 -> "2400px 高清"
+                        else -> "1800px 标准"
+                    }
+                },
+                onSelect = { widthPx ->
+                    viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(exportWidthPx = widthPx)) }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            StudioSegmentedSelector(
+                options = OutputColorMode.entries,
+                selected = state.config.colorMode,
+                labelOf = { it.displayName },
+                onSelect = { cm ->
+                    viewModel.updateConfig { it.copy(colorMode = cm) }
                 }
             )
             if (sc.templateStyle != ShowcaseTemplateStyle.DETAIL_LONG) {
@@ -327,7 +468,7 @@ private fun ShowcaseInspectorColumn(
             )
         }
 
-        StudioCard(title = "标题与店铺水印") {
+        StudioCard(title = "标题与自定义防盗水印") {
             OutlinedTextField(
                 value = sc.headerTitle,
                 onValueChange = { t ->
@@ -361,11 +502,45 @@ private fun ShowcaseInspectorColumn(
                     onValueChange = { wt ->
                         viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkText = wt)) }
                     },
-                    label = { Text("水印文本") },
-                    singleLine = true,
+                    label = { Text("自定义水印文字（支持换行）") },
+                    maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("@璃瞳 LumiIris", "禁止盗图二改", "原创手作 · 盗图必究", "仅作色卡参考").forEach { tag ->
+                        StudioChip(
+                            label = tag,
+                            selected = sc.watermarkText == tag,
+                            onClick = {
+                                viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkText = tag)) }
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    StudioPrimaryButton(
+                        text = if (sc.watermarkCustomImagePath.isNullOrBlank()) "添加图片/Logo水印" else "更换Logo水印",
+                        secondary = true,
+                        onClick = { wmPicker.launch("image/*") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!sc.watermarkCustomImagePath.isNullOrBlank()) {
+                        StudioPrimaryButton(
+                            text = "移除图片",
+                            secondary = true,
+                            onClick = { viewModel.clearCustomWatermarkImage() }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 StudioSegmentedSelector(
                     options = WatermarkPosition.entries,
                     selected = sc.watermarkPosition,
@@ -374,6 +549,78 @@ private fun ShowcaseInspectorColumn(
                         viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkPosition = wp)) }
                     }
                 )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "稀疏" to 0.65f,
+                        "适中" to 1.0f,
+                        "密集" to 1.55f,
+                        "超密" to 2.2f
+                    ).forEach { (label, densityVal) ->
+                        StudioChip(
+                            label = "密度·$label",
+                            selected = sc.watermarkPosition == WatermarkPosition.TILED && abs(sc.watermarkDensity - densityVal) < 0.12f,
+                            onClick = {
+                                viewModel.updateConfig {
+                                    it.copy(
+                                        showcaseConfig = it.showcaseConfig.copy(
+                                            watermarkPosition = WatermarkPosition.TILED,
+                                            watermarkDensity = densityVal
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+                StudioSliderRow(
+                    label = "平铺密度",
+                    valueText = "${"%.2f".format(sc.watermarkDensity)}x",
+                    value = sc.watermarkDensity,
+                    valueRange = 0.4f..2.6f,
+                    onValueChange = { d ->
+                        viewModel.updateConfig {
+                            it.copy(
+                                showcaseConfig = it.showcaseConfig.copy(
+                                    watermarkPosition = WatermarkPosition.TILED,
+                                    watermarkDensity = d
+                                )
+                            )
+                        }
+                    }
+                )
+                StudioSliderRow(
+                    label = "水印大小",
+                    valueText = "${"%.1f".format(sc.watermarkScale)}x",
+                    value = sc.watermarkScale,
+                    valueRange = 0.6f..2.2f,
+                    onValueChange = { s ->
+                        viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkScale = s)) }
+                    }
+                )
+                StudioSliderRow(
+                    label = "水印透明度",
+                    valueText = "${(sc.watermarkOpacity * 100).roundToInt()}%",
+                    value = sc.watermarkOpacity,
+                    valueRange = 0.06f..0.88f,
+                    onValueChange = { op ->
+                        viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkOpacity = op)) }
+                    }
+                )
+                if (sc.watermarkPosition == WatermarkPosition.TILED) {
+                    StudioSliderRow(
+                        label = "倾斜角度",
+                        valueText = "${sc.watermarkAngleDeg.roundToInt()}°",
+                        value = sc.watermarkAngleDeg,
+                        valueRange = -60f..60f,
+                        onValueChange = { deg ->
+                            viewModel.updateConfig { it.copy(showcaseConfig = it.showcaseConfig.copy(watermarkAngleDeg = deg)) }
+                        }
+                    )
+                }
             }
             StudioColorSwatchRow(
                 label = "展板背景色",

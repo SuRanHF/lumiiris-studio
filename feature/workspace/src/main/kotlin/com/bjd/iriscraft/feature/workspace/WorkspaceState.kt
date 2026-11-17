@@ -26,6 +26,7 @@ data class DetectedEyeCandidate(
     val cropFile: File,
     val widthPx: Int,
     val heightPx: Int,
+    val verticalContentRatio: Float = 1.0f,
     val isRecommended: Boolean,
     val isPairRepresentative: Boolean
 )
@@ -65,11 +66,12 @@ data class WorkspaceUiState(
     val selectedAssetId: String? = null,
     val selectedPlacedInstanceId: String? = null,
     val plan: LayoutPlan = LayoutPlan(),
-    val showcasePlan: ShowcasePlan = ShowcasePlan(1800, 2160, 3, 1, emptyList()),
+    val showcasePlan: ShowcasePlan = ShowcasePlan(2400, 2880, 3, 1, emptyList()),
     val currentPageIndex: Int = 0,
     val savedPresets: List<LayoutPresetTemplate> = emptyList(),
     val psdSession: PsdImportSession? = null,
     val pendingQuickImportAsset: EyeAsset? = null,
+    val pendingQuickImportAssetIds: List<String> = emptyList(),
     val pendingMultiEyeSplit: PendingMultiEyeSplit? = null,
     val editingAssetForFission: EyeAsset? = null,
     val hasManualFillStrategyOverride: Boolean = false,

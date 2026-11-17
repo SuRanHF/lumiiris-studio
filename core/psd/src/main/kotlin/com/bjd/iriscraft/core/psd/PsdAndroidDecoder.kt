@@ -244,22 +244,8 @@ class PsdAndroidDecoder(
         val top = region.cropTop.coerceIn(0, (source.height - 1).coerceAtLeast(0))
         val cw = region.cropWidth.coerceIn(1, (source.width - left).coerceAtLeast(1))
         val ch = region.cropHeight.coerceIn(1, (source.height - top).coerceAtLeast(1))
-        if (cw == ch) {
-            return Bitmap.createBitmap(source, left, top, cw, ch)
-        }
-        // Preserve 100% of elongated/non-circular eye handles centered on a transparent 1:1 square
-        val side = max(cw, ch).coerceAtLeast(1)
-        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val dstX = (side - cw) / 2
-        val dstY = (side - ch) / 2
-        canvas.drawBitmap(
-            source,
-            Rect(left, top, left + cw, top + ch),
-            Rect(dstX, dstY, dstX + cw, dstY + ch),
-            null
-        )
-        return out
+        // Keep exact unclipped rectangle proportions without artificial top/bottom transparent padding
+        return Bitmap.createBitmap(source, left, top, cw, ch)
     }
 
     /**
@@ -309,20 +295,7 @@ class PsdAndroidDecoder(
         val b = (maxY + 1 + pad).coerceAtMost(h)
         val cw = (r - l).coerceAtLeast(1)
         val ch = (b - t).coerceAtLeast(1)
-        val side = max(cw, ch).coerceAtLeast(1)
-        if (cw == side && ch == side) {
-            return Bitmap.createBitmap(source, l, t, cw, ch)
-        }
-        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val dstX = (side - cw) / 2
-        val dstY = (side - ch) / 2
-        Canvas(out).drawBitmap(
-            source,
-            Rect(l, t, l + cw, t + ch),
-            Rect(dstX, dstY, dstX + cw, dstY + ch),
-            null
-        )
-        return out
+        return Bitmap.createBitmap(source, l, t, cw, ch)
     }
 
     suspend fun extractMultiEyeCrops(source: Bitmap): BitmapMultiEyeAnalysis = withContext(Dispatchers.IO) {
@@ -556,11 +529,8 @@ class PsdAndroidDecoder(
         val scale = if (max(rawW, rawH) > maxItemDimension) maxItemDimension.toFloat() / max(rawW, rawH).toFloat() else 1f
         val outW = (rawW * scale).roundToInt().coerceIn(1, maxItemDimension)
         val outH = (rawH * scale).roundToInt().coerceIn(1, maxItemDimension)
-        val side = max(outW, outH).coerceIn(1, maxItemDimension)
-        val padX = (side - outW) / 2
-        val padY = (side - outH) / 2
 
-        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -577,10 +547,10 @@ class PsdAndroidDecoder(
             paint.alpha = (l.node.opacity.coerceIn(0f, 1f) * 255f).toInt()
             paint.xfermode = mapBlendMode(l.node.blendKey)
             val dst = Rect(
-                padX + ((l.node.boundsLeft - minL) * scale).roundToInt(),
-                padY + ((l.node.boundsTop - minT) * scale).roundToInt(),
-                padX + ((l.node.boundsRight - minL) * scale).roundToInt(),
-                padY + ((l.node.boundsBottom - minT) * scale).roundToInt()
+                ((l.node.boundsLeft - minL) * scale).roundToInt(),
+                ((l.node.boundsTop - minT) * scale).roundToInt(),
+                ((l.node.boundsRight - minL) * scale).roundToInt(),
+                ((l.node.boundsBottom - minT) * scale).roundToInt()
             )
             canvas.drawBitmap(lb, null, dst, paint)
             lb.recycle()

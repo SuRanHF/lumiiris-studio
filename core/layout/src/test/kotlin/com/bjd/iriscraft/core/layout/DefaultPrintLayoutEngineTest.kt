@@ -1,12 +1,15 @@
 package com.bjd.iriscraft.core.layout
 
 import com.bjd.iriscraft.core.model.ArrangementMode
+import com.bjd.iriscraft.core.model.BjdEyePresets
+import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.OpticalCompensationConfig
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PaperPresets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -259,5 +262,73 @@ class DefaultPrintLayoutEngineTest {
         // Within Design 1, colors cycle interleaved cleanly without Design 2 ever appearing in Design 1 band
         val d1Order = d1Items.filter { !it.isRightEyeInPair }.take(6).map { it.assetId }
         assertEquals(listOf("d1_red", "d1_blue", "d1_green", "d1_red", "d1_blue", "d1_green"), d1Order)
+    }
+
+    @Test
+    fun `heterogeneous aspect ratios per eye design stay cleanly separated in interleaved mode`() {
+        val design1 = listOf("d1_red", "d1_blue").map { id ->
+            sampleAsset(id = id, diameterMm = 14f).copy(
+                targetWidthMm = 17.5f,
+                targetHeightMm = 14f,
+                psdGroupId = "wide_design"
+            )
+        }
+        val design2 = listOf("d2_red", "d2_blue").map { id ->
+            sampleAsset(id = id, diameterMm = 14f).copy(
+                targetWidthMm = 14f,
+                targetHeightMm = 14f,
+                psdGroupId = "round_design"
+            )
+        }
+        val cfg = LayoutConfig(
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            multiColorOrderMode = MultiColorOrderMode.INTERLEAVED
+        )
+        val items = engine.generatePlan(design1 + design2, cfg).pages.single().items
+        val d1MaxY = items.filter { it.assetId.startsWith("d1_") }.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
+        val d2MinY = items.filter { it.assetId.startsWith("d2_") }.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
+        assertTrue("Wide design vs round design must stay cleanly separated (${d2MinY - d1MaxY} mm)", d2MinY - d1MaxY >= 7.5f)
+    }
+
+    @Test
+    fun `vertical calibration preserves non-square aspect ratio and compensates inner dot ratio`() {
+        // Case 1: Trimmed wide sclera+iris eye artwork (800 x 600 px, verticalContentRatio = 1.0) calibrated to 14mm vertical
+        val wideRaw = sampleAsset(id = "wide").copy(
+            originalWidthPx = 800,
+            originalHeightPx = 600,
+            verticalContentRatio = 1.0f
+        )
+        val wideCal = EyeMetrics.applyCalibratedVerticalDiameter(wideRaw, 14f)
+        assertEquals(14f, wideCal.nominalDiameterMm, 0.01f)
+        assertEquals(14f, wideCal.targetHeightMm, 0.01f)
+        assertEquals(18.6667f, wideCal.targetWidthMm, 0.02f)
+
+        // Case 2: Opaque canvas where inner dot vertical height occupies only 75% of canvas height (verticalContentRatio = 0.75)
+        // Outer canvas must scale to 14 / 0.75 = 18.67mm so the actual printed inner dot measures exact 14.0mm!
+        val paddedRaw = sampleAsset(id = "padded").copy(
+            originalWidthPx = 1000,
+            originalHeightPx = 1000,
+            verticalContentRatio = 0.75f
+        )
+        val paddedCal = EyeMetrics.applyCalibratedVerticalDiameter(paddedRaw, 14f)
+        assertEquals(14f, paddedCal.nominalDiameterMm, 0.01f)
+        assertEquals(18.6667f, paddedCal.targetHeightMm, 0.02f)
+        assertEquals(18.6667f, paddedCal.targetWidthMm, 0.02f)
+        assertEquals(14f, paddedCal.targetHeightMm * paddedCal.verticalContentRatio, 0.02f)
+    }
+
+    @Test
+    fun `bjd shank presets span 3mm to 15mm step 1 and config defaults optimize crisp output`() {
+        val diameters = BjdEyePresets.all.map { it.diameterMm }
+        assertEquals((3..15).map { it.toFloat() }, diameters)
+
+        val defaultCfg = LayoutConfig()
+        assertEquals(600, defaultCfg.dpi)
+        assertEquals(0f, defaultCfg.guides.bleedMm, 0.001f)
+        assertEquals(OutputColorMode.RGB, defaultCfg.colorMode)
+        assertEquals(2400, defaultCfg.showcaseConfig.exportWidthPx)
+        assertEquals(1.0f, defaultCfg.showcaseConfig.watermarkDensity, 0.001f)
     }
 }

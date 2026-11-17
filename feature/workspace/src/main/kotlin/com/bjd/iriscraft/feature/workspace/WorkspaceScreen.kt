@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -92,6 +93,7 @@ fun WorkspaceScreen(
     var showPhoneInspectorSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var showBatchResizeDialog by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -192,6 +194,12 @@ fun WorkspaceScreen(
                         )
                         if (state.assets.isNotEmpty()) {
                             StudioPrimaryButton(
+                                text = "统一改大小",
+                                secondary = true,
+                                onClick = { showBatchResizeDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            StudioPrimaryButton(
                                 text = "一键清空 (${state.assets.size})",
                                 secondary = true,
                                 onClick = { showClearConfirmDialog = true },
@@ -216,7 +224,7 @@ fun WorkspaceScreen(
                     }
 
                     // Center Interactive Canvas
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
                         InteractiveSheetCanvas(
                             page = currentPage,
                             totalPages = state.plan.pages.size,
@@ -296,6 +304,21 @@ fun WorkspaceScreen(
                             item {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
+                                    color = palette.surfaceElevated,
+                                    modifier = Modifier.clickable { showBatchResizeDialog = true }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = "统一改大小", tint = palette.primary)
+                                        Text("统一改大小", fontSize = 10.sp, color = palette.primary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
                                     color = Color(0xFFEF4444).copy(alpha = 0.12f),
                                     modifier = Modifier.clickable { showClearConfirmDialog = true }
                                 ) {
@@ -322,7 +345,7 @@ fun WorkspaceScreen(
                     }
 
                     // Canvas with quick floating parameter & one-click layout capsule above FloatingBottomBar
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         InteractiveSheetCanvas(
                             page = currentPage,
                             totalPages = state.plan.pages.size,
@@ -435,7 +458,7 @@ fun WorkspaceScreen(
             ) {
                 Text("导出与打印", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                 Text(
-                    "打印店推荐导出 PDF（精确锁定物理毫米尺寸，不会被自动拉伸缩放）。",
+                    "当前输出配置：${state.config.dpi} DPI · ${state.config.colorMode.displayName}。导出后可直接选择保存到手机本地目录、系统相册或分享。",
                     fontSize = 12.sp,
                     color = palette.textSecondary
                 )
@@ -483,6 +506,7 @@ fun WorkspaceScreen(
             asset = importedAsset,
             currentConfig = state.config,
             isOnlyAsset = state.assets.size <= 1,
+            batchCount = state.pendingQuickImportAssetIds.size.coerceAtLeast(1),
             onDismiss = viewModel::dismissQuickImportDialog,
             onConfirmAndLayout = { dMm, ratio, strategy, count, unitMode, hGap, vGap ->
                 viewModel.confirmQuickImport(
@@ -496,6 +520,18 @@ fun WorkspaceScreen(
                     vGapMm = vGap
                 )
             }
+        )
+    }
+
+    if (showBatchResizeDialog && state.assets.isNotEmpty()) {
+        BatchResizeAllEyesDialog(
+            assetCount = state.assets.size,
+            initialHeightMm = state.assets.firstOrNull()?.nominalDiameterMm ?: 14f,
+            onConfirm = { heightMm ->
+                showBatchResizeDialog = false
+                viewModel.resizeAllAssets(heightMm)
+            },
+            onDismiss = { showBatchResizeDialog = false }
         )
     }
 
@@ -551,14 +587,79 @@ fun WorkspaceScreen(
         )
     }
 
-    state.lastExport?.let { feedback ->
+    ExportCompleteDialogHost(
+        lastExport = state.lastExport,
+        viewModel = viewModel
+    )
+}
+
+@Composable
+fun ExportCompleteDialogHost(
+    lastExport: ExportResultFeedback?,
+    viewModel: WorkspaceViewModel
+) {
+    val context = LocalContext.current
+    val palette = LocalStudioPalette.current
+    var pendingSaveFeedback by remember { mutableStateOf<ExportResultFeedback?>(null) }
+
+    val savePngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png")
+    ) { uri ->
+        val fb = pendingSaveFeedback
+        pendingSaveFeedback = null
+        if (uri != null && fb != null) {
+            viewModel.saveExportToCustomUri(fb, uri)
+        }
+    }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val fb = pendingSaveFeedback
+        pendingSaveFeedback = null
+        if (uri != null && fb != null) {
+            viewModel.saveExportToCustomUri(fb, uri)
+        }
+    }
+
+    lastExport?.let { feedback ->
+        val quickFolderLabel = if (feedback.mimeType.startsWith("image/")) {
+            "一键存入系统相册 (Pictures/LumiIris)"
+        } else {
+            "一键存入下载目录 (Download/LumiIris)"
+        }
         AlertDialog(
             onDismissRequest = viewModel::clearExportFeedback,
             title = { Text(feedback.title) },
-            text = { Text("已保存至：${feedback.file.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "文件已准备好：${feedback.file.name}",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary
+                    )
+                    StudioPrimaryButton(
+                        text = "选择导出路径（保存到本地目录）",
+                        onClick = {
+                            pendingSaveFeedback = feedback
+                            if (feedback.mimeType == "application/pdf") {
+                                savePdfLauncher.launch(feedback.file.name)
+                            } else {
+                                savePngLauncher.launch(feedback.file.name)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    StudioPrimaryButton(
+                        text = quickFolderLabel,
+                        secondary = true,
+                        onClick = { viewModel.saveExportToSystemLibrary(feedback) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
             confirmButton = {
-                StudioPrimaryButton(
-                    text = "分享 / 用其他应用打开",
+                TextButton(
                     onClick = {
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -573,12 +674,21 @@ fun WorkspaceScreen(
                         context.startActivity(Intent.createChooser(shareIntent, "分享排版成果"))
                         viewModel.clearExportFeedback()
                     }
-                )
+                ) { Text("分享给其他应用") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::clearExportFeedback) { Text("完成") }
+                TextButton(onClick = viewModel::clearExportFeedback) { Text("关闭") }
             }
         )
+    }
+}
+
+private fun formatDiameterLabel(mm: Float): String {
+    val rounded = kotlin.math.round(mm)
+    return if (kotlin.math.abs(mm - rounded) < 0.05f) {
+        "${rounded.toInt()}mm"
+    } else {
+        "${"%.1f".format(mm)}mm"
     }
 }
 
@@ -635,7 +745,7 @@ private fun AssetThumbnailCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${"%.0f".format(asset.targetWidthMm)}mm × ${asset.desiredCount}",
+                    "${formatDiameterLabel(asset.nominalDiameterMm)} × ${asset.desiredCount}",
                     fontSize = 10.sp,
                     color = palette.textSecondary
                 )
@@ -699,7 +809,7 @@ private fun CompactPhoneAssetPill(
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary
                 )
-                Text("${"%.0f".format(asset.targetWidthMm)}mm", fontSize = 10.sp, color = palette.textSecondary)
+                Text(formatDiameterLabel(asset.nominalDiameterMm), fontSize = 10.sp, color = palette.textSecondary)
             }
             IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = "编辑/裂变", tint = palette.primary, modifier = Modifier.size(15.dp))

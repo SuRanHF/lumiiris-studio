@@ -44,6 +44,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -143,7 +144,7 @@ fun InteractiveSheetCanvas(
     val bitmapCache = remember { mutableStateMapOf<String, ImageBitmap>() }
     val assetsById = remember(assets) { assets.associateBy { it.id } }
 
-    LaunchedEffect(assets) {
+    LaunchedEffect(assets, config.colorMode) {
         val activeKeys = HashSet<String>()
         withContext(Dispatchers.IO) {
             for (asset in assets) {
@@ -152,17 +153,17 @@ fun InteractiveSheetCanvas(
                     asset.pairedRightBitmapPath?.let { add("R" to it) }
                 }
                 for ((sideTag, filePath) in sidePairs) {
-                    val key = "${asset.id}_${sideTag}_${filePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
+                    val key = "${asset.id}_${sideTag}_${filePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
                     activeKeys += key
                     if (!bitmapCache.containsKey(key)) {
                         val raw = BitmapFactory.decodeFile(filePath)
                         if (raw != null) {
-                            val processed = EyeBitmapProcessor.processAssetBitmap(raw, asset, context)
+                            val processed = EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
                             raw.recycle()
                             val scaled = Bitmap.createScaledBitmap(
                                 processed,
-                                processed.width.coerceAtMost(512),
-                                processed.height.coerceAtMost(512),
+                                processed.width.coerceAtMost(768),
+                                processed.height.coerceAtMost(768),
                                 true
                             )
                             if (scaled != processed) processed.recycle()
@@ -248,14 +249,17 @@ fun InteractiveSheetCanvas(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(palette.canvasBackdrop)
     ) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .graphicsLayer {
                     scaleX = layoutPulseAnim.value
                     scaleY = layoutPulseAnim.value
+                    clip = true
                 }
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
@@ -470,7 +474,7 @@ fun InteractiveSheetCanvas(
             )
 
             // Sheet background (O(N) lightweight transparency grid lines when transparent)
-            val bgArgb = config.backgroundColorArgb
+            val bgArgb = EyeBitmapProcessor.proofArgbColor(config.backgroundColorArgb, config.colorMode)
             if ((bgArgb ushr 24) == 0) {
                 drawRect(color = Color(0xFFFAFAFC), topLeft = Offset(originX, originY), size = Size(sheetW, sheetH))
                 val step = 14.dp.toPx()
@@ -531,7 +535,7 @@ fun InteractiveSheetCanvas(
                 val useRight = item.isRightEyeInPair && asset.isPairedAsset
                 val sideTag = if (useRight) "R" else "L"
                 val sidePath = asset.bitmapPathFor(item.isRightEyeInPair)
-                val key = "${asset.id}_${sideTag}_${sidePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
+                val key = "${asset.id}_${sideTag}_${sidePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
                 val bmp = bitmapCache[key]
 
                 if (bmp != null) {

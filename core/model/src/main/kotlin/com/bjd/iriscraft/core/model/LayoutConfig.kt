@@ -39,6 +39,12 @@ enum class CutLineStyle(val displayName: String) {
 }
 
 @Serializable
+enum class OutputColorMode(val displayName: String, val subtitle: String) {
+    RGB("RGB 鲜亮", "保留 sRGB 全色域鲜亮色彩，适合屏幕预览与高饱和写真喷墨"),
+    CMYK("CMYK 印刷", "模拟四色印刷油墨色域并收敛荧光溢出，打印成品少偏色")
+}
+
+@Serializable
 data class MarginsMm(
     val top: Float = 6f,
     val bottom: Float = 8f,
@@ -53,12 +59,13 @@ data class PrintGuidesConfig(
     val cutCircleColorArgb: Int = 0xFF6B7280.toInt(),
     val cutCircleStrokeMm: Float = 0.18f,
     val crosshairEnabled: Boolean = false,
-    val bleedMm: Float = 0.5f,
+    val bleedMm: Float = 0f,
     val irisGuideEnabled: Boolean = true,
     val irisGuideColorArgb: Int = 0x802563EB.toInt(),
     val labelEnabled: Boolean = true,
     val labelFontSizePt: Float = 6.5f,
-    val colorCalibrationBarEnabled: Boolean = true
+    val colorCalibrationBarEnabled: Boolean = true,
+    val applyShowcaseWatermark: Boolean = false
 )
 
 /**
@@ -103,9 +110,13 @@ data class ShowcaseConfig(
     val watermarkEnabled: Boolean = true,
     val watermarkOpacity: Float = 0.28f,
     val watermarkPosition: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
+    val watermarkDensity: Float = 1.0f,
+    val watermarkScale: Float = 1.0f,
+    val watermarkAngleDeg: Float = -28f,
+    val watermarkCustomImagePath: String? = null,
     val backgroundColorArgb: Int = 0xFFF3F4F6.toInt(),
     val cardColorArgb: Int = 0xFFFFFFFF.toInt(),
-    val exportWidthPx: Int = 1800
+    val exportWidthPx: Int = 2400
 )
 
 /**
@@ -118,7 +129,8 @@ data class LayoutConfig(
     val paperWidthMm: Float = PaperPresets.A4.widthMm,
     val paperHeightMm: Float = PaperPresets.A4.heightMm,
     val landscapePaper: Boolean = false,
-    val dpi: Int = 300,
+    val dpi: Int = 600,
+    val colorMode: OutputColorMode = OutputColorMode.RGB,
     val displayUnit: UnitType = UnitType.MM,
     val margins: MarginsMm = MarginsMm(),
     val backgroundColorArgb: Int = 0xFFFFFFFF.toInt(),

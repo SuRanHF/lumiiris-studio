@@ -33,6 +33,9 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.bjd.iriscraft.core.image.ExistingArtworkMeasurement
+import com.bjd.iriscraft.core.image.ExportSaveHelper
+import com.bjd.iriscraft.core.model.EyeMetrics
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -287,7 +290,9 @@ class WorkspaceViewModel(
             _uiState.update { it.copy(isBusy = true, statusMessage = "正在解析素材...") }
             val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
             var importedCount = 0
+            val importedIds = mutableListOf<String>()
             var lastImportedAsset: EyeAsset? = null
+            val targetInitMm = defaultImportVerticalMm()
 
             for (uri in uris) {
                 val fileName = resolveFileName(uri)
@@ -323,7 +328,7 @@ class WorkspaceViewModel(
                     }
                 } else {
                     runCatching {
-                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 2048)
+                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 3072)
                         if (uris.size == 1) {
                             val pendingSplit = tryPrepareMultiEyeSplit(
                                 bmp = bmp,
@@ -348,23 +353,26 @@ class WorkspaceViewModel(
 
                         val id = "eye_${UUID.randomUUID().toString().take(8)}"
                         val dest = File(assetDir, "$id.png")
-                        ImageImportHelper.saveBitmapAsPng(bmp, dest)
-                        val w = bmp.width
-                        val h = bmp.height
+                        val metrics = measureSaveBitmap(bmp, dest, trimTransparent = true)
                         bmp.recycle()
 
                         val nextIndex = _uiState.value.assets.size + 1
-                        val newAsset = EyeAsset(
-                            id = id,
-                            name = fileName.substringBeforeLast('.').take(18),
-                            code = "#%02d".format(nextIndex),
-                            sourceType = EyeSourceType.IMAGE,
-                            localBitmapPath = dest.absolutePath,
-                            originalWidthPx = w,
-                            originalHeightPx = h
+                        val newAsset = EyeMetrics.applyCalibratedVerticalDiameter(
+                            EyeAsset(
+                                id = id,
+                                name = fileName.substringBeforeLast('.').take(18),
+                                code = "#%02d".format(nextIndex),
+                                sourceType = EyeSourceType.IMAGE,
+                                localBitmapPath = dest.absolutePath,
+                                originalWidthPx = metrics.widthPx,
+                                originalHeightPx = metrics.heightPx,
+                                verticalContentRatio = metrics.verticalContentRatio
+                            ),
+                            targetInitMm
                         )
                         addAssetAndRelayout(newAsset)
                         lastImportedAsset = newAsset
+                        importedIds.add(newAsset.id)
                         importedCount++
                     }.onFailure { err ->
                         _uiState.update { it.copy(statusMessage = "图片导入失败: ${err.message}") }
@@ -373,10 +381,11 @@ class WorkspaceViewModel(
             }
 
             _uiState.update { state ->
-                val showQuickConfirm = importedCount == 1 && lastImportedAsset != null
+                val showQuickConfirm = importedIds.isNotEmpty() && lastImportedAsset != null
                 state.copy(
                     isBusy = false,
                     pendingQuickImportAsset = if (showQuickConfirm) lastImportedAsset else null,
+                    pendingQuickImportAssetIds = if (showQuickConfirm) importedIds.toList() else emptyList(),
                     layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
                     statusMessage = if (importedCount > 0) "已导入 $importedCount 个素材" else state.statusMessage
                 )
@@ -385,7 +394,7 @@ class WorkspaceViewModel(
     }
 
     fun dismissQuickImportDialog() {
-        _uiState.update { it.copy(pendingQuickImportAsset = null) }
+        _uiState.update { it.copy(pendingQuickImportAsset = null, pendingQuickImportAssetIds = emptyList()) }
     }
 
     fun confirmQuickImport(
@@ -399,16 +408,15 @@ class WorkspaceViewModel(
         vGapMm: Float
     ) {
         _uiState.update { state ->
-            val updatedAssets = state.assets.map {
-                if (it.id == asset.id) {
-                    it.copy(
-                        targetWidthMm = diameterMm,
-                        targetHeightMm = diameterMm,
-                        irisRatio = irisRatio,
-                        desiredCount = desiredCount
+            val batchSet = state.pendingQuickImportAssetIds.ifEmpty { listOf(asset.id) }.toSet()
+            val updatedAssets = state.assets.map { item ->
+                if (item.id in batchSet) {
+                    EyeMetrics.applyCalibratedVerticalDiameter(
+                        item.copy(irisRatio = irisRatio, desiredCount = desiredCount),
+                        diameterMm
                     )
                 } else {
-                    it
+                    item
                 }
             }
             val newCfg = state.config.copy(
@@ -426,11 +434,53 @@ class WorkspaceViewModel(
                 plan = newPlan,
                 showcasePlan = newShowcase,
                 pendingQuickImportAsset = null,
+                pendingQuickImportAssetIds = emptyList(),
                 hasManualFillStrategyOverride = (fillStrategy == FillStrategy.MIXED_BATCH),
                 currentPageIndex = 0,
                 layoutPulseNonce = state.layoutPulseNonce + 1,
-                statusMessage = "已按 ${"%.1f".format(diameterMm)}mm 一键排好共 ${newPlan.statistics.totalActiveItems} 颗（${newPlan.statistics.pageCount} 页）"
+                statusMessage = "已按真实高度 ${"%.1f".format(diameterMm)}mm 排好 ${batchSet.size} 组共 ${newPlan.statistics.totalActiveItems} 颗（${newPlan.statistics.pageCount} 页）"
             )
+        }
+        flushProjectSaveNow()
+    }
+
+    /**
+     * Re-measures every existing asset's real eye/dot vertical height ratio and scales all eyes uniformly.
+     */
+    fun resizeAllAssets(verticalHeightMm: Float) {
+        val currentAssets = _uiState.value.assets
+        if (currentAssets.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在重测全部眼珠真实上下高度并统一覆盖...") }
+            val remeasured = withContext(Dispatchers.IO) {
+                currentAssets.map { item ->
+                    val measured = ImageImportHelper.measureExistingFile(item.localBitmapPath)
+                    val base = if (measured != null) {
+                        item.copy(
+                            originalWidthPx = measured.widthPx,
+                            originalHeightPx = measured.heightPx,
+                            verticalContentRatio = measured.verticalContentRatio
+                        )
+                    } else {
+                        item
+                    }
+                    EyeMetrics.applyCalibratedVerticalDiameter(base, verticalHeightMm)
+                }
+            }
+            _uiState.update { state ->
+                val newPlan = printEngine.generatePlan(remeasured, state.config, state.selectedAssetId)
+                val newShowcase = showcaseEngine.generateShowcase(remeasured, state.config)
+                state.copy(
+                    isBusy = false,
+                    assets = remeasured,
+                    plan = newPlan,
+                    showcasePlan = newShowcase,
+                    currentPageIndex = 0,
+                    layoutPulseNonce = state.layoutPulseNonce + 1,
+                    statusMessage = "已将全部 ${remeasured.size} 组眼珠统一覆盖为 ${"%.1f".format(verticalHeightMm)}mm（共 ${newPlan.statistics.totalActiveItems} 颗）"
+                )
+            }
+            flushProjectSaveNow()
         }
     }
 
@@ -553,15 +603,11 @@ class WorkspaceViewModel(
                     val candidates = withContext(Dispatchers.IO) {
                         firstAnalysis.crops.mapIndexed { idx, cropBmp ->
                             val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
-                            ImageImportHelper.saveBitmapAsPng(cropBmp, cropFile)
-                            val cw = cropBmp.width
-                            val ch = cropBmp.height
-                            cropBmp.recycle()
-                            DetectedEyeCandidate(
-                                index = idx,
+                            trimAndSaveCandidate(
+                                cropBmp = cropBmp,
                                 cropFile = cropFile,
-                                widthPx = cw,
-                                heightPx = ch,
+                                index = idx,
+                                trimTransparent = !includeBackground,
                                 isRecommended = idx in recSet,
                                 isPairRepresentative = idx in pairSet
                             )
@@ -591,7 +637,9 @@ class WorkspaceViewModel(
                 // Single eye or single pair per colorway: directly extract all checked colors sharing 1 design family!
                 val basePrefix = session.sourceFileName.substringBeforeLast('.').take(10)
                 val designGroupId = "psdc_${UUID.randomUUID().toString().take(8)}"
-                var addedCount = 0
+                val addedIds = mutableListOf<String>()
+                var lastAddedAsset: EyeAsset? = null
+                val targetInitMm = defaultImportVerticalMm()
 
                 suspend fun ingestColorBitmap(bmp: Bitmap, colorName: String, analysis: com.bjd.iriscraft.core.psd.BitmapMultiEyeAnalysis) {
                     val pairs = analysis.plan.dedupedPairGroups
@@ -602,15 +650,12 @@ class WorkspaceViewModel(
                         val id = "psdc_${UUID.randomUUID().toString().take(8)}"
                         val fileL = File(assetDir, "${id}_l.png")
                         val fileR = File(assetDir, "${id}_r.png")
-                        withContext(Dispatchers.IO) {
-                            ImageImportHelper.saveBitmapAsPng(bmpL, fileL)
-                            ImageImportHelper.saveBitmapAsPng(bmpR, fileR)
-                        }
-                        val lw = bmpL.width; val lh = bmpL.height
+                        val metricsL = measureSaveBitmap(bmpL, fileL, trimTransparent = !includeBackground)
+                        measureSaveBitmap(bmpR, fileR, trimTransparent = !includeBackground)
                         bmpL.recycle(); bmpR.recycle()
 
                         val nextIdx = _uiState.value.assets.size + 1
-                        addAssetAndRelayout(
+                        val asset = EyeMetrics.applyCalibratedVerticalDiameter(
                             EyeAsset(
                                 id = id,
                                 name = colorName.take(16),
@@ -621,11 +666,15 @@ class WorkspaceViewModel(
                                 psdSourcePath = session.localTempPsdFile.absolutePath,
                                 psdLayers = layersSnapshot,
                                 psdGroupId = designGroupId,
-                                originalWidthPx = lw,
-                                originalHeightPx = lh
-                            )
+                                originalWidthPx = metricsL.widthPx,
+                                originalHeightPx = metricsL.heightPx,
+                                verticalContentRatio = metricsL.verticalContentRatio
+                            ),
+                            targetInitMm
                         )
-                        addedCount++
+                        addAssetAndRelayout(asset)
+                        addedIds.add(asset.id)
+                        lastAddedAsset = asset
                     } else {
                         val targetBmp = if (analysis.plan.regions.size > 1) {
                             psdDecoder.cropRegionBitmap(bmp, analysis.plan.regions[0])
@@ -634,12 +683,11 @@ class WorkspaceViewModel(
                         }
                         val id = "psdc_${UUID.randomUUID().toString().take(8)}"
                         val outFile = File(assetDir, "$id.png")
-                        withContext(Dispatchers.IO) { ImageImportHelper.saveBitmapAsPng(targetBmp, outFile) }
-                        val w = targetBmp.width; val h = targetBmp.height
+                        val metrics = measureSaveBitmap(targetBmp, outFile, trimTransparent = !includeBackground)
                         if (targetBmp !== bmp) targetBmp.recycle()
 
                         val nextIdx = _uiState.value.assets.size + 1
-                        addAssetAndRelayout(
+                        val asset = EyeMetrics.applyCalibratedVerticalDiameter(
                             EyeAsset(
                                 id = id,
                                 name = "${basePrefix}_${colorName.take(10)}",
@@ -649,11 +697,15 @@ class WorkspaceViewModel(
                                 psdSourcePath = session.localTempPsdFile.absolutePath,
                                 psdLayers = layersSnapshot,
                                 psdGroupId = designGroupId,
-                                originalWidthPx = w,
-                                originalHeightPx = h
-                            )
+                                originalWidthPx = metrics.widthPx,
+                                originalHeightPx = metrics.heightPx,
+                                verticalContentRatio = metrics.verticalContentRatio
+                            ),
+                            targetInitMm
                         )
-                        addedCount++
+                        addAssetAndRelayout(asset)
+                        addedIds.add(asset.id)
+                        lastAddedAsset = asset
                     }
                     analysis.crops.forEach { it.recycle() }
                 }
@@ -668,13 +720,13 @@ class WorkspaceViewModel(
                         activeVariantId = variant.layerId,
                         allVariantIds = allVariantIds,
                         includeBackground = includeBackground,
-                        maxOutputDimension = 1600
+                        maxOutputDimension = 2400
                     )
                     val an = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(bmp) }
                     ingestColorBitmap(bmp, variant.name, an)
                     bmp.recycle()
                 }
-                null to addedCount
+                null to addedIds.size
             }.onSuccess { (pendingSplit, addedCount) ->
                 if (pendingSplit != null) {
                     _uiState.update {
@@ -691,10 +743,15 @@ class WorkspaceViewModel(
                             fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
                         )
                         val newPlan = printEngine.generatePlan(state.assets, cfg, state.selectedAssetId)
+                        val recentAssets = state.assets.takeLast(addedCount.coerceAtLeast(0))
+                        val quickAsset = recentAssets.lastOrNull()
+                        val quickIds = recentAssets.map { it.id }
                         state.copy(
                             isBusy = false,
                             config = cfg,
                             plan = newPlan,
+                            pendingQuickImportAsset = quickAsset,
+                            pendingQuickImportAssetIds = quickIds,
                             layoutPulseNonce = state.layoutPulseNonce + 1,
                             statusMessage = "已自动识别并合成 ${variants.size} 款配色（分块铺满整页）"
                         )
@@ -715,7 +772,7 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     includeBackground = includeBackground,
-                    maxOutputDimension = 2048
+                    maxOutputDimension = 2560
                 ) ?: error("PSD 未包含可用合并预览图层")
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val baseName = session.sourceFileName.substringBeforeLast('.')
@@ -736,22 +793,24 @@ class WorkspaceViewModel(
 
                 val id = "psd_${UUID.randomUUID().toString().take(8)}"
                 val outFile = File(assetDir, "$id.png")
-                ImageImportHelper.saveBitmapAsPng(bmp, outFile)
-                val w = bmp.width
-                val h = bmp.height
+                val metrics = measureSaveBitmap(bmp, outFile, trimTransparent = !includeBackground)
                 bmp.recycle()
 
                 val nextIdx = _uiState.value.assets.size + 1
-                val asset = EyeAsset(
-                    id = id,
-                    name = baseName,
-                    code = "#%02d".format(nextIdx),
-                    sourceType = EyeSourceType.PSD_COMPOSITE,
-                    localBitmapPath = outFile.absolutePath,
-                    psdSourcePath = session.localTempPsdFile.absolutePath,
-                    psdLayers = layers,
-                    originalWidthPx = w,
-                    originalHeightPx = h
+                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                    EyeAsset(
+                        id = id,
+                        name = baseName,
+                        code = "#%02d".format(nextIdx),
+                        sourceType = EyeSourceType.PSD_COMPOSITE,
+                        localBitmapPath = outFile.absolutePath,
+                        psdSourcePath = session.localTempPsdFile.absolutePath,
+                        psdLayers = layers,
+                        originalWidthPx = metrics.widthPx,
+                        originalHeightPx = metrics.heightPx,
+                        verticalContentRatio = metrics.verticalContentRatio
+                    ),
+                    defaultImportVerticalMm()
                 )
                 addAssetAndRelayout(asset)
                 null to asset
@@ -769,6 +828,7 @@ class WorkspaceViewModel(
                         it.copy(
                             isBusy = false,
                             pendingQuickImportAsset = asset,
+                            pendingQuickImportAssetIds = listOfNotNull(asset?.id),
                             layoutPulseNonce = it.layoutPulseNonce + 1,
                             statusMessage = "已流式导入 PSD 合并成品图"
                         )
@@ -795,7 +855,7 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     layerNodes = effectiveNodes,
-                    maxOutputDimension = 2048
+                    maxOutputDimension = 2560
                 )
                 val bmp = if (!includeBackground && bgIds.isEmpty() && session.document.layersTopToBottom.size <= 1) {
                     psdDecoder.stripBorderSolidBackground(rawBmp)
@@ -820,22 +880,24 @@ class WorkspaceViewModel(
 
                 val id = "psdl_${UUID.randomUUID().toString().take(8)}"
                 val outFile = File(assetDir, "$id.png")
-                ImageImportHelper.saveBitmapAsPng(bmp, outFile)
-                val w = bmp.width
-                val h = bmp.height
+                val metrics = measureSaveBitmap(bmp, outFile, trimTransparent = !includeBackground)
                 bmp.recycle()
 
                 val nextIdx = _uiState.value.assets.size + 1
-                val asset = EyeAsset(
-                    id = id,
-                    name = baseName,
-                    code = "#%02d".format(nextIdx),
-                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
-                    localBitmapPath = outFile.absolutePath,
-                    psdSourcePath = session.localTempPsdFile.absolutePath,
-                    psdLayers = editedNodes,
-                    originalWidthPx = w,
-                    originalHeightPx = h
+                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                    EyeAsset(
+                        id = id,
+                        name = baseName,
+                        code = "#%02d".format(nextIdx),
+                        sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                        localBitmapPath = outFile.absolutePath,
+                        psdSourcePath = session.localTempPsdFile.absolutePath,
+                        psdLayers = editedNodes,
+                        originalWidthPx = metrics.widthPx,
+                        originalHeightPx = metrics.heightPx,
+                        verticalContentRatio = metrics.verticalContentRatio
+                    ),
+                    defaultImportVerticalMm()
                 )
                 addAssetAndRelayout(asset)
                 null to asset
@@ -853,6 +915,7 @@ class WorkspaceViewModel(
                         it.copy(
                             isBusy = false,
                             pendingQuickImportAsset = asset,
+                            pendingQuickImportAssetIds = listOfNotNull(asset?.id),
                             layoutPulseNonce = it.layoutPulseNonce + 1,
                             statusMessage = "已按选定图层流式合成并导入"
                         )
@@ -873,7 +936,7 @@ class WorkspaceViewModel(
                     doc = session.document,
                     selectedGroupOrLayerIds = selectedIds.ifEmpty { null },
                     includeBackground = includeBackground,
-                    maxItemDimension = 1600
+                    maxItemDimension = 2400
                 )
                 if (rawSplitItems.isEmpty()) return@runCatching Triple(null, 0, null)
 
@@ -902,15 +965,11 @@ class WorkspaceViewModel(
                     val candidates = withContext(Dispatchers.IO) {
                         resolvedBitmaps.mapIndexed { idx, (_, _, bmp) ->
                             val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
-                            ImageImportHelper.saveBitmapAsPng(bmp, cropFile)
-                            val cw = bmp.width
-                            val ch = bmp.height
-                            bmp.recycle()
-                            DetectedEyeCandidate(
-                                index = idx,
+                            trimAndSaveCandidate(
+                                cropBmp = bmp,
                                 cropFile = cropFile,
-                                widthPx = cw,
-                                heightPx = ch,
+                                index = idx,
+                                trimTransparent = !includeBackground,
                                 isRecommended = idx in recSet,
                                 isPairRepresentative = idx in pairSet
                             )
@@ -932,23 +991,23 @@ class WorkspaceViewModel(
                     val (gid, name, bmp) = resolvedBitmaps.single()
                     val id = "psds_${UUID.randomUUID().toString().take(8)}"
                     val outFile = File(assetDir, "$id.png")
-                    withContext(Dispatchers.IO) {
-                        ImageImportHelper.saveBitmapAsPng(bmp, outFile)
-                    }
-                    val w = bmp.width
-                    val h = bmp.height
+                    val metrics = measureSaveBitmap(bmp, outFile, trimTransparent = !includeBackground)
                     bmp.recycle()
                     val nextIdx = _uiState.value.assets.size + 1
-                    val asset = EyeAsset(
-                        id = id,
-                        name = name.take(20),
-                        code = "#%02d".format(nextIdx),
-                        sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
-                        localBitmapPath = outFile.absolutePath,
-                        psdSourcePath = session.localTempPsdFile.absolutePath,
-                        psdGroupId = gid,
-                        originalWidthPx = w,
-                        originalHeightPx = h
+                    val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                        EyeAsset(
+                            id = id,
+                            name = name.take(20),
+                            code = "#%02d".format(nextIdx),
+                            sourceType = EyeSourceType.PSD_EXTRACTED_ITEM,
+                            localBitmapPath = outFile.absolutePath,
+                            psdSourcePath = session.localTempPsdFile.absolutePath,
+                            psdGroupId = gid,
+                            originalWidthPx = metrics.widthPx,
+                            originalHeightPx = metrics.heightPx,
+                            verticalContentRatio = metrics.verticalContentRatio
+                        ),
+                        defaultImportVerticalMm()
                     )
                     addAssetAndRelayout(asset)
                     Triple(null, 1, asset)
@@ -967,10 +1026,12 @@ class WorkspaceViewModel(
                         it.copy(
                             isBusy = false,
                             pendingQuickImportAsset = singleAsset,
+                            pendingQuickImportAssetIds = listOfNotNull(singleAsset?.id),
                             layoutPulseNonce = it.layoutPulseNonce + 1,
                             statusMessage = if (count > 0) "已从 PSD 流式拆出眼珠并铺满整页" else "未检测到可拆分的独立可见图层"
                         )
                     }
+                    flushProjectSaveNow()
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 拆分失败: ${err.message}") }
@@ -1072,6 +1133,7 @@ class WorkspaceViewModel(
                 val firstVariant = batch.variants.first()
                 val batchDesignPrefix = "psdc_${UUID.randomUUID().toString().take(8)}"
                 val bucketsBySeq = Array(validPairs.size) { mutableListOf<EyeAsset>() }
+                val targetInitMm = defaultImportVerticalMm()
 
                 // Colorway 1 uses its already cropped PNGs directly; subsequent colorways reuse normalized coordinates.
                 // Group buckets by pair design sequence so Design #1 and Design #2 never mix in layout!
@@ -1080,18 +1142,22 @@ class WorkspaceViewModel(
                     val rc = candByIdx[rIdx] ?: return@forEachIndexed
                     val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
                     bucketsBySeq[seq].add(
-                        EyeAsset(
-                            id = "psdc_${UUID.randomUUID().toString().take(8)}",
-                            name = "${firstVariant.name.take(12)}$suffix",
-                            code = "#01",
-                            sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
-                            localBitmapPath = lc.cropFile.absolutePath,
-                            pairedRightBitmapPath = rc.cropFile.absolutePath,
-                            psdSourcePath = pending.psdSourcePath,
-                            psdLayers = pending.psdLayers,
-                            psdGroupId = "${batchDesignPrefix}_pair_$seq",
-                            originalWidthPx = lc.widthPx,
-                            originalHeightPx = lc.heightPx
+                        EyeMetrics.applyCalibratedVerticalDiameter(
+                            EyeAsset(
+                                id = "psdc_${UUID.randomUUID().toString().take(8)}",
+                                name = "${firstVariant.name.take(12)}$suffix",
+                                code = "#01",
+                                sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                localBitmapPath = lc.cropFile.absolutePath,
+                                pairedRightBitmapPath = rc.cropFile.absolutePath,
+                                psdSourcePath = pending.psdSourcePath,
+                                psdLayers = pending.psdLayers,
+                                psdGroupId = "${batchDesignPrefix}_pair_$seq",
+                                originalWidthPx = lc.widthPx,
+                                originalHeightPx = lc.heightPx,
+                                verticalContentRatio = lc.verticalContentRatio
+                            ),
+                            targetInitMm
                         )
                     )
                 }
@@ -1106,7 +1172,7 @@ class WorkspaceViewModel(
                         activeVariantId = variant.layerId,
                         allVariantIds = allVariantIds,
                         includeBackground = batch.includeBackground,
-                        maxOutputDimension = 1600
+                        maxOutputDimension = 2400
                     )
                     val bw = bmp.width.coerceAtLeast(1)
                     val bh = bmp.height.coerceAtLeast(1)
@@ -1133,26 +1199,27 @@ class WorkspaceViewModel(
                             val id = "psdc_${UUID.randomUUID().toString().take(8)}"
                             val fileL = File(assetDir, "${id}_l.png")
                             val fileR = File(assetDir, "${id}_r.png")
-                            withContext(Dispatchers.IO) {
-                                ImageImportHelper.saveBitmapAsPng(cropL, fileL)
-                                ImageImportHelper.saveBitmapAsPng(cropR, fileR)
-                            }
-                            val lw = cropL.width; val lh = cropL.height
+                            val metricsL = measureSaveBitmap(cropL, fileL, trimTransparent = !batch.includeBackground)
+                            measureSaveBitmap(cropR, fileR, trimTransparent = !batch.includeBackground)
                             cropL.recycle(); cropR.recycle()
                             val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
                             bucketsBySeq[seq].add(
-                                EyeAsset(
-                                    id = id,
-                                    name = "${variant.name.take(12)}$suffix",
-                                    code = "#01",
-                                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
-                                    localBitmapPath = fileL.absolutePath,
-                                    pairedRightBitmapPath = fileR.absolutePath,
-                                    psdSourcePath = pending.psdSourcePath,
-                                    psdLayers = pending.psdLayers,
-                                    psdGroupId = "${batchDesignPrefix}_pair_$seq",
-                                    originalWidthPx = lw,
-                                    originalHeightPx = lh
+                                EyeMetrics.applyCalibratedVerticalDiameter(
+                                    EyeAsset(
+                                        id = id,
+                                        name = "${variant.name.take(12)}$suffix",
+                                        code = "#01",
+                                        sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                        localBitmapPath = fileL.absolutePath,
+                                        pairedRightBitmapPath = fileR.absolutePath,
+                                        psdSourcePath = pending.psdSourcePath,
+                                        psdLayers = pending.psdLayers,
+                                        psdGroupId = "${batchDesignPrefix}_pair_$seq",
+                                        originalWidthPx = metricsL.widthPx,
+                                        originalHeightPx = metricsL.heightPx,
+                                        verticalContentRatio = metricsL.verticalContentRatio
+                                    ),
+                                    targetInitMm
                                 )
                             )
                         }
@@ -1160,10 +1227,15 @@ class WorkspaceViewModel(
                     bmp.recycle()
                 }
 
+                val addedIds = mutableListOf<String>()
+                var lastAddedBatch: EyeAsset? = null
                 for (bucket in bucketsBySeq) {
                     for (rawAsset in bucket) {
                         val nextIdx = _uiState.value.assets.size + 1
-                        addAssetAndRelayout(rawAsset.copy(code = "#%02d".format(nextIdx)))
+                        val coded = rawAsset.copy(code = "#%02d".format(nextIdx))
+                        addAssetAndRelayout(coded)
+                        addedIds.add(coded.id)
+                        lastAddedBatch = coded
                     }
                 }
 
@@ -1177,6 +1249,8 @@ class WorkspaceViewModel(
                         isBusy = false,
                         config = newCfg,
                         plan = newPlan,
+                        pendingQuickImportAsset = lastAddedBatch,
+                        pendingQuickImportAssetIds = addedIds.toList(),
                         layoutPulseNonce = state.layoutPulseNonce + 1,
                         statusMessage = "已从 ${batch.variants.size} 款颜色按所选 ${validPairs.size} 对批量提取并分块铺满"
                     )
@@ -1194,28 +1268,35 @@ class WorkspaceViewModel(
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(12)
             val splitDesignPrefix = "split_${UUID.randomUUID().toString().take(8)}"
             var lastAdded: EyeAsset? = null
+            val addedIds = mutableListOf<String>()
             val candByIdx = pending.candidates.associateBy { it.index }
+            val targetInitMm = defaultImportVerticalMm()
 
             validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                 val leftCand = candByIdx[lIdx] ?: return@forEachIndexed
                 val rightCand = candByIdx[rIdx] ?: return@forEachIndexed
                 val nextIdx = _uiState.value.assets.size + 1
                 val pairLabel = if (validPairs.size > 1) "${baseName}·第${seq + 1}对" else "${baseName}·对眼"
-                val asset = EyeAsset(
-                    id = "pair_${UUID.randomUUID().toString().take(8)}",
-                    name = pairLabel,
-                    code = "#%02d".format(nextIdx),
-                    sourceType = pending.sourceType,
-                    localBitmapPath = leftCand.cropFile.absolutePath,
-                    pairedRightBitmapPath = rightCand.cropFile.absolutePath,
-                    psdSourcePath = pending.psdSourcePath,
-                    psdLayers = pending.psdLayers,
-                    psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
-                    originalWidthPx = leftCand.widthPx,
-                    originalHeightPx = rightCand.heightPx
+                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                    EyeAsset(
+                        id = "pair_${UUID.randomUUID().toString().take(8)}",
+                        name = pairLabel,
+                        code = "#%02d".format(nextIdx),
+                        sourceType = pending.sourceType,
+                        localBitmapPath = leftCand.cropFile.absolutePath,
+                        pairedRightBitmapPath = rightCand.cropFile.absolutePath,
+                        psdSourcePath = pending.psdSourcePath,
+                        psdLayers = pending.psdLayers,
+                        psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
+                        originalWidthPx = leftCand.widthPx,
+                        originalHeightPx = leftCand.heightPx,
+                        verticalContentRatio = leftCand.verticalContentRatio
+                    ),
+                    targetInitMm
                 )
                 addAssetAndRelayout(asset)
                 lastAdded = asset
+                addedIds.add(asset.id)
             }
 
             _uiState.update { state ->
@@ -1229,12 +1310,13 @@ class WorkspaceViewModel(
                     fillStrategy = fillStrat
                 )
                 val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
-                val showQuick = validPairs.size == 1 && lastAdded != null
+                val showQuick = addedIds.isNotEmpty() && lastAdded != null
                 state.copy(
                     config = newCfg,
                     plan = newPlan,
                     pendingMultiEyeSplit = null,
                     pendingQuickImportAsset = if (showQuick) lastAdded else null,
+                    pendingQuickImportAssetIds = if (showQuick) addedIds.toList() else emptyList(),
                     layoutPulseNonce = state.layoutPulseNonce + 1,
                     statusMessage = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）"
                 )
@@ -1258,26 +1340,33 @@ class WorkspaceViewModel(
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(14)
             var lastAdded: EyeAsset? = null
+            val addedIds = mutableListOf<String>()
             val chosenSet = chosen.toSet()
             val chosenCandidates = pending.candidates.filter { it.index in chosenSet }
+            val targetInitMm = defaultImportVerticalMm()
 
-            chosenCandidates.forEachIndexed { seq, cand ->
+            chosenCandidates.forEachIndexed { _, cand ->
                 val nextIdx = _uiState.value.assets.size + 1
                 val suffix = if (chosenCandidates.size > 1) "_#${cand.index + 1}" else ""
-                val asset = EyeAsset(
-                    id = "split_${UUID.randomUUID().toString().take(8)}",
-                    name = "$baseName$suffix",
-                    code = "#%02d".format(nextIdx),
-                    sourceType = pending.sourceType,
-                    localBitmapPath = cand.cropFile.absolutePath,
-                    psdSourcePath = pending.psdSourcePath,
-                    psdLayers = pending.psdLayers,
-                    psdGroupId = pending.psdGroupId,
-                    originalWidthPx = cand.widthPx,
-                    originalHeightPx = cand.heightPx
+                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                    EyeAsset(
+                        id = "split_${UUID.randomUUID().toString().take(8)}",
+                        name = "$baseName$suffix",
+                        code = "#%02d".format(nextIdx),
+                        sourceType = pending.sourceType,
+                        localBitmapPath = cand.cropFile.absolutePath,
+                        psdSourcePath = pending.psdSourcePath,
+                        psdLayers = pending.psdLayers,
+                        psdGroupId = pending.psdGroupId,
+                        originalWidthPx = cand.widthPx,
+                        originalHeightPx = cand.heightPx,
+                        verticalContentRatio = cand.verticalContentRatio
+                    ),
+                    targetInitMm
                 )
                 addAssetAndRelayout(asset)
                 lastAdded = asset
+                addedIds.add(asset.id)
             }
 
             // If user extracted 1 pair [L, R] intentionally as 2 items (e.g. asymmetric heterochromia), set SINGLE unit mode so L+R isn't doubled into 4;
@@ -1292,16 +1381,18 @@ class WorkspaceViewModel(
                 }
                 val newCfg = state.config.copy(unitMode = desiredUnitMode)
                 val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
-                val showQuick = chosenCandidates.size == 1 && lastAdded != null
+                val showQuick = addedIds.isNotEmpty() && lastAdded != null
                 state.copy(
                     config = newCfg,
                     plan = newPlan,
                     pendingMultiEyeSplit = null,
                     pendingQuickImportAsset = if (showQuick) lastAdded else null,
+                    pendingQuickImportAssetIds = if (showQuick) addedIds.toList() else emptyList(),
                     layoutPulseNonce = state.layoutPulseNonce + 1,
                     statusMessage = "已智能切分并提取 ${chosenCandidates.size} 颗纯净眼珠（${desiredUnitMode.displayName}）"
                 )
             }
+            flushProjectSaveNow()
         }
     }
 
@@ -1332,15 +1423,11 @@ class WorkspaceViewModel(
         val pairSet = analysis.plan.pairRepresentativeIndices.toSet()
         val candidates = analysis.crops.mapIndexed { idx, cropBmp ->
             val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
-            ImageImportHelper.saveBitmapAsPng(cropBmp, cropFile)
-            val cw = cropBmp.width
-            val ch = cropBmp.height
-            cropBmp.recycle()
-            DetectedEyeCandidate(
-                index = idx,
+            trimAndSaveCandidate(
+                cropBmp = cropBmp,
                 cropFile = cropFile,
-                widthPx = cw,
-                heightPx = ch,
+                index = idx,
+                trimTransparent = true,
                 isRecommended = idx in recSet,
                 isPairRepresentative = idx in pairSet
             )
@@ -1398,10 +1485,10 @@ class WorkspaceViewModel(
         val state = _uiState.value
         val page = state.plan.pages.getOrNull(state.currentPageIndex) ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染高分辨率 PNG...") }
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染高分辨率 PNG（${state.config.dpi} DPI · ${state.config.colorMode.displayName}）...") }
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val file = File(outDir, "IrisCraft_P${page.pageIndex + 1}_${System.currentTimeMillis()}.png")
+                val file = File(outDir, "LumiIris_P${page.pageIndex + 1}_${System.currentTimeMillis()}.png")
                 SheetExporter.exportPrintPng(
                     context = appContext,
                     page = page,
@@ -1413,8 +1500,8 @@ class WorkspaceViewModel(
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("高清打印 PNG 已生成", file, "image/png"),
-                        statusMessage = "导出 PNG 成功：${file.name}"
+                        lastExport = ExportResultFeedback("高清打印 PNG 已就绪 (${state.config.dpi} DPI)", file, "image/png"),
+                        statusMessage = "已生成超清 PNG（点击弹窗选择保存位置或存入相册）"
                     )
                 }
             }.onFailure { err ->
@@ -1426,10 +1513,10 @@ class WorkspaceViewModel(
     fun exportAllPagesPdf() {
         val state = _uiState.value
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成精确毫米 PDF...") }
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成精确毫米 PDF（${state.config.colorMode.displayName}）...") }
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val file = File(outDir, "IrisCraft_PrintSheet_${System.currentTimeMillis()}.pdf")
+                val file = File(outDir, "LumiIris_PrintSheet_${System.currentTimeMillis()}.pdf")
                 SheetExporter.exportPrintPdf(
                     context = appContext,
                     plan = state.plan,
@@ -1441,8 +1528,8 @@ class WorkspaceViewModel(
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("精确尺寸 PDF 已生成", file, "application/pdf"),
-                        statusMessage = "导出 PDF 成功（共 ${state.plan.pages.size} 页）"
+                        lastExport = ExportResultFeedback("精确尺寸 PDF 已就绪 (${state.plan.pages.size} 页)", file, "application/pdf"),
+                        statusMessage = "已生成精确尺寸 PDF（可自定义本地路径或存入下载目录）"
                     )
                 }
             }.onFailure { err ->
@@ -1455,10 +1542,10 @@ class WorkspaceViewModel(
         val state = _uiState.value
         val freshPlan = showcaseEngine.generateShowcase(state.assets, state.config)
         viewModelScope.launch {
-            _uiState.update { it.copy(showcasePlan = freshPlan, isBusy = true, statusMessage = "正在渲染色卡展示图...") }
+            _uiState.update { it.copy(showcasePlan = freshPlan, isBusy = true, statusMessage = "正在渲染超清色卡展示图...") }
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val file = File(outDir, "IrisCraft_Showcase_${System.currentTimeMillis()}.png")
+                val file = File(outDir, "LumiIris_Showcase_${System.currentTimeMillis()}.png")
                 SheetExporter.exportShowcasePng(
                     context = appContext,
                     plan = freshPlan,
@@ -1470,13 +1557,99 @@ class WorkspaceViewModel(
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("展示色卡图已生成", file, "image/png"),
-                        statusMessage = "展示图导出成功：${file.name}"
+                        lastExport = ExportResultFeedback("展示色卡图已就绪 (${freshPlan.widthPx}px)", file, "image/png"),
+                        statusMessage = "色卡图已生成，请选择保存到本地文件夹或相册"
                     )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "展示图导出失败: ${err.message}") }
             }
+        }
+    }
+
+    fun saveExportToSystemLibrary(feedback: ExportResultFeedback) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            ExportSaveHelper.saveToSystemLibrary(
+                context = appContext,
+                sourceFile = feedback.file,
+                mimeType = feedback.mimeType,
+                displayName = feedback.file.name
+            ).onSuccess { savedLocation ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = null,
+                        statusMessage = "已保存到 $savedLocation"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "保存到系统目录失败: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveExportToCustomUri(feedback: ExportResultFeedback, targetUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            ExportSaveHelper.writeToUri(
+                context = appContext,
+                sourceFile = feedback.file,
+                targetUri = targetUri
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = null,
+                        statusMessage = "已导出到本地选定位置：${feedback.file.name}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "导出至所选路径失败: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setCustomWatermarkImage(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 1024)
+                val wmDir = File(appContext.filesDir, "watermarks").apply { mkdirs() }
+                val wmFile = File(wmDir, "custom_wm_${System.currentTimeMillis()}.png")
+                withContext(Dispatchers.IO) {
+                    ImageImportHelper.saveBitmapAsPng(bmp, wmFile)
+                }
+                bmp.recycle()
+                wmFile.absolutePath
+            }.onSuccess { path ->
+                updateConfig { cfg ->
+                    cfg.copy(
+                        showcaseConfig = cfg.showcaseConfig.copy(
+                            watermarkEnabled = true,
+                            watermarkCustomImagePath = path
+                        )
+                    )
+                }
+                _uiState.update { it.copy(statusMessage = "已添加自定义图片/Logo水印") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "水印图片读取失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun clearCustomWatermarkImage() {
+        updateConfig { cfg ->
+            cfg.copy(showcaseConfig = cfg.showcaseConfig.copy(watermarkCustomImagePath = null))
         }
     }
 
@@ -1580,6 +1753,53 @@ class WorkspaceViewModel(
                 showcasePlan = newShowcase
             )
         }
+    }
+
+    private fun defaultImportVerticalMm(): Float {
+        return _uiState.value.assets.firstOrNull()?.nominalDiameterMm ?: 14f
+    }
+
+    private suspend fun measureSaveBitmap(
+        bmp: Bitmap,
+        destFile: File,
+        trimTransparent: Boolean
+    ): ExistingArtworkMeasurement = withContext(Dispatchers.IO) {
+        val measured = ImageImportHelper.measureAndTrimArtwork(bmp, trimTransparent = trimTransparent)
+        ImageImportHelper.saveBitmapAsPng(measured.bitmap, destFile)
+        val out = ExistingArtworkMeasurement(
+            widthPx = measured.widthPx,
+            heightPx = measured.heightPx,
+            verticalContentRatio = measured.verticalContentRatio
+        )
+        if (measured.shouldRecycle && !measured.bitmap.isRecycled) {
+            measured.bitmap.recycle()
+        }
+        out
+    }
+
+    private suspend fun trimAndSaveCandidate(
+        cropBmp: Bitmap,
+        cropFile: File,
+        index: Int,
+        trimTransparent: Boolean,
+        isRecommended: Boolean,
+        isPairRepresentative: Boolean
+    ): DetectedEyeCandidate {
+        val measured = ImageImportHelper.measureAndTrimArtwork(cropBmp, trimTransparent = trimTransparent)
+        ImageImportHelper.saveBitmapAsPng(measured.bitmap, cropFile)
+        if (measured.shouldRecycle && !measured.bitmap.isRecycled) {
+            measured.bitmap.recycle()
+        }
+        cropBmp.recycle()
+        return DetectedEyeCandidate(
+            index = index,
+            cropFile = cropFile,
+            widthPx = measured.widthPx,
+            heightPx = measured.heightPx,
+            verticalContentRatio = measured.verticalContentRatio,
+            isRecommended = isRecommended,
+            isPairRepresentative = isPairRepresentative
+        )
     }
 
     private fun resolveFileName(uri: Uri): String {

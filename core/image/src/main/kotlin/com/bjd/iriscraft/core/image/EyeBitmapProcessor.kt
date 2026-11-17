@@ -18,6 +18,7 @@ import com.bjd.iriscraft.core.model.ColorAdjustment
 import com.bjd.iriscraft.core.model.CuratedBjdColorVariants
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeSourceType
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.WhiteBgRemovalConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -173,12 +174,14 @@ object HighlightOverlayProvider {
 object EyeBitmapProcessor {
 
     /**
-     * Applies white-background removal, color matrix adjustment, circular crop, and optional highlight overlay.
+     * Applies white-background removal, color matrix adjustment, circular crop, optional highlight overlay,
+     * and optional CMYK print gamut soft-proofing.
      */
     fun processAssetBitmap(
         source: Bitmap,
         asset: EyeAsset,
-        context: Context? = null
+        context: Context? = null,
+        colorMode: OutputColorMode = OutputColorMode.RGB
     ): Bitmap {
         val working = if (asset.whiteBgRemoval.enabled) {
             removeWhiteBackground(source, asset.whiteBgRemoval)
@@ -218,7 +221,88 @@ object EyeBitmapProcessor {
             )
         }
 
+        if (colorMode == OutputColorMode.CMYK) {
+            applyCmykSoftProofInPlace(output)
+        }
+
         return output
+    }
+
+    /**
+     * Converts a single ARGB color through realistic CMYK ink-gamut soft proofing when [colorMode] is CMYK.
+     */
+    fun proofArgbColor(argb: Int, colorMode: OutputColorMode): Int {
+        if (colorMode != OutputColorMode.CMYK) return argb
+        val a = (argb ushr 24) and 0xFF
+        if (a == 0) return argb
+        return (a shl 24) or (proofRgbIntToCmykPreview(argb) and 0x00FFFFFF)
+    }
+
+    /**
+     * In-place Coated-CMYK gamut mapping & ink dot-gain simulation on an ARGB_8888 bitmap.
+     * Leaves pure white (#FFFFFF) clean and preserves alpha transparency.
+     */
+    fun applyCmykSoftProofInPlace(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val a = (px ushr 24) and 0xFF
+            if (a == 0) continue
+            pixels[i] = (a shl 24) or (proofRgbIntToCmykPreview(px) and 0x00FFFFFF)
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
+    private fun proofRgbIntToCmykPreview(argb: Int): Int {
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+
+        val maxC = max(r, max(g, b))
+        val minC = min(r, min(g, b))
+        val kRaw = 1f - maxC
+        if (kRaw >= 0.999f) {
+            // Maximum coated ink density ~94% K rather than infinite OLED pure zero
+            return Color.rgb(18, 17, 20)
+        }
+
+        val inv = 1f / (1f - kRaw)
+        var c = ((1f - r - kRaw) * inv).coerceIn(0f, 1f)
+        var m = ((1f - g - kRaw) * inv).coerceIn(0f, 1f)
+        var y = ((1f - b - kRaw) * inv).coerceIn(0f, 1f)
+
+        // Realistic ink TAC cap & out-of-gamut fluorescent compression (Coated ISO/FOGRA style)
+        val totalInk = c + m + y + kRaw
+        if (totalInk > 2.95f) {
+            val scale = (2.95f - kRaw).coerceAtLeast(0f) / (c + m + y).coerceAtLeast(0.001f)
+            c *= scale
+            m *= scale
+            y *= scale
+        }
+
+        // Ink impurity cross-absorption: real Cyan carries slight M/Y reflection loss, Magenta carries slight Y,
+        // suppressing neon sRGB peaks that home/shop CMYK printers cannot reproduce
+        val cEff = (c * 0.92f + m * 0.05f).coerceIn(0f, 1f)
+        val mEff = (m * 0.91f + c * 0.08f + y * 0.03f).coerceIn(0f, 1f)
+        val yEff = (y * 0.95f + m * 0.04f).coerceIn(0f, 1f)
+        val kEff = (kRaw * 0.94f).coerceIn(0f, 0.94f)
+
+        // Slight soft gamut compression on extreme chroma
+        val chroma = maxC - minC
+        val gamutSoften = (1f - 0.08f * chroma * chroma).coerceIn(0.88f, 1f)
+
+        val outR = (((1f - cEff) * (1f - kEff)) * gamutSoften + r * (1f - gamutSoften)).coerceIn(0f, 1f)
+        val outG = (((1f - mEff) * (1f - kEff)) * gamutSoften + g * (1f - gamutSoften)).coerceIn(0f, 1f)
+        val outB = (((1f - yEff) * (1f - kEff)) * gamutSoften + b * (1f - gamutSoften)).coerceIn(0f, 1f)
+
+        // Keep pure paper white crisp (#FFFFFF -> #FFFFFF)
+        val nr = ((outR * 255f) + 0.5f).toInt().coerceIn(0, 255)
+        val ng = ((outG * 255f) + 0.5f).toInt().coerceIn(0, 255)
+        val nb = ((outB * 255f) + 0.5f).toInt().coerceIn(0, 255)
+        return Color.rgb(nr, ng, nb)
     }
 
     /**

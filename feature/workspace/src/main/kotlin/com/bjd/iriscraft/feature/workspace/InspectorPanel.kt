@@ -45,6 +45,7 @@ import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PaperPresets
 import com.bjd.iriscraft.core.model.UnitConverter
 import com.bjd.iriscraft.core.model.UnitType
@@ -153,9 +154,24 @@ fun InspectorPanel(
                     StudioDropdownRow(
                         title = "导出分辨率 (DPI)",
                         selectedLabel = "${config.dpi} DPI",
-                        options = listOf(150, 300, 450, 600),
-                        optionLabel = { "$it DPI" },
+                        options = listOf(300, 450, 600),
+                        optionLabel = { if (it >= 600) "$it DPI (超清推荐)" else "$it DPI" },
                         onSelect = { d -> onUpdateConfig(false) { it.copy(dpi = d) } }
+                    )
+
+                    Text("色彩输出模式", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(3.dp))
+                    StudioSegmentedSelector(
+                        options = OutputColorMode.entries,
+                        selected = config.colorMode,
+                        labelOf = { it.displayName },
+                        onSelect = { cm -> onUpdateConfig(false) { it.copy(colorMode = cm) } }
+                    )
+                    Text(
+                        text = config.colorMode.subtitle,
+                        fontSize = 11.sp,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(top = 3.dp, bottom = 4.dp)
                     )
 
                     StudioColorSwatchRow(
@@ -334,6 +350,14 @@ fun InspectorPanel(
                         checked = config.guides.colorCalibrationBarEnabled,
                         onCheckedChange = { en ->
                             onUpdateConfig(false) { it.copy(guides = it.guides.copy(colorCalibrationBarEnabled = en)) }
+                        }
+                    )
+                    StudioSwitchRow(
+                        title = "打印图叠加防盗水印",
+                        subtitle = "复用色卡页的水印文本 / Logo / 密度设置",
+                        checked = config.guides.applyShowcaseWatermark,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(applyShowcaseWatermark = en)) }
                         }
                     )
                 }

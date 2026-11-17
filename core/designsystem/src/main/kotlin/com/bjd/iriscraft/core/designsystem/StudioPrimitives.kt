@@ -494,7 +494,18 @@ fun StudioPrimaryButton(
                 colors = CupertinoButtonDefaults.filledButtonColors(),
                 modifier = bounceMod
             ) {
-                Text(text, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                val fg = if (enabled) palette.onPrimary else palette.onPrimary.copy(alpha = 0.72f)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalContentColor provides fg
+                ) {
+                    Text(
+                        text = text,
+                        color = fg,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         style == UiDesignStyle.CUPERTINO && secondary -> {
@@ -505,7 +516,18 @@ fun StudioPrimaryButton(
                 colors = CupertinoButtonDefaults.tintedButtonColors(),
                 modifier = bounceMod
             ) {
-                Text(text, fontWeight = FontWeight.Medium, maxLines = 1)
+                val fg = if (enabled) palette.primary else palette.primary.copy(alpha = 0.5f)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalContentColor provides fg
+                ) {
+                    Text(
+                        text = text,
+                        color = fg,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         style == UiDesignStyle.MIUIX -> {
@@ -515,12 +537,23 @@ fun StudioPrimaryButton(
                 colors = if (secondary) MiuixButtonDefaults.buttonColors() else MiuixButtonDefaults.buttonColorsPrimary(),
                 modifier = bounceMod
             ) {
-                Text(
-                    text = text,
-                    color = if (secondary) palette.textPrimary else palette.onPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                val fg = when {
+                    secondary && enabled -> palette.textPrimary
+                    secondary -> palette.textSecondary
+                    enabled -> palette.onPrimary
+                    else -> palette.onPrimary.copy(alpha = 0.72f)
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalContentColor provides fg
+                ) {
+                    Text(
+                        text = text,
+                        color = fg,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         secondary -> {
@@ -529,9 +562,19 @@ fun StudioPrimaryButton(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = palette.surfaceElevated,
+                    contentColor = palette.textPrimary
+                ),
                 modifier = bounceMod
             ) {
-                Text(text, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(
+                    text = text,
+                    color = if (enabled) palette.textPrimary else palette.textSecondary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         else -> {
@@ -540,10 +583,22 @@ fun StudioPrimaryButton(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.primary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primary,
+                    contentColor = palette.onPrimary,
+                    disabledContainerColor = palette.primary.copy(alpha = 0.42f),
+                    disabledContentColor = palette.onPrimary.copy(alpha = 0.72f)
+                ),
                 modifier = bounceMod
             ) {
-                Text(text, color = palette.onPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                val fg = if (enabled) palette.onPrimary else palette.onPrimary.copy(alpha = 0.72f)
+                Text(
+                    text = text,
+                    color = fg,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -804,9 +859,10 @@ fun StudioColorPickerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(pickedColor.toArgb()) }) {
-                Text("确定")
-            }
+            StudioPrimaryButton(
+                text = "确定",
+                onClick = { onConfirm(pickedColor.toArgb()) }
+            )
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {

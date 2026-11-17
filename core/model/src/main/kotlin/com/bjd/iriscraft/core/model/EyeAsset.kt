@@ -67,6 +67,8 @@ data class EyeAsset(
     val psdLayers: List<PsdLayerNode> = emptyList(),
     val originalWidthPx: Int = 1000,
     val originalHeightPx: Int = 1000,
+    val nominalDiameterMm: Float = 14.0f,
+    val verticalContentRatio: Float = 1.0f,
     val targetWidthMm: Float = 14.0f,
     val targetHeightMm: Float = 14.0f,
     val lockAspectRatio: Boolean = true,
@@ -84,6 +86,33 @@ data class EyeAsset(
 
     fun bitmapPathFor(isRightEyeInPair: Boolean): String =
         if (isRightEyeInPair && !pairedRightBitmapPath.isNullOrBlank()) pairedRightBitmapPath else localBitmapPath
+}
+
+object EyeMetrics {
+    /**
+     * Adjusts [EyeAsset.targetHeightMm] & proportional [EyeAsset.targetWidthMm] so the actual
+     * measured eye/dot pixels occupy [verticalHeightMm] top-to-bottom without squashing.
+     */
+    fun applyCalibratedVerticalDiameter(asset: EyeAsset, verticalHeightMm: Float): EyeAsset {
+        val safeMm = verticalHeightMm.coerceIn(3f, 80f)
+        val ratio = asset.verticalContentRatio.coerceIn(0.25f, 1.0f)
+        val canvasH = (safeMm / ratio).coerceIn(3f, 80f)
+        val aspect = if (asset.originalWidthPx > 0 && asset.originalHeightPx > 0) {
+            asset.originalWidthPx.toFloat() / asset.originalHeightPx.toFloat()
+        } else {
+            1f
+        }
+        val canvasW = if (asset.lockAspectRatio) {
+            (canvasH * aspect).coerceIn(3f, 80f)
+        } else {
+            asset.targetWidthMm
+        }
+        return asset.copy(
+            nominalDiameterMm = safeMm,
+            targetWidthMm = canvasW,
+            targetHeightMm = canvasH
+        )
+    }
 }
 
 @Serializable

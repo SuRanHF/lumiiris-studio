@@ -41,19 +41,21 @@ import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.model.BjdEyePresets
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import java.io.File
 
 /**
- * Post-import confirmation sheet (Choice 4C): lets the user confirm diameter,
- * fill-whole-sheet vs quantity, unit mode, and gaps right before one-click layout.
+ * Post-import confirmation sheet: lets the user confirm calibrated vertical height (mm),
+ * fill-whole-sheet vs quantity, unit mode, and gaps on EVERY single or batch import.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickImportConfirmDialog(
     asset: EyeAsset,
+    batchCount: Int = 1,
     currentConfig: LayoutConfig,
     isOnlyAsset: Boolean,
     onDismiss: () -> Unit,
@@ -68,7 +70,7 @@ fun QuickImportConfirmDialog(
     ) -> Unit
 ) {
     val palette = LocalStudioPalette.current
-    var diameterMm by remember(asset) { mutableFloatStateOf(asset.targetWidthMm) }
+    var diameterMm by remember(asset) { mutableFloatStateOf(asset.nominalDiameterMm) }
     var irisRatio by remember(asset) { mutableFloatStateOf(asset.irisRatio) }
     var fillStrategy by remember(currentConfig) {
         mutableStateOf(currentConfig.fillStrategy)
@@ -77,6 +79,9 @@ fun QuickImportConfirmDialog(
     var unitMode by remember(currentConfig) { mutableStateOf(currentConfig.unitMode) }
     var hGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.horizontalGapMm) }
     var vGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.verticalGapMm) }
+    val previewCalibrated = remember(asset, diameterMm) {
+        EyeMetrics.applyCalibratedVerticalDiameter(asset, diameterMm)
+    }
 
     val context = LocalContext.current
     val previewReq = remember(asset.localBitmapPath) {
@@ -101,8 +106,16 @@ fun QuickImportConfirmDialog(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("确认排版规格", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Text(asset.name, fontSize = 11.sp, color = palette.textSecondary)
+                    Text(
+                        if (batchCount > 1) "设置本批 ${batchCount} 款眼珠尺寸" else "确认排版规格",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                    Text(
+                        if (batchCount > 1) "${asset.name} 等共 ${batchCount} 款（按实测上下高度）" else asset.name,
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
                 }
             }
         },
@@ -114,12 +127,12 @@ fun QuickImportConfirmDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("选择娃眼目标尺寸 (mm)", fontSize = 12.sp, color = palette.textSecondary)
+                Text("BJD 眼柄常用尺寸（3~15mm，按实际上下高度）", fontSize = 12.sp, color = palette.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    BjdEyePresets.all.take(8).forEach { p ->
+                    BjdEyePresets.all.forEach { p ->
                         StudioChip(
                             label = p.label,
                             selected = kotlin.math.abs(diameterMm - p.diameterMm) < 0.1f,
@@ -131,11 +144,21 @@ fun QuickImportConfirmDialog(
                     }
                 }
                 StudioSliderRow(
-                    label = "微调直径",
+                    label = "微调实际高度",
                     valueText = "${"%.1f".format(diameterMm)} mm",
                     value = diameterMm,
-                    valueRange = 4f..28f,
+                    valueRange = 3f..28f,
                     onValueChange = { diameterMm = it }
+                )
+                Text(
+                    buildString {
+                        append("实测等比输出：${"%.1f".format(previewCalibrated.targetWidthMm)} × ${"%.1f".format(previewCalibrated.targetHeightMm)} mm")
+                        if (asset.verticalContentRatio < 0.99f) {
+                            append("（已按内部圆点占比 ${(asset.verticalContentRatio * 100).toInt()}% 自动补偿）")
+                        }
+                    },
+                    fontSize = 11.sp,
+                    color = palette.primary
                 )
 
                 StudioSegmentedSelector(

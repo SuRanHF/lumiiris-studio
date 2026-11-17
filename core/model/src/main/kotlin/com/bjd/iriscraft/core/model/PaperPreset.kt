@@ -52,16 +52,20 @@ data class BjdEyeStandardPreset(
 )
 
 object BjdEyePresets {
-    val all: List<BjdEyeStandardPreset> = listOf(
-        BjdEyeStandardPreset(6f, "6mm", "12分 / 超小头 / 动物", 0.56f),
-        BjdEyeStandardPreset(8f, "8mm", "OB11 / GSC / 12分", 0.55f),
-        BjdEyeStandardPreset(10f, "10mm", "OB11大瞳 / 8分 / 6分小头", 0.54f),
-        BjdEyeStandardPreset(12f, "12mm", "6分 / 4分小虹膜", 0.52f),
-        BjdEyeStandardPreset(14f, "14mm", "4分主流 / 3分小虹膜", 0.52f),
-        BjdEyeStandardPreset(16f, "16mm", "3分主流 / 4分大瞳", 0.50f),
-        BjdEyeStandardPreset(18f, "18mm", "3分大眼 / 70+叔体", 0.48f),
-        BjdEyeStandardPreset(20f, "20mm", "MDD / DD / 大眼二分", 0.55f),
-        BjdEyeStandardPreset(22f, "22mm", "DD / BJD大头特型", 0.56f),
-        BjdEyeStandardPreset(24f, "24mm", "三分大娃 / 特大定制", 0.55f)
-    )
+    val all: List<BjdEyeStandardPreset> = (3..15).map { mm ->
+        val label = "${mm}mm"
+        val hint = when (mm) {
+            in 3..5 -> "超微眼柄 / 12分精细"
+            in 6..9 -> "OB11 / GSC / 8分眼柄"
+            in 10..12 -> "6分 / 4分常规眼柄"
+            else -> "4分主流 / 3分大瞳眼柄"
+        }
+        val irisRatio = when {
+            mm <= 6 -> 0.56f
+            mm <= 10 -> 0.54f
+            mm <= 13 -> 0.52f
+            else -> 0.50f
+        }
+        BjdEyeStandardPreset(mm.toFloat(), label, hint, irisRatio)
+    }
 }

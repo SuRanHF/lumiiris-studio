@@ -463,68 +463,106 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 usableH = usableH,
                 labelExtraH = labelExtraH
             )
-        } else if (config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED) {
-            val mixedItems = mutableListOf<PlacedEyeItem>()
-            var cursorX = minX
-            var cursorY = minY
-            var rowMaxH = 0f
-            var rowIndex = 0
-            var counter = 0
-            while (counter < 600) {
-                val (triple, unitW) = specs[counter % specs.size]
-                val (asset, pw, ph) = triple
-                if (unitW > usableW + 0.01f || ph + labelExtraH > usableH + 0.01f) {
-                    counter++
-                    if (counter >= assets.size && mixedItems.isEmpty()) break
-                    continue
-                }
-                if (cursorX + unitW > maxX + 0.01f) {
-                    cursorY += rowMaxH + config.verticalGapMm + labelExtraH
-                    rowIndex++
-                    rowMaxH = 0f
-                    val stagger = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
-                        (unitW + config.horizontalGapMm) * 0.5f
-                    } else 0f
-                    cursorX = if (minX + stagger + unitW <= maxX + 0.01f) minX + stagger else minX
-                }
-                if (cursorY + ph + labelExtraH > maxY + 0.01f) break
-                addUnitItems(mixedItems, asset, 0, cursorX, cursorY, pw, ph, config, counter + 1)
-                cursorX += unitW + config.horizontalGapMm
-                rowMaxH = max(rowMaxH, ph)
-                counter++
-            }
-            mixedItems
         } else {
-            // Mixed sizes still partition into separated horizontal asset blocks with a wide cutting corridor
+            // Heterogeneous aspect ratios or sizes: STILL partition by design group FIRST so two
+            // different eye designs (e.g. non-circular 18x14mm vs 14x14mm) never intermix in INTERLEAVED mode!
             val mixedItems = mutableListOf<PlacedEyeItem>()
-            val extraBlockGapY = maxOf(6.5f, config.verticalGapMm * 2.6f)
-            val blockBudgetH = ((usableH - extraBlockGapY * (specs.size - 1)).coerceAtLeast(10f)) / specs.size.toFloat()
+            val designCorridorGapY = maxOf(8.0f, config.verticalGapMm * 3.0f)
+            val groupsByKey = LinkedHashMap<String, MutableList<Pair<Triple<EyeAsset, Float, Float>, Float>>>()
+            for (spec in specs) {
+                groupsByKey.getOrPut(designGroupKey(spec.first.first)) { mutableListOf() }.add(spec)
+            }
+            val groupEntries = groupsByKey.values.toList()
+            val gCount = groupEntries.size.coerceAtLeast(1)
+            val bandBudgetH = ((usableH - designCorridorGapY * (gCount - 1)).coerceAtLeast(10f)) / gCount.toFloat()
             var cursorY = minY
-            var counter = 0
-            for ((idx, pair) in specs.withIndex()) {
-                val (triple, unitW) = pair
-                val (asset, pw, ph) = triple
-                if (unitW > usableW + 0.01f || ph + labelExtraH > usableH + 0.01f) continue
-                val blockMaxY = if (idx == specs.lastIndex) maxY else minOf(maxY, cursorY + blockBudgetH)
-                val stepX = unitW + config.horizontalGapMm
-                val cols = (((usableW + config.horizontalGapMm + 0.01f) / stepX).toInt()).coerceAtLeast(1)
-                val spanW = (cols - 1) * stepX + unitW
-                val startX = minX + ((usableW - spanW) * 0.5f).coerceAtLeast(0f)
-                val rowStepY = computeRowStepY(pw, ph, unitW, stepX * 0.5f, isPair, config, labelExtraH)
-                var rowY = cursorY
-                var placedInBlock = 0
-                while (rowY + ph + labelExtraH <= blockMaxY + 0.01f && counter < 600) {
-                    var x = startX
-                    for (c in 0 until cols) {
-                        addUnitItems(mixedItems, asset, 0, x, rowY, pw, ph, config, counter + 1)
-                        counter++
-                        placedInBlock++
-                        x += stepX
-                    }
-                    rowY += rowStepY
+            var serial = 1
+
+            for ((gIdx, groupSpecs) in groupEntries.withIndex()) {
+                val availBandH = if (gIdx == gCount - 1) (minY + usableH - cursorY) else minOf(bandBudgetH, minY + usableH - cursorY)
+                if (availBandH <= 0.5f) break
+
+                val gw = groupSpecs[0].first.second
+                val gh = groupSpecs[0].first.third
+                val sameWithinGroup = groupSpecs.all {
+                    kotlin.math.abs(it.first.second - gw) < 0.05f &&
+                        kotlin.math.abs(it.first.third - gh) < 0.05f
                 }
-                if (placedInBlock > 0) {
-                    cursorY = rowY - rowStepY + ph + labelExtraH + extraBlockGapY
+
+                if (sameWithinGroup) {
+                    val unitW = groupSpecs[0].second
+                    val stepX = unitW + config.horizontalGapMm
+                    if (unitW <= usableW + 0.01f && gh + labelExtraH <= availBandH + 0.01f) {
+                        val cols = (((usableW + config.horizontalGapMm + 0.01f) / stepX).toInt()).coerceAtLeast(1)
+                        val evenSpanW = (cols - 1) * stepX + unitW
+                        val isHoneycomb = config.arrangementMode == ArrangementMode.HONEYCOMB
+                        val stagger = if (isHoneycomb) stepX * 0.5f else 0f
+                        val oddFitsAllCols = isHoneycomb && (evenSpanW + stagger <= usableW + 0.01f)
+                        val oddCols = if (!isHoneycomb) cols else if (oddFitsAllCols) cols else (cols - 1).coerceAtLeast(1)
+                        val evenStartX = if (!isHoneycomb) {
+                            minX + (usableW - evenSpanW) * 0.5f
+                        } else if (oddFitsAllCols) {
+                            minX + (usableW - (evenSpanW + stagger)) * 0.5f
+                        } else {
+                            minX + (usableW - evenSpanW) * 0.5f
+                        }
+                        val oddStartX = if (!isHoneycomb) evenStartX else if (oddFitsAllCols || oddCols < cols) evenStartX + stagger else evenStartX
+                        val rowStepY = computeRowStepY(gw, gh, unitW, stagger, isPair, config, labelExtraH)
+                        val rowSpanH = gh + labelExtraH
+                        val bandRows = 1 + ((availBandH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
+                        val res = fillDesignBandRows(
+                            target = mixedItems,
+                            groupAssets = groupSpecs.map { it.first.first },
+                            rows = bandRows,
+                            startY = cursorY,
+                            cols = cols,
+                            oddCols = oddCols,
+                            evenSpanW = evenSpanW,
+                            evenStartX = evenStartX,
+                            oddStartX = oddStartX,
+                            minX = minX,
+                            usableW = usableW,
+                            stepX = stepX,
+                            rowStepY = rowStepY,
+                            rowSpanH = rowSpanH,
+                            printedW = gw,
+                            printedH = gh,
+                            isHoneycomb = isHoneycomb,
+                            config = config,
+                            startSerial = serial
+                        )
+                        serial += res.first
+                        cursorY += (bandRows - 1) * rowStepY + rowSpanH + res.second + designCorridorGapY
+                    }
+                } else {
+                    val blockMaxY = minOf(maxY, cursorY + availBandH)
+                    var rowY = cursorY
+                    var rowX = minX
+                    var rowMaxH = 0f
+                    var counter = 0
+                    val isInterleavedGroup = config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
+                    val seqList = if (isInterleavedGroup) {
+                        generateSequence(0) { it + 1 }.take(400).map { groupSpecs[it % groupSpecs.size] }.toList()
+                    } else {
+                        groupSpecs
+                    }
+                    for ((triple, unitW) in seqList) {
+                        val (asset, pw, ph) = triple
+                        if (unitW > usableW + 0.01f || ph + labelExtraH > availBandH + 0.01f) continue
+                        if (rowX + unitW > maxX + 0.01f) {
+                            rowY += rowMaxH + config.verticalGapMm + labelExtraH
+                            rowMaxH = 0f
+                            rowX = minX
+                        }
+                        if (rowY + ph + labelExtraH > blockMaxY + 0.01f) break
+                        addUnitItems(mixedItems, asset, 0, rowX, rowY, pw, ph, config, serial++)
+                        rowX += unitW + config.horizontalGapMm
+                        rowMaxH = max(rowMaxH, ph)
+                        counter++
+                    }
+                    if (counter > 0) {
+                        cursorY = rowY + rowMaxH + labelExtraH + designCorridorGapY
+                    }
                 }
             }
             mixedItems

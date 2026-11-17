@@ -12,7 +12,7 @@ class DefaultShowcaseLayoutEngine : ShowcaseLayoutEngine {
 
     override fun generateShowcase(assets: List<EyeAsset>, config: LayoutConfig): ShowcasePlan {
         val sc = config.showcaseConfig
-        val exportW = sc.exportWidthPx.coerceIn(600, 4096)
+        val exportW = sc.exportWidthPx.coerceIn(1200, 4096)
 
         if (assets.isEmpty()) {
             return ShowcasePlan(
@@ -32,11 +32,17 @@ class DefaultShowcaseLayoutEngine : ShowcaseLayoutEngine {
 
         val rows = ceil(assets.size.toDouble() / cols).toInt().coerceAtLeast(1)
         val cards = assets.mapIndexed { index, asset ->
+            val dimMm = asset.nominalDiameterMm
+            val dimStr = if (kotlin.math.abs(dimMm - dimMm.roundToInt()) < 0.05f) {
+                "${dimMm.roundToInt()}mm"
+            } else {
+                "${"%.1f".format(dimMm)}mm"
+            }
             ShowcaseCardItem(
                 assetId = asset.id,
                 name = asset.name,
                 code = asset.code.ifBlank { "#${index + 1}" },
-                sizeLabel = "${"%.0f".format(asset.targetWidthMm)}mm",
+                sizeLabel = dimStr,
                 col = index % cols,
                 row = index / cols
             )

@@ -34,6 +34,7 @@ composeCompiler {
 
 dependencies {
     implementation(project(":core:model"))
+    implementation(project(":core:image"))
     implementation(project(":core:designsystem"))
     implementation(project(":feature:workspace"))
 }
