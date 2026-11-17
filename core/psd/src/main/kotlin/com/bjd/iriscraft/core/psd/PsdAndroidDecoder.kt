@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class SplitEyeGroupResult(
     val groupId: String,
@@ -74,7 +75,8 @@ class PsdAndroidDecoder(
             }
         }
         val composed = composeLayers(psdFile, doc, overrideNodes, maxOutputDimension)
-        if (!includeBackground && bgIds.isEmpty()) {
+        // Background in multi-layer PSDs belongs to PSD background layers; only trim pure studio paper on flat 1-layer docs
+        if (!includeBackground && bgIds.isEmpty() && doc.layersTopToBottom.size <= 1) {
             stripBorderSolidBackground(composed)
         } else {
             composed
@@ -83,7 +85,7 @@ class PsdAndroidDecoder(
 
     /**
      * Flood-fills solid opaque outer sheet margins touching image borders to alpha=0
-     * while preserving interior white specular catchlights & white sclera intact.
+     * while preserving interior white specular catchlights, light rims & eye handles intact.
      */
     fun stripBorderSolidBackground(source: Bitmap): Bitmap {
         val w = source.width
@@ -123,10 +125,10 @@ class PsdAndroidDecoder(
         rs.sort(); gs.sort(); bs.sort()
         val bgR = rs[4]; val bgG = gs[4]; val bgB = bs[4]
 
-        // Only strip neutral light/white/dark solid studio canvas backgrounds
+        // Only strip pure/near-pure neutral studio white or obsidian outer paper without nibbling pale artwork edges
         val maxBg = max(bgR, max(bgG, bgB))
         val minBg = min(bgR, min(bgG, bgB))
-        val isNeutralCanvas = (maxBg - minBg <= 24) && (minBg >= 210 || maxBg <= 28)
+        val isNeutralCanvas = (maxBg - minBg <= 14) && (minBg >= 244 || maxBg <= 18)
         if (!isNeutralCanvas) return source
 
         val visited = BooleanArray(w * h)
@@ -140,7 +142,7 @@ class PsdAndroidDecoder(
             val r = (argb ushr 16) and 0xFF
             val g = (argb ushr 8) and 0xFF
             val b = argb and 0xFF
-            return max(kotlin.math.abs(r - bgR), max(kotlin.math.abs(g - bgG), kotlin.math.abs(b - bgB))) <= 24
+            return max(kotlin.math.abs(r - bgR), max(kotlin.math.abs(g - bgG), kotlin.math.abs(b - bgB))) <= 12
         }
 
         for (idx in perimeterCoords) {
@@ -209,11 +211,12 @@ class PsdAndroidDecoder(
             val t = (reg.boundsTop * invY).toInt().coerceIn(0, srcH - 1)
             val r = (reg.boundsRight * invX).toInt().coerceIn(l + 1, srcW)
             val b = (reg.boundsBottom * invY).toInt().coerceIn(t + 1, srcH)
-            val rawSide = (reg.cropSize * max(invX, invY)).toInt().coerceIn(1, min(srcW, srcH))
-            val cx = reg.centerX * invX
-            val cy = reg.centerY * invY
-            val cropL = (cx - rawSide * 0.5f).toInt().coerceIn(0, (srcW - rawSide).coerceAtLeast(0))
-            val cropT = (cy - rawSide * 0.5f).toInt().coerceIn(0, (srcH - rawSide).coerceAtLeast(0))
+            val cropL = min((reg.cropLeft * invX).toInt().coerceIn(0, srcW - 1), l)
+            val cropT = min((reg.cropTop * invY).toInt().coerceIn(0, srcH - 1), t)
+            val cropR = max(((reg.cropLeft + reg.cropWidth) * invX).roundToInt(), r).coerceIn(cropL + 1, srcW)
+            val cropB = max(((reg.cropTop + reg.cropHeight) * invY).roundToInt(), b).coerceIn(cropT + 1, srcH)
+            val cropW = (cropR - cropL).coerceAtLeast(1)
+            val cropH = (cropB - cropT).coerceAtLeast(1)
             reg.copy(
                 boundsLeft = l,
                 boundsTop = t,
@@ -221,10 +224,12 @@ class PsdAndroidDecoder(
                 boundsBottom = b,
                 cropLeft = cropL,
                 cropTop = cropT,
-                cropSize = rawSide,
-                centerX = cx,
-                centerY = cy,
-                areaPixels = (reg.areaPixels * invX * invY).toInt()
+                cropSize = max(cropW, cropH),
+                centerX = reg.centerX * invX,
+                centerY = reg.centerY * invY,
+                areaPixels = (reg.areaPixels * invX * invY).toInt(),
+                cropWidth = cropW,
+                cropHeight = cropH
             )
         }
         return rawPlan.copy(
@@ -235,10 +240,26 @@ class PsdAndroidDecoder(
     }
 
     fun cropRegionBitmap(source: Bitmap, region: DetectedEyeRegion): Bitmap {
-        val side = region.cropSize.coerceIn(1, min(source.width, source.height))
-        val left = region.cropLeft.coerceIn(0, (source.width - side).coerceAtLeast(0))
-        val top = region.cropTop.coerceIn(0, (source.height - side).coerceAtLeast(0))
-        return Bitmap.createBitmap(source, left, top, side, side)
+        val left = region.cropLeft.coerceIn(0, (source.width - 1).coerceAtLeast(0))
+        val top = region.cropTop.coerceIn(0, (source.height - 1).coerceAtLeast(0))
+        val cw = region.cropWidth.coerceIn(1, (source.width - left).coerceAtLeast(1))
+        val ch = region.cropHeight.coerceIn(1, (source.height - top).coerceAtLeast(1))
+        if (cw == ch) {
+            return Bitmap.createBitmap(source, left, top, cw, ch)
+        }
+        // Preserve 100% of elongated/non-circular eye handles centered on a transparent 1:1 square
+        val side = max(cw, ch).coerceAtLeast(1)
+        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val dstX = (side - cw) / 2
+        val dstY = (side - ch) / 2
+        canvas.drawBitmap(
+            source,
+            Rect(left, top, left + cw, top + ch),
+            Rect(dstX, dstY, dstX + cw, dstY + ch),
+            null
+        )
+        return out
     }
 
     suspend fun extractMultiEyeCrops(source: Bitmap): BitmapMultiEyeAnalysis = withContext(Dispatchers.IO) {
@@ -300,13 +321,18 @@ class PsdAndroidDecoder(
                 return@withContext composeLayers(psdFile, doc, nodesWithoutBg, maxOutputDimension)
             }
         }
+        val isFlatSingleLayer = doc.layersTopToBottom.size <= 1
         val merged = parser.decodeMergedComposite(psdFile, doc, maxOutputDimension)
         if (merged != null) {
             val rawBmp = toBitmap(merged)
-            return@withContext if (includeBackground) rawBmp else stripBorderSolidBackground(rawBmp)
+            return@withContext if (!includeBackground && isFlatSingleLayer) {
+                stripBorderSolidBackground(rawBmp)
+            } else {
+                rawBmp
+            }
         }
         val composed = composeLayers(psdFile, doc, doc.layersTopToBottom.map { it.node }, maxOutputDimension)
-        if (includeBackground) composed else stripBorderSolidBackground(composed)
+        if (!includeBackground && isFlatSingleLayer) stripBorderSolidBackground(composed) else composed
     }
 
     /**
@@ -387,9 +413,8 @@ class PsdAndroidDecoder(
                 }
                 if (children.isEmpty()) continue
                 val cropped = renderAndCropTightStreaming(psdFile, doc, children, maxItemDimension) ?: continue
-                val finalBmp = if (includeBackground) cropped else stripBorderSolidBackground(cropped)
                 val (cx, cy, bh) = computeBoundsCenter(children)
-                results += SplitEyeGroupResult(gid, group.node.name, finalBmp, cx, cy, bh)
+                results += SplitEyeGroupResult(gid, group.node.name, cropped, cx, cy, bh)
             }
         }
 
@@ -403,9 +428,8 @@ class PsdAndroidDecoder(
             val lid = layer.node.id
             if (selectedGroupOrLayerIds != null && lid !in selectedGroupOrLayerIds) continue
             val cropped = renderAndCropTightStreaming(psdFile, doc, listOf(layer), maxItemDimension) ?: continue
-            val finalBmp = if (includeBackground) cropped else stripBorderSolidBackground(cropped)
             val (cx, cy, bh) = computeBoundsCenter(listOf(layer))
-            results += SplitEyeGroupResult(lid, layer.node.name, finalBmp, cx, cy, bh)
+            results += SplitEyeGroupResult(lid, layer.node.name, cropped, cx, cy, bh)
         }
 
         results
@@ -469,8 +493,11 @@ class PsdAndroidDecoder(
         val scale = if (max(rawW, rawH) > maxItemDimension) maxItemDimension.toFloat() / max(rawW, rawH).toFloat() else 1f
         val outW = (rawW * scale).toInt().coerceIn(1, maxItemDimension)
         val outH = (rawH * scale).toInt().coerceIn(1, maxItemDimension)
+        val side = max(outW, outH).coerceIn(1, maxItemDimension)
+        val padX = (side - outW) / 2
+        val padY = (side - outH) / 2
 
-        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -487,10 +514,10 @@ class PsdAndroidDecoder(
             paint.alpha = (l.node.opacity.coerceIn(0f, 1f) * 255f).toInt()
             paint.xfermode = mapBlendMode(l.node.blendKey)
             val dst = Rect(
-                ((l.node.boundsLeft - minL) * scale).toInt(),
-                ((l.node.boundsTop - minT) * scale).toInt(),
-                ((l.node.boundsRight - minL) * scale).toInt(),
-                ((l.node.boundsBottom - minT) * scale).toInt()
+                padX + ((l.node.boundsLeft - minL) * scale).toInt(),
+                padY + ((l.node.boundsTop - minT) * scale).toInt(),
+                padX + ((l.node.boundsRight - minL) * scale).toInt(),
+                padY + ((l.node.boundsBottom - minT) * scale).toInt()
             )
             canvas.drawBitmap(lb, null, dst, paint)
             lb.recycle()

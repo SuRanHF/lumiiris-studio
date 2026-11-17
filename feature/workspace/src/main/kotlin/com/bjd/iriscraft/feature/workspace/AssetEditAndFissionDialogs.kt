@@ -176,6 +176,7 @@ fun AssetDetailAndFissionDialog(
 
                     StudioSwitchRow(
                         title = "自动圆形裁切",
+                        subtitle = "默认关闭以完整保留眼柄与非圆形边角，仅正圆无柄素材可开启",
                         checked = edited.circularCrop,
                         onCheckedChange = { edited = edited.copy(circularCrop = it) }
                     )

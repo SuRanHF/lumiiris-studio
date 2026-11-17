@@ -151,6 +151,33 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(EyeSheetTopology.ONE_PAIR_SYMMETRIC, plan.topology)
     }
 
+    @Test
+    fun `preserves elongated non-circular eye handle without clipping corners or bottom stem`() {
+        val w = 640
+        val h = 460
+        val pixels = IntArray(w * h) { 0x00000000 }
+        // Left eye with tall protruding bottom eye handle (眼柄): iris radius 68 at cy=130 -> stem reaches y=340
+        drawSyntheticEye(pixels, w, cx = 165, cy = 130, radius = 68, irisColor = 0xFF3949AB.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 445, cy = 130, radius = 68, irisColor = 0xFF3949AB.toInt(), highlightLeft = false)
+        for (y in 190..340) {
+            for (x in 140..190) pixels[y * w + x] = 0xFF283593.toInt()
+            for (x in 420..470) pixels[y * w + x] = 0xFF283593.toInt()
+        }
+
+        val raster = DecodedRaster(w, h, pixels)
+        val plan = analyzer.analyze(raster)
+        assertEquals(2, plan.regions.size)
+
+        val reg0 = plan.regions[0]
+        assertTrue("Handle bottom (y=340) must remain inside cropHeight", reg0.cropTop + reg0.cropHeight >= 340)
+        assertTrue("Left border must not clip iris", reg0.cropLeft <= 97)
+
+        val crop = analyzer.extractCropRaster(raster, reg0)
+        assertEquals("Output must be centered 1:1 square so aspect stays intact", crop.width, crop.height)
+        val nonTransparent = crop.argbPixels.count { ((it ushr 24) and 0xFF) > 0 }
+        assertTrue("Cropped handle pixels must stay intact, count=$nonTransparent", nonTransparent > 18000)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,

@@ -76,7 +76,7 @@ data class EyeAsset(
     val desiredCount: Int = 4, // Pairs in PAIR mode, singles in SINGLE mode
     val colorAdjustment: ColorAdjustment = ColorAdjustment(),
     val whiteBgRemoval: WhiteBgRemovalConfig = WhiteBgRemovalConfig(),
-    val circularCrop: Boolean = true,
+    val circularCrop: Boolean = false,
     val overlay: OverlayConfig = OverlayConfig()
 ) {
     val isPairedAsset: Boolean

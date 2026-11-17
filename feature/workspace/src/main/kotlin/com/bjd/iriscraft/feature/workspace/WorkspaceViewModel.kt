@@ -471,10 +471,16 @@ class WorkspaceViewModel(
                     val finalThumb = firstFocusRegion?.let { reg ->
                         val cw = composed.width.coerceAtLeast(1)
                         val ch = composed.height.coerceAtLeast(1)
+                        val cropL = ((reg.cropLeft / refW) * cw).toInt().coerceIn(0, cw - 1)
+                        val cropT = ((reg.cropTop / refH) * ch).toInt().coerceIn(0, ch - 1)
+                        val cropW = ((reg.cropWidth / refW) * cw).toInt().coerceIn(1, cw - cropL)
+                        val cropH = ((reg.cropHeight / refH) * ch).toInt().coerceIn(1, ch - cropT)
                         val mapped = reg.copy(
-                            cropLeft = ((reg.cropLeft / refW) * cw).toInt().coerceIn(0, cw - 1),
-                            cropTop = ((reg.cropTop / refH) * ch).toInt().coerceIn(0, ch - 1),
-                            cropSize = ((reg.cropSize / refW) * cw).toInt().coerceIn(1, minOf(cw, ch))
+                            cropLeft = cropL,
+                            cropTop = cropT,
+                            cropSize = maxOf(cropW, cropH),
+                            cropWidth = cropW,
+                            cropHeight = cropH
                         )
                         psdDecoder.cropRegionBitmap(composed, mapped).also { composed.recycle() }
                     } ?: composed
@@ -775,7 +781,7 @@ class WorkspaceViewModel(
                     layerNodes = effectiveNodes,
                     maxOutputDimension = 2048
                 )
-                val bmp = if (!includeBackground && bgIds.isEmpty()) {
+                val bmp = if (!includeBackground && bgIds.isEmpty() && session.document.layersTopToBottom.size <= 1) {
                     psdDecoder.stripBorderSolidBackground(rawBmp)
                 } else {
                     rawBmp
@@ -1091,8 +1097,16 @@ class WorkspaceViewModel(
                             fun cropMapped(r: com.bjd.iriscraft.core.psd.DetectedEyeRegion): Bitmap {
                                 val cl = ((r.cropLeft / refW) * bw).toInt().coerceIn(0, bw - 1)
                                 val ct = ((r.cropTop / refH) * bh).toInt().coerceIn(0, bh - 1)
-                                val cs = ((r.cropSize / refW) * bw).toInt().coerceIn(1, minOf(bw - cl, bh - ct))
-                                return Bitmap.createBitmap(bmp, cl, ct, cs, cs)
+                                val cw = ((r.cropWidth / refW) * bw).toInt().coerceIn(1, bw - cl)
+                                val ch = ((r.cropHeight / refH) * bh).toInt().coerceIn(1, bh - ct)
+                                val mapped = r.copy(
+                                    cropLeft = cl,
+                                    cropTop = ct,
+                                    cropSize = maxOf(cw, ch),
+                                    cropWidth = cw,
+                                    cropHeight = ch
+                                )
+                                return psdDecoder.cropRegionBitmap(bmp, mapped)
                             }
                             val cropL = cropMapped(regL)
                             val cropR = cropMapped(regR)

@@ -28,7 +28,9 @@ data class DetectedEyeRegion(
     val centerY: Float,
     val areaPixels: Int,
     val rowIndex: Int,
-    val colIndex: Int
+    val colIndex: Int,
+    val cropWidth: Int = cropSize,
+    val cropHeight: Int = cropSize
 )
 
 data class EyeAutoSplitPlan(
@@ -167,7 +169,7 @@ class EyeAutoSplitAnalyzer {
             val w = comp.width.toFloat()
             val h = comp.height.toFloat()
             val aspect = max(w, h) / min(w, h).coerceAtLeast(1f)
-            comp.width >= minProxyDim && comp.height >= minProxyDim && aspect <= 2.6f
+            comp.width >= minProxyDim && comp.height >= minProxyDim && aspect <= 3.5f
         }
         if (plausibleCircular.isEmpty()) {
             return singleOrEmptyPlan(srcW, srcH, emptyList())
@@ -192,16 +194,21 @@ class EyeAutoSplitAnalyzer {
     }
 
     fun extractCropRaster(source: DecodedRaster, region: DetectedEyeRegion): DecodedRaster {
-        val cw = region.cropSize.coerceAtLeast(1).coerceAtMost(source.width)
-        val ch = region.cropSize.coerceAtLeast(1).coerceAtMost(source.height)
-        val out = IntArray(cw * ch)
+        val srcLeft = region.cropLeft.coerceIn(0, (source.width - 1).coerceAtLeast(0))
+        val srcTop = region.cropTop.coerceIn(0, (source.height - 1).coerceAtLeast(0))
+        val cw = region.cropWidth.coerceIn(1, (source.width - srcLeft).coerceAtLeast(1))
+        val ch = region.cropHeight.coerceIn(1, (source.height - srcTop).coerceAtLeast(1))
+        val side = max(cw, ch).coerceAtLeast(1)
+        val out = IntArray(side * side) // 0x00000000 transparent square canvas preserves non-circular eye handles
+        val dstX = (side - cw) / 2
+        val dstY = (side - ch) / 2
         for (y in 0 until ch) {
-            val sy = (region.cropTop + y).coerceIn(0, source.height - 1)
-            val srcOff = sy * source.width + region.cropLeft.coerceIn(0, source.width - 1)
-            val copyCount = min(cw, source.width - region.cropLeft.coerceIn(0, source.width - 1))
-            System.arraycopy(source.argbPixels, srcOff, out, y * cw, copyCount)
+            val sy = (srcTop + y).coerceIn(0, source.height - 1)
+            val srcOff = sy * source.width + srcLeft
+            val copyCount = min(cw, source.width - srcLeft)
+            System.arraycopy(source.argbPixels, srcOff, out, (dstY + y) * side + dstX, copyCount)
         }
-        return DecodedRaster(width = cw, height = ch, argbPixels = out)
+        return DecodedRaster(width = side, height = side, argbPixels = out)
     }
 
     /**
@@ -211,7 +218,7 @@ class EyeAutoSplitAnalyzer {
     fun analyzePreSegmentedRasters(rasters: List<DecodedRaster>): EyeAutoSplitPlan {
         if (rasters.isEmpty()) return singleOrEmptyPlan(1, 1, emptyList())
         val regions = rasters.mapIndexed { idx, r ->
-            val side = min(r.width, r.height).coerceAtLeast(1)
+            val side = max(r.width, r.height).coerceAtLeast(1)
             DetectedEyeRegion(
                 index = idx,
                 boundsLeft = 0,
@@ -225,7 +232,9 @@ class EyeAutoSplitAnalyzer {
                 centerY = r.height * 0.5f,
                 areaPixels = r.width * r.height,
                 rowIndex = idx / 2,
-                colIndex = idx % 2
+                colIndex = idx % 2,
+                cropWidth = r.width,
+                cropHeight = r.height
             )
         }
         val fps = rasters.map { raster ->
@@ -527,27 +536,39 @@ class EyeAutoSplitAnalyzer {
             val cx = center.first
             val cy = center.second
 
-            var minNeighborDist = Float.MAX_VALUE
+            // Generous safety margin for anti-aliased rims / protruding eye handles;
+            // only clamp extra outer padding against neighboring bounds — never clip inside [l..r, t..b]!
+            val padX = max((bw * 0.06f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(4))
+            val padY = max((bh * 0.06f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(4))
+            var cropL = (l - padX).coerceAtLeast(0)
+            var cropT = (t - padY).coerceAtLeast(0)
+            var cropR = (r + padX).coerceAtMost(srcW)
+            var cropB = (b + padY).coerceAtMost(srcH)
+
             for (j in srcBoxes.indices) {
                 if (j == idx) continue
-                val other = srcBoxes[j].second
-                val d = hypot(cx - other.first, cy - other.second)
-                if (d < minNeighborDist) minNeighborDist = d
+                val otherInts = srcBoxes[j].first
+                val ol = otherInts[1]
+                val ot = otherInts[2]
+                val or = otherInts[3]
+                val ob = otherInts[4]
+                if (cropB > ot && cropT < ob) {
+                    if (or <= l) cropL = max(cropL, (or + l) / 2)
+                    if (ol >= r) cropR = min(cropR, (r + ol + 1) / 2)
+                }
+                if (cropR > ol && cropL < or) {
+                    if (ob <= t) cropT = max(cropT, (ob + t) / 2)
+                    if (ot >= b) cropB = min(cropB, (b + ot + 1) / 2)
+                }
             }
 
-            val desiredSide = max(bw, bh) * 1.08f
-            val neighborClamped = if (minNeighborDist < Float.MAX_VALUE) {
-                min(desiredSide, minNeighborDist * 0.94f)
-            } else {
-                desiredSide
-            }
-            val cropSide = neighborClamped.roundToInt()
-                .coerceAtLeast(min(bw, bh))
-                .coerceIn(1, min(srcW, srcH))
+            cropL = min(cropL, l)
+            cropT = min(cropT, t)
+            cropR = max(cropR, r).coerceAtMost(srcW)
+            cropB = max(cropB, b).coerceAtMost(srcH)
 
-            val half = cropSide * 0.5f
-            val cropL = (cx - half).roundToInt().coerceIn(0, (srcW - cropSide).coerceAtLeast(0))
-            val cropT = (cy - half).roundToInt().coerceIn(0, (srcH - cropSide).coerceAtLeast(0))
+            val cropW = (cropR - cropL).coerceAtLeast(1)
+            val cropH = (cropB - cropT).coerceAtLeast(1)
 
             DetectedEyeRegion(
                 index = idx,
@@ -557,12 +578,14 @@ class EyeAutoSplitAnalyzer {
                 boundsBottom = b,
                 cropLeft = cropL,
                 cropTop = cropT,
-                cropSize = cropSide,
+                cropSize = max(cropW, cropH),
                 centerX = cx,
                 centerY = cy,
                 areaPixels = area,
                 rowIndex = ints[5],
-                colIndex = ints[6]
+                colIndex = ints[6],
+                cropWidth = cropW,
+                cropHeight = cropH
             )
         }
     }

@@ -176,4 +176,31 @@ class DefaultPrintLayoutEngineTest {
             .map { rowItems -> rowItems.map { it.assetId }.distinct() }
         assertTrue("Every row in honeycomb should contain only 1 colorway", distinctRowIds.all { it.size == 1 })
     }
+
+    @Test
+    fun `two pairs render as clearly separated visual blocks in both column-block and row-block layouts`() {
+        val pair1 = sampleAsset(id = "p1", diameterMm = 14f).copy(pairedRightBitmapPath = "/tmp/p1_r.png")
+        val pair2 = sampleAsset(id = "p2", diameterMm = 14f).copy(pairedRightBitmapPath = "/tmp/p2_r.png")
+
+        // Grid 14mm PAIR -> 6 pair-cols = 3 left cols (p1) + wide vertical corridor + 3 right cols (p2)
+        val gridCfg = LayoutConfig(
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+        )
+        val gridItems = engine.generatePlan(listOf(pair1, pair2), gridCfg).pages.single().items
+        val p1MaxX = gridItems.filter { it.assetId == "p1" }.maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
+        val p2MinX = gridItems.filter { it.assetId == "p2" }.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+        val blockAisleX = p2MinX - p1MaxX
+        assertTrue("Column block aisle ($blockAisleX mm) should be clearly wider than normal gap", blockAisleX >= 7.0f)
+
+        // Grid 16mm PAIR -> 5 cols (odd), splits cleanly into top row block (p1) + wide horizontal corridor + bottom row block (p2)
+        val p1Big = pair1.copy(targetWidthMm = 16f, targetHeightMm = 16f)
+        val p2Big = pair2.copy(targetWidthMm = 16f, targetHeightMm = 16f)
+        val rowItems = engine.generatePlan(listOf(p1Big, p2Big), gridCfg).pages.single().items
+        val p1MaxY = rowItems.filter { it.assetId == "p1" }.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
+        val p2MinY = rowItems.filter { it.assetId == "p2" }.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
+        val blockAisleY = p2MinY - p1MaxY
+        assertTrue("Row block aisle ($blockAisleY mm) should be clearly wider than verticalGap", blockAisleY >= 8.0f)
+    }
 }
