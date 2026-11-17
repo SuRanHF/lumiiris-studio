@@ -227,4 +227,37 @@ class DefaultPrintLayoutEngineTest {
         assertTrue("Should fit >= 9 items, got ${items.size}", items.size >= 9)
         assertEquals(listOf("red", "blue", "green", "black", "white", "purple", "red", "blue", "green"), items.take(9).map { it.assetId })
     }
+
+    @Test
+    fun `two distinct eye designs with multiple colors in interleaved mode never mix designs`() {
+        val design1 = listOf("d1_red", "d1_blue", "d1_green").map { id ->
+            sampleAsset(id = id, diameterMm = 14f).copy(
+                psdGroupId = "design_pair_0",
+                pairedRightBitmapPath = "/tmp/${id}_r.png"
+            )
+        }
+        val design2 = listOf("d2_red", "d2_blue", "d2_green").map { id ->
+            sampleAsset(id = id, diameterMm = 14f).copy(
+                psdGroupId = "design_pair_1",
+                pairedRightBitmapPath = "/tmp/${id}_r.png"
+            )
+        }
+        val cfg = LayoutConfig(
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            multiColorOrderMode = MultiColorOrderMode.INTERLEAVED
+        )
+        val items = engine.generatePlan(design1 + design2, cfg).pages.single().items
+        val d1Items = items.filter { it.assetId.startsWith("d1_") }
+        val d2Items = items.filter { it.assetId.startsWith("d2_") }
+        assertTrue(d1Items.isNotEmpty() && d2Items.isNotEmpty())
+
+        val d1MaxY = d1Items.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
+        val d2MinY = d2Items.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
+        assertTrue("Design 1 and Design 2 blocks must be cleanly separated vertically (${d2MinY - d1MaxY} mm)", d2MinY - d1MaxY >= 7.5f)
+        // Within Design 1, colors cycle interleaved cleanly without Design 2 ever appearing in Design 1 band
+        val d1Order = d1Items.filter { !it.isRightEyeInPair }.take(6).map { it.assetId }
+        assertEquals(listOf("d1_red", "d1_blue", "d1_green", "d1_red", "d1_blue", "d1_green"), d1Order)
+    }
 }

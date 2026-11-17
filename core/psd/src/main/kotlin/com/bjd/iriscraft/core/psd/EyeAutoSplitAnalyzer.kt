@@ -82,43 +82,80 @@ class EyeAutoSplitAnalyzer {
             return singleOrEmptyPlan(srcW, srcH, emptyList())
         }
 
-        // Fast <= 256px proxy downsampling
-        val scale = min(1f, 256f / max(srcW, srcH).toFloat())
+        // Fast <= 384px block max-pooled proxy so thin bottom handles/tips can never be skipped by point-sampling
+        val scale = min(1f, 384f / max(srcW, srcH).toFloat())
         val pw = (srcW * scale).roundToInt().coerceAtLeast(1)
         val ph = (srcH * scale).roundToInt().coerceAtLeast(1)
         val proxyPixels = IntArray(pw * ph)
-        var transparentCount = 0
+        val proxyMaxAlpha = IntArray(pw * ph)
+        var transparentCells = 0
 
         for (py in 0 until ph) {
-            val sy = ((py + 0.5f) / ph * srcH).toInt().coerceIn(0, srcH - 1)
-            val rowOff = sy * srcW
+            val sy0 = (py * srcH) / ph
+            val sy1 = (((py + 1) * srcH) / ph).coerceIn(sy0 + 1, srcH)
+            val cy = ((sy0 + sy1) / 2).coerceIn(0, srcH - 1)
             val outOff = py * pw
             for (px in 0 until pw) {
-                val sx = ((px + 0.5f) / pw * srcW).toInt().coerceIn(0, srcW - 1)
-                val argb = pixels[rowOff + sx]
-                proxyPixels[outOff + px] = argb
-                if (((argb ushr 24) and 0xFF) < 32) {
-                    transparentCount++
+                val sx0 = (px * srcW) / pw
+                val sx1 = (((px + 1) * srcW) / pw).coerceIn(sx0 + 1, srcW)
+                val cx = ((sx0 + sx1) / 2).coerceIn(0, srcW - 1)
+                var maxA = 0
+                var repArgb = pixels[cy * srcW + cx]
+                for (sy in sy0 until sy1) {
+                    val rowOff = sy * srcW
+                    for (sx in sx0 until sx1) {
+                        val argb = pixels[rowOff + sx]
+                        val a = (argb ushr 24) and 0xFF
+                        if (a > maxA) {
+                            maxA = a
+                            repArgb = argb
+                        }
+                    }
                 }
+                proxyPixels[outOff + px] = repArgb
+                proxyMaxAlpha[outOff + px] = maxA
+                if (maxA < 16) transparentCells++
             }
         }
 
-        val usesAlphaMask = transparentCount.toFloat() / (pw * ph).toFloat() > 0.12f
+        val usesAlphaMask = transparentCells.toFloat() / (pw * ph).toFloat() > 0.12f
         val (bgR, bgG, bgB) = if (usesAlphaMask) Triple(255, 255, 255) else estimateBorderBgColor(proxyPixels, pw, ph)
 
-        // Foreground binary mask on proxy (sensitive alpha >= 8 and color diff > 10 so pale handles stay intact)
+        // Foreground binary mask on proxy (max-pooled over every source pixel so fine lower handles never drop out)
         val fg = BooleanArray(pw * ph)
-        for (i in proxyPixels.indices) {
-            val argb = proxyPixels[i]
-            val a = (argb ushr 24) and 0xFF
+        for (py in 0 until ph) {
+            val outOff = py * pw
             if (usesAlphaMask) {
-                fg[i] = a >= 8
+                for (px in 0 until pw) {
+                    fg[outOff + px] = proxyMaxAlpha[outOff + px] >= 2
+                }
             } else {
-                val r = (argb ushr 16) and 0xFF
-                val g = (argb ushr 8) and 0xFF
-                val b = argb and 0xFF
-                val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
-                fg[i] = a >= 8 && maxDiff > 10
+                val sy0 = (py * srcH) / ph
+                val sy1 = (((py + 1) * srcH) / ph).coerceIn(sy0 + 1, srcH)
+                for (px in 0 until pw) {
+                    if (proxyMaxAlpha[outOff + px] < 4) continue
+                    val sx0 = (px * srcW) / pw
+                    val sx1 = (((px + 1) * srcW) / pw).coerceIn(sx0 + 1, srcW)
+                    var hit = false
+                    outer@ for (sy in sy0 until sy1) {
+                        val rowOff = sy * srcW
+                        for (sx in sx0 until sx1) {
+                            val argb = pixels[rowOff + sx]
+                            val a = (argb ushr 24) and 0xFF
+                            if (a >= 4) {
+                                val r = (argb ushr 16) and 0xFF
+                                val g = (argb ushr 8) and 0xFF
+                                val b = argb and 0xFF
+                                val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
+                                if (maxDiff > 6) {
+                                    hit = true
+                                    break@outer
+                                }
+                            }
+                        }
+                    }
+                    fg[outOff + px] = hit
+                }
             }
         }
 
@@ -188,18 +225,25 @@ class EyeAutoSplitAnalyzer {
         val mergedPrimaries = primaries.toMutableList()
         val primarySet = primaries.toSet()
         for (part in splitAdjusted) {
-            if (part in primarySet || part.area < 4) continue
+            if (part in primarySet || part.area < 2) continue
             var bestIdx = -1
-            var bestDist = Float.MAX_VALUE
+            var bestEdgeDist = Float.MAX_VALUE
+            var bestCenterDist = Float.MAX_VALUE
             for (i in mergedPrimaries.indices) {
                 val p = mergedPrimaries[i]
-                val d = hypot(part.centerX - p.centerX, part.centerY - p.centerY)
-                if (d < bestDist) {
-                    bestDist = d
+                val dx = max(0, max(p.minX - part.maxX, part.minX - p.maxX)).toFloat()
+                val dy = max(0, max(p.minY - part.maxY, part.minY - p.maxY)).toFloat()
+                val edgeDist = hypot(dx, dy)
+                val centerDist = hypot(part.centerX - p.centerX, part.centerY - p.centerY)
+                if (edgeDist < bestEdgeDist - 0.5f ||
+                    (kotlin.math.abs(edgeDist - bestEdgeDist) <= 0.5f && centerDist < bestCenterDist)
+                ) {
+                    bestEdgeDist = edgeDist
+                    bestCenterDist = centerDist
                     bestIdx = i
                 }
             }
-            if (bestIdx >= 0 && bestDist <= maxEyeDim * 1.35f) {
+            if (bestIdx >= 0 && bestEdgeDist <= maxEyeDim * 0.65f && bestCenterDist <= maxEyeDim * 2.1f) {
                 val p = mergedPrimaries[bestIdx]
                 mergedPrimaries[bestIdx] = ProxyComponent(
                     minX = min(p.minX, part.minX),
@@ -580,10 +624,10 @@ class EyeAutoSplitAnalyzer {
             val cx = center.first
             val cy = center.second
 
-            // Generous 10% safety margin for anti-aliased rims / protruding eye handles;
+            // Generous 12% safety margin for anti-aliased rims / protruding eye handles;
             // only clamp extra outer padding against neighboring bounds — never clip inside [l..r, t..b]!
-            val padX = max((bw * 0.10f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(4))
-            val padY = max((bh * 0.10f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(4))
+            val padX = max((bw * 0.12f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(6))
+            val padY = max((bh * 0.12f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(6))
             var cropL = (l - padX).coerceAtLeast(0)
             var cropT = (t - padY).coerceAtLeast(0)
             var cropR = (r + padX).coerceAtMost(srcW)

@@ -114,9 +114,16 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         )
     }
 
+    private fun designGroupKey(asset: EyeAsset): String = when {
+        !asset.psdGroupId.isNullOrBlank() -> "grp:${asset.psdGroupId}"
+        !asset.psdSourcePath.isNullOrBlank() -> "psd:${asset.psdSourcePath}"
+        else -> "manual"
+    }
+
     /**
      * Shared centered, full-sheet Grid & Honeycomb packing routine used by both single-design
      * fill and uniform-size multi-colorway/multi-pair cycling so pages pack symmetrically edge-to-edge.
+     * Distinct eye designs (e.g. 第1对 vs 第2对) NEVER intermix across blocks even when colors interleave.
      */
     private fun layoutUniformSheet(
         assets: List<EyeAsset>,
@@ -176,10 +183,72 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         )
         val rowSpanH = printedH + labelExtraH
 
+        // Group assets by underlying eye design so different eye styles never mix together!
+        val designGroups: List<List<EyeAsset>> = run {
+            val byKey = LinkedHashMap<String, MutableList<EyeAsset>>()
+            for (a in assets) {
+                byKey.getOrPut(designGroupKey(a)) { mutableListOf() }.add(a)
+            }
+            byKey.values.toList()
+        }
+
+        if (designGroups.size >= 2) {
+            val gCount = designGroups.size
+            val designCorridorGapY = maxOf(8.0f, config.verticalGapMm * 3.0f)
+            var totalRows = 1 + ((usableH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
+            while (totalRows > gCount) {
+                val neededH = (totalRows - 1) * rowStepY + rowSpanH + (gCount - 1) * designCorridorGapY
+                if (neededH <= usableH + 0.01f) break
+                totalRows--
+            }
+            val effectiveTotalRows = max(gCount, totalRows)
+            val baseRowsPerDesign = effectiveTotalRows / gCount
+            val remRows = effectiveTotalRows % gCount
+            val groupRowCounts = IntArray(gCount) { idx ->
+                baseRowsPerDesign + if (idx < remRows) 1 else 0
+            }
+
+            val totalUsedH = (effectiveTotalRows - 1) * rowStepY + rowSpanH + (gCount - 1) * designCorridorGapY
+            var cursorY = minY + ((usableH - totalUsedH) * 0.5f).coerceAtLeast(0f)
+            var serial = 1
+
+            for (gIdx in 0 until gCount) {
+                val bandRows = groupRowCounts[gIdx].coerceAtLeast(1)
+                if (cursorY + rowSpanH > minY + usableH + 0.01f) break
+                val bandMaxRows = (1 + ((minY + usableH - cursorY - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0))
+                    .coerceAtMost(bandRows)
+                if (bandMaxRows <= 0) break
+
+                val placedHeight = fillDesignBandRows(
+                    target = items,
+                    groupAssets = designGroups[gIdx],
+                    rows = bandMaxRows,
+                    startY = cursorY,
+                    cols = cols,
+                    oddCols = oddCols,
+                    evenSpanW = evenSpanW,
+                    evenStartX = evenStartX,
+                    oddStartX = oddStartX,
+                    minX = minX,
+                    usableW = usableW,
+                    stepX = stepX,
+                    rowStepY = rowStepY,
+                    rowSpanH = rowSpanH,
+                    printedW = printedW,
+                    printedH = printedH,
+                    isHoneycomb = isHoneycomb,
+                    config = config,
+                    startSerial = serial
+                )
+                serial += placedHeight.first
+                cursorY += (bandMaxRows - 1) * rowStepY + rowSpanH + placedHeight.second + designCorridorGapY
+            }
+            return items
+        }
+
+        // Single design family (1+ colorways): use whole printable height edge-to-edge
         val n = assets.size
         val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
-        // Partition multiple designs into clearly separated visual blocks (GROUPED_BLOCKS),
-        // or cycle sequentially per slot across rows (INTERLEAVED: 红蓝绿 / 黑白紫 / 红蓝绿).
         val minColAisleExtraMm = 2.2f
         val desiredColAisleExtraMm = maxOf(5.0f, config.horizontalGapMm * 2.0f)
         val rawSlackW = usableW - evenSpanW
@@ -208,6 +277,79 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             }
         }
 
+        val bandInfo = fillDesignBandRows(
+            target = items,
+            groupAssets = assets,
+            rows = rows,
+            startY = minY, // temporary; vertically centered below when single family
+            cols = cols,
+            oddCols = oddCols,
+            evenSpanW = evenSpanW,
+            evenStartX = adjEvenStartX,
+            oddStartX = adjOddStartX,
+            minX = minX,
+            usableW = usableW,
+            stepX = stepX,
+            rowStepY = rowStepY,
+            rowSpanH = rowSpanH,
+            printedW = printedW,
+            printedH = printedH,
+            isHoneycomb = isHoneycomb,
+            config = config,
+            startSerial = 1,
+            centerVerticallyWithinUsableH = usableH
+        )
+        return items
+    }
+
+    /**
+     * Fills a rectangular band of [rows] rows belonging to ONE eye design family [groupAssets].
+     * Respects [MultiColorOrderMode.INTERLEAVED] (红蓝绿 / 黑白紫) vs [MultiColorOrderMode.GROUPED_BLOCKS] (红红红 / 蓝蓝蓝).
+     */
+    private fun fillDesignBandRows(
+        target: MutableList<PlacedEyeItem>,
+        groupAssets: List<EyeAsset>,
+        rows: Int,
+        startY: Float,
+        cols: Int,
+        oddCols: Int,
+        evenSpanW: Float,
+        evenStartX: Float,
+        oddStartX: Float,
+        minX: Float,
+        usableW: Float,
+        stepX: Float,
+        rowStepY: Float,
+        rowSpanH: Float,
+        printedW: Float,
+        printedH: Float,
+        isHoneycomb: Boolean,
+        config: LayoutConfig,
+        startSerial: Int,
+        centerVerticallyWithinUsableH: Float? = null
+    ): Pair<Int, Float> {
+        val n = groupAssets.size
+        if (n == 0 || rows <= 0) return 0 to 0f
+
+        val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
+        val minColAisleExtraMm = 2.2f
+        val desiredColAisleExtraMm = maxOf(5.0f, config.horizontalGapMm * 2.0f)
+        val rawSlackW = usableW - evenSpanW
+        val useColumnBlocks = !isInterleaved && n > 1 && !isHoneycomb && cols >= n && (cols % n == 0) &&
+            (rawSlackW >= (n - 1) * minColAisleExtraMm)
+        val extraColGap = if (useColumnBlocks) {
+            minOf(desiredColAisleExtraMm, rawSlackW / (n - 1))
+        } else 0f
+        val bandEvenStartX = if (useColumnBlocks) {
+            val effectiveSpanW = evenSpanW + (n - 1) * extraColGap
+            minX + ((usableW - effectiveSpanW) * 0.5f).coerceAtLeast(0f)
+        } else evenStartX
+        val bandOddStartX = if (useColumnBlocks) bandEvenStartX else oddStartX
+
+        val extraSubGapY = if (!isInterleaved && n > 1 && !useColumnBlocks && centerVerticallyWithinUsableH != null) {
+            maxOf(6.5f, config.verticalGapMm * 2.6f)
+        } else 0f
+
         val colGroupSize = if (useColumnBlocks) cols / n else 1
         val rowToAsset = if (!isInterleaved && n > 1 && !useColumnBlocks && rows >= n) {
             val map = IntArray(rows)
@@ -224,27 +366,30 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         } else null
 
         var blockTransitionsY = 0
-        if (rowToAsset != null && extraBlockGapY > 0f) {
+        if (rowToAsset != null && extraSubGapY > 0f) {
             for (r in 1 until rows) {
                 if (rowToAsset[r] != rowToAsset[r - 1]) blockTransitionsY++
             }
         }
-        val usedTotalH = (rows - 1) * rowStepY + rowSpanH + blockTransitionsY * extraBlockGapY
-        val startY = minY + ((usableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+        val extraTotalSubY = blockTransitionsY * extraSubGapY
+        val effectiveStartY = if (centerVerticallyWithinUsableH != null) {
+            val usedTotalH = (rows - 1) * rowStepY + rowSpanH + extraTotalSubY
+            startY + ((centerVerticallyWithinUsableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+        } else startY
         val totalSlots = rows * cols
 
         var counter = 0
         var accumulatedExtraY = 0f
         for (rowIndex in 0 until rows) {
-            if (rowIndex > 0 && rowToAsset != null && extraBlockGapY > 0f &&
+            if (rowIndex > 0 && rowToAsset != null && extraSubGapY > 0f &&
                 rowToAsset[rowIndex] != rowToAsset[rowIndex - 1]
             ) {
-                accumulatedExtraY += extraBlockGapY
+                accumulatedExtraY += extraSubGapY
             }
-            val y = startY + rowIndex * rowStepY + accumulatedExtraY
+            val y = effectiveStartY + rowIndex * rowStepY + accumulatedExtraY
             val isOddStaggered = isHoneycomb && rowIndex % 2 == 1
             val rowCols = if (isOddStaggered) oddCols else cols
-            var x = if (isOddStaggered) adjOddStartX else adjEvenStartX
+            var x = if (isOddStaggered) bandOddStartX else bandEvenStartX
             for (c in 0 until rowCols) {
                 if (useColumnBlocks && c > 0 && (c / colGroupSize) != ((c - 1) / colGroupSize)) {
                     x += extraColGap
@@ -256,23 +401,22 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     rowToAsset != null -> rowToAsset[rowIndex]
                     else -> ((counter * n) / totalSlots.coerceAtLeast(1)).coerceIn(0, n - 1)
                 }
-                val asset = assets[assetIdx]
                 addUnitItems(
-                    target = items,
-                    asset = asset,
+                    target = target,
+                    asset = groupAssets[assetIdx],
                     pageIndex = 0,
                     x = x,
                     y = y,
                     printedW = printedW,
                     printedH = printedH,
                     config = config,
-                    serial = counter + 1
+                    serial = startSerial + counter
                 )
                 counter++
                 x += stepX
             }
         }
-        return items
+        return counter to extraTotalSubY
     }
 
     /**

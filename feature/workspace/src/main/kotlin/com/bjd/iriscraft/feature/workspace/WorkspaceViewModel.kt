@@ -588,8 +588,9 @@ class WorkspaceViewModel(
                     return@runCatching pending to 0
                 }
 
-                // Single eye or single pair per colorway: directly extract all checked colors!
+                // Single eye or single pair per colorway: directly extract all checked colors sharing 1 design family!
                 val basePrefix = session.sourceFileName.substringBeforeLast('.').take(10)
+                val designGroupId = "psdc_${UUID.randomUUID().toString().take(8)}"
                 var addedCount = 0
 
                 suspend fun ingestColorBitmap(bmp: Bitmap, colorName: String, analysis: com.bjd.iriscraft.core.psd.BitmapMultiEyeAnalysis) {
@@ -619,6 +620,7 @@ class WorkspaceViewModel(
                                 pairedRightBitmapPath = fileR.absolutePath,
                                 psdSourcePath = session.localTempPsdFile.absolutePath,
                                 psdLayers = layersSnapshot,
+                                psdGroupId = designGroupId,
                                 originalWidthPx = lw,
                                 originalHeightPx = lh
                             )
@@ -646,6 +648,7 @@ class WorkspaceViewModel(
                                 localBitmapPath = outFile.absolutePath,
                                 psdSourcePath = session.localTempPsdFile.absolutePath,
                                 psdLayers = layersSnapshot,
+                                psdGroupId = designGroupId,
                                 originalWidthPx = w,
                                 originalHeightPx = h
                             )
@@ -1067,24 +1070,28 @@ class WorkspaceViewModel(
 
                 val candByIdx = pending.candidates.associateBy { it.index }
                 val firstVariant = batch.variants.first()
-                // Colorway 1 uses its already cropped PNGs directly; subsequent colorways reuse normalized coordinates!
+                val batchDesignPrefix = "psdc_${UUID.randomUUID().toString().take(8)}"
+                val bucketsBySeq = Array(validPairs.size) { mutableListOf<EyeAsset>() }
+
+                // Colorway 1 uses its already cropped PNGs directly; subsequent colorways reuse normalized coordinates.
+                // Group buckets by pair design sequence so Design #1 and Design #2 never mix in layout!
                 validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                     val lc = candByIdx[lIdx] ?: return@forEachIndexed
                     val rc = candByIdx[rIdx] ?: return@forEachIndexed
-                    val nextIdx = _uiState.value.assets.size + 1
                     val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
-                    addAssetAndRelayout(
+                    bucketsBySeq[seq].add(
                         EyeAsset(
                             id = "psdc_${UUID.randomUUID().toString().take(8)}",
                             name = "${firstVariant.name.take(12)}$suffix",
-                            code = "#%02d".format(nextIdx),
+                            code = "#01",
                             sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
                             localBitmapPath = lc.cropFile.absolutePath,
                             pairedRightBitmapPath = rc.cropFile.absolutePath,
                             psdSourcePath = pending.psdSourcePath,
                             psdLayers = pending.psdLayers,
+                            psdGroupId = "${batchDesignPrefix}_pair_$seq",
                             originalWidthPx = lc.widthPx,
-                            originalHeightPx = rc.heightPx
+                            originalHeightPx = lc.heightPx
                         )
                     )
                 }
@@ -1132,18 +1139,18 @@ class WorkspaceViewModel(
                             }
                             val lw = cropL.width; val lh = cropL.height
                             cropL.recycle(); cropR.recycle()
-                            val nextIdx = _uiState.value.assets.size + 1
                             val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
-                            addAssetAndRelayout(
+                            bucketsBySeq[seq].add(
                                 EyeAsset(
                                     id = id,
                                     name = "${variant.name.take(12)}$suffix",
-                                    code = "#%02d".format(nextIdx),
+                                    code = "#01",
                                     sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
                                     localBitmapPath = fileL.absolutePath,
                                     pairedRightBitmapPath = fileR.absolutePath,
                                     psdSourcePath = pending.psdSourcePath,
                                     psdLayers = pending.psdLayers,
+                                    psdGroupId = "${batchDesignPrefix}_pair_$seq",
                                     originalWidthPx = lw,
                                     originalHeightPx = lh
                                 )
@@ -1151,6 +1158,13 @@ class WorkspaceViewModel(
                         }
                     }
                     bmp.recycle()
+                }
+
+                for (bucket in bucketsBySeq) {
+                    for (rawAsset in bucket) {
+                        val nextIdx = _uiState.value.assets.size + 1
+                        addAssetAndRelayout(rawAsset.copy(code = "#%02d".format(nextIdx)))
+                    }
                 }
 
                 _uiState.update { state ->
@@ -1178,6 +1192,7 @@ class WorkspaceViewModel(
             }
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(12)
+            val splitDesignPrefix = "split_${UUID.randomUUID().toString().take(8)}"
             var lastAdded: EyeAsset? = null
             val candByIdx = pending.candidates.associateBy { it.index }
 
@@ -1195,9 +1210,9 @@ class WorkspaceViewModel(
                     pairedRightBitmapPath = rightCand.cropFile.absolutePath,
                     psdSourcePath = pending.psdSourcePath,
                     psdLayers = pending.psdLayers,
-                    psdGroupId = pending.psdGroupId,
+                    psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
                     originalWidthPx = leftCand.widthPx,
-                    originalHeightPx = leftCand.heightPx
+                    originalHeightPx = rightCand.heightPx
                 )
                 addAssetAndRelayout(asset)
                 lastAdded = asset

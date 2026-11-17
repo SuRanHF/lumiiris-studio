@@ -262,6 +262,7 @@ object EyeBitmapProcessor {
                 name = "${baseAsset.name} · ${preset.name}",
                 code = "#V${idx + 1}",
                 sourceType = EyeSourceType.DERIVED_COLOR_VARIANT,
+                psdGroupId = baseAsset.psdGroupId ?: baseAsset.id,
                 colorAdjustment = adj
             )
             val rendered = processAssetBitmap(baseBitmap, variantAsset)

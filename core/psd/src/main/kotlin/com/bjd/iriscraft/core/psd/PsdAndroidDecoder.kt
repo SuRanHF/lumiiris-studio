@@ -184,7 +184,7 @@ class PsdAndroidDecoder(
     fun analyzeMultiEyeBitmap(source: Bitmap): EyeAutoSplitPlan {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
-        val maxAnalyzeDim = 512
+        val maxAnalyzeDim = 800
         val scale = if (max(srcW, srcH) > maxAnalyzeDim) {
             maxAnalyzeDim.toFloat() / max(srcW, srcH).toFloat()
         } else {
@@ -282,7 +282,7 @@ class PsdAndroidDecoder(
             val off = y * w
             for (x in 0 until w) {
                 val a = (pixels[off + x] ushr 24) and 0xFF
-                if (a > 2) {
+                if (a > 0) {
                     if (x < minX) minX = x
                     if (x > maxX) maxX = x
                     if (y < minY) minY = y
@@ -554,8 +554,8 @@ class PsdAndroidDecoder(
         val rawW = maxR - minL
         val rawH = maxB - minT
         val scale = if (max(rawW, rawH) > maxItemDimension) maxItemDimension.toFloat() / max(rawW, rawH).toFloat() else 1f
-        val outW = (rawW * scale).toInt().coerceIn(1, maxItemDimension)
-        val outH = (rawH * scale).toInt().coerceIn(1, maxItemDimension)
+        val outW = (rawW * scale).roundToInt().coerceIn(1, maxItemDimension)
+        val outH = (rawH * scale).roundToInt().coerceIn(1, maxItemDimension)
         val side = max(outW, outH).coerceIn(1, maxItemDimension)
         val padX = (side - outW) / 2
         val padY = (side - outH) / 2
