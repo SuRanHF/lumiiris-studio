@@ -154,8 +154,14 @@ fun InspectorPanel(
                     StudioDropdownRow(
                         title = "导出分辨率 (DPI)",
                         selectedLabel = "${config.dpi} DPI",
-                        options = listOf(300, 450, 600),
-                        optionLabel = { if (it >= 600) "$it DPI (超清推荐)" else "$it DPI" },
+                        options = listOf(300, 600, 900, 1200),
+                        optionLabel = {
+                            when (it) {
+                                1200 -> "$it DPI (极限印刷级)"
+                                900 -> "$it DPI (矢量级超清推荐)"
+                                else -> "$it DPI"
+                            }
+                        },
                         onSelect = { d -> onUpdateConfig(false) { it.copy(dpi = d) } }
                     )
 

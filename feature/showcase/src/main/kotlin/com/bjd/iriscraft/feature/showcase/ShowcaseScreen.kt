@@ -241,7 +241,7 @@ private fun ShowcasePreviewCardBoard(
                             val req = remember(asset.localBitmapPath) {
                                 ImageRequest.Builder(context)
                                     .data(File(asset.localBitmapPath))
-                                    .size(320)
+                                    .size(640)
                                     .build()
                             }
                             Surface(
@@ -397,19 +397,19 @@ private fun ShowcaseInspectorColumn(
             )
             Spacer(Modifier.height(6.dp))
             StudioSegmentedSelector(
-                options = listOf(1800, 2400, 3200),
-                selected = sc.exportWidthPx.coerceIn(1800, 3200).let { w ->
+                options = listOf(2400, 3600, 4800),
+                selected = sc.exportWidthPx.coerceIn(2400, 4800).let { w ->
                     when {
-                        w >= 2900 -> 3200
-                        w >= 2100 -> 2400
-                        else -> 1800
+                        w >= 4300 -> 4800
+                        w >= 3100 -> 3600
+                        else -> 2400
                     }
                 },
                 labelOf = {
                     when (it) {
-                        3200 -> "3200px 超清"
-                        2400 -> "2400px 高清"
-                        else -> "1800px 标准"
+                        4800 -> "4800px 极限"
+                        3600 -> "3600px 超清"
+                        else -> "2400px 高清"
                     }
                 },
                 onSelect = { widthPx ->

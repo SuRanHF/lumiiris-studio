@@ -1,5 +1,6 @@
 package com.bjd.iriscraft.core.image
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -50,23 +51,31 @@ object SheetExporter {
         outputFile: File,
         includeIrisGuide: Boolean = false
     ): File = withContext(Dispatchers.IO) {
-        val safeDpi = config.dpi.coerceIn(72, 600)
+        val safeDpi = config.dpi.coerceIn(72, 1200)
         var pxW = UnitConverter.mmToPx(page.widthMm, safeDpi).coerceAtLeast(100)
         var pxH = UnitConverter.mmToPx(page.heightMm, safeDpi).coerceAtLeast(100)
 
-        // Memory guard: cap single raster sheet to ~64 MP so full A4 @ 600 DPI (~34.8 MP) stays unscaled
-        val maxPixels = 64_000_000.0
+        // Memory-aware resolution cap: up to 150 MP (full A4 @ 1200 DPI = 9921 x 14031 px) when RAM allows
+        val maxPixels = computeSafeMaxExportPixels(context)
         val totalPixels = pxW.toDouble() * pxH.toDouble()
-        val effectiveDpi = if (totalPixels > maxPixels) {
+        var effectiveDpi = if (totalPixels > maxPixels) {
             val scale = kotlin.math.sqrt(maxPixels / totalPixels).toFloat()
-            pxW = (pxW * scale).roundToInt()
-            pxH = (pxH * scale).roundToInt()
-            (safeDpi * scale).roundToInt()
+            pxW = (pxW * scale).roundToInt().coerceAtLeast(100)
+            pxH = (pxH * scale).roundToInt().coerceAtLeast(100)
+            (safeDpi * scale).roundToInt().coerceAtLeast(72)
         } else {
             safeDpi
         }
 
-        val bitmap = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+        val bitmap: Bitmap = try {
+            Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            pxW = (pxW * 0.72f).roundToInt().coerceAtLeast(100)
+            pxH = (pxH * 0.72f).roundToInt().coerceAtLeast(100)
+            effectiveDpi = (effectiveDpi * 0.72f).roundToInt().coerceAtLeast(72)
+            Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+        }
         val canvas = Canvas(bitmap)
         drawPrintPageOnCanvas(
             context = context,
@@ -85,6 +94,19 @@ object SheetExporter {
         }
         bitmap.recycle()
         outputFile
+    }
+
+    private fun computeSafeMaxExportPixels(context: Context): Double {
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching 85_000_000.0
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            when {
+                mi.availMem >= 2_200_000_000L -> 150_000_000.0 // Supports full A4 @ 1200 DPI (9921x14031 ~139.2 MP)
+                mi.availMem >= 1_200_000_000L -> 95_000_000.0  // ~A4 @ 990 DPI
+                else -> 60_000_000.0                           // ~A4 @ 790 DPI
+            }
+        }.getOrDefault(85_000_000.0)
     }
 
     suspend fun exportPrintPdf(
@@ -111,7 +133,7 @@ object SheetExporter {
                     config = config,
                     pxPerMm = ptPerMm,
                     includeIrisGuide = includeIrisGuide,
-                    bitmapRenderDpi = config.dpi.coerceIn(300, 600)
+                    bitmapRenderDpi = config.dpi.coerceIn(300, 1200)
                 )
                 pdf.finishPage(pdfPage)
             }
@@ -179,7 +201,7 @@ object SheetExporter {
                             config = config,
                             pxPerMm = ptPerMm,
                             includeIrisGuide = false,
-                            bitmapRenderDpi = config.dpi.coerceIn(300, 600)
+                            bitmapRenderDpi = config.dpi.coerceIn(300, 1200)
                         )
                         pdf.finishPage(pdfPage)
                     }
@@ -385,13 +407,13 @@ object SheetExporter {
             strokeWidth = max(0.5f, 0.14f * pxPerMm)
         }
 
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = if ((bgColor ushr 24) == 0) Color.DKGRAY else contrastTextColor(bgColor)
             textSize = max(5f, (config.guides.labelFontSizePt / 2.8346f) * pxPerMm)
             textAlign = Paint.Align.CENTER
         }
 
-        val targetPxPerMm = max(pxPerMm, bitmapRenderDpi.coerceIn(150, 600) / 25.4f)
+        val targetPxPerMm = max(pxPerMm, bitmapRenderDpi.coerceIn(150, 1200) / 25.4f)
 
         for (item in page.items) {
             if (item.deleted) continue
@@ -416,9 +438,9 @@ object SheetExporter {
             val bleedPx = config.guides.bleedMm.coerceAtLeast(0f) * pxPerMm
 
             val targetW = ((item.printedWidthMm + config.guides.bleedMm.coerceAtLeast(0f) * 2f) * targetPxPerMm)
-                .roundToInt().coerceIn(32, 3200)
+                .roundToInt().coerceIn(32, 4096)
             val targetH = ((item.printedHeightMm + config.guides.bleedMm.coerceAtLeast(0f) * 2f) * targetPxPerMm)
-                .roundToInt().coerceIn(32, 3200)
+                .roundToInt().coerceIn(32, 4096)
             val drawBmp = getOrBuildResampled(
                 src = bmp,
                 cacheKey = "${cacheKey}_${targetW}x${targetH}",
@@ -509,20 +531,32 @@ object SheetExporter {
         cache: MutableMap<String, Bitmap>
     ): Bitmap {
         return cache.getOrPut(cacheKey) {
-            resampleProgressiveHighQuality(src, targetW, targetH)
+            resampleUltraCrisp(src, targetW, targetH)
         }
     }
 
     /**
-     * Progressive multi-stage downsampler so high-resolution iris textures shrunk to physical mm sizes
-     * retain crisp eyelashes, radial highlights, and catchlights instead of single-pass bilinear blur.
+     * Studio-grade resampler combining premultiplied-alpha Catmull-Rom 4x4 bicubic upscaling
+     * with progressive multi-stage halving and thresholded micro-sharpening so iris detail,
+     * catchlights, and curved borders render razor-sharp even under intense pinch-zoom.
      */
-    private fun resampleProgressiveHighQuality(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+    private fun resampleUltraCrisp(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
         val tw = targetW.coerceAtLeast(8)
         val th = targetH.coerceAtLeast(8)
-        if (src.width <= tw && src.height <= th) {
-            return src
+        if (src.width == tw && src.height == th) {
+            val copy = src.copy(Bitmap.Config.ARGB_8888, true)
+            applyAdaptiveUnsharpMask(copy, amount = 0.22f)
+            return copy
         }
+
+        // Upscaling or mild magnification: premultiplied Catmull-Rom bicubic + adaptive crispness
+        if (tw > src.width || th > src.height) {
+            val bicubic = upscaleCatmullRomPremul(src, tw, th)
+            applyAdaptiveUnsharpMask(bicubic, amount = 0.36f)
+            return bicubic
+        }
+
+        // Downscaling: multi-stage progressive 2x halving + micro-sharpen so highlights never look mushy
         var current = src
         var ownedCurrent = false
         while (current.width > tw * 1.85f || current.height > th * 1.85f) {
@@ -535,14 +569,188 @@ object SheetExporter {
             current = next
             ownedCurrent = true
         }
-        if (current.width == tw && current.height == th) {
-            return current
+        val finalBmp = if (current.width == tw && current.height == th) {
+            current.copy(Bitmap.Config.ARGB_8888, true).also {
+                if (ownedCurrent && current !== src) current.recycle()
+            }
+        } else {
+            Bitmap.createScaledBitmap(current, tw, th, true).also {
+                if (ownedCurrent && current !== src) current.recycle()
+            }
         }
-        val finalBmp = Bitmap.createScaledBitmap(current, tw, th, true)
-        if (ownedCurrent && current !== src) {
-            current.recycle()
-        }
+        applyAdaptiveUnsharpMask(finalBmp, amount = 0.28f)
         return finalBmp
+    }
+
+    private fun upscaleCatmullRomPremul(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
+        val srcW = src.width
+        val srcH = src.height
+        if (srcW < 2 || srcH < 2 || dstW > 2400 || dstH > 2400) {
+            return Bitmap.createScaledBitmap(src, dstW, dstH, true)
+        }
+        val inPx = IntArray(srcW * srcH)
+        src.getPixels(inPx, 0, srcW, 0, 0, srcW, srcH)
+
+        // Premultiply source into float channels per row for halo-free Catmull-Rom horizontal pass
+        val tmpA = FloatArray(dstW * srcH)
+        val tmpR = FloatArray(dstW * srcH)
+        val tmpG = FloatArray(dstW * srcH)
+        val tmpB = FloatArray(dstW * srcH)
+
+        val xMapIdx = IntArray(dstW)
+        val xWeights = FloatArray(dstW * 4)
+        val xScale = (srcW - 1f) / max(1, dstW - 1).toFloat()
+        for (x in 0 until dstW) {
+            val gx = x * xScale
+            val ix = gx.toInt().coerceIn(0, srcW - 1)
+            val t = gx - ix
+            val t2 = t * t
+            val t3 = t2 * t
+            xMapIdx[x] = ix
+            val base = x * 4
+            xWeights[base] = -0.5f * t + t2 - 0.5f * t3
+            xWeights[base + 1] = 1f - 2.5f * t2 + 1.5f * t3
+            xWeights[base + 2] = 0.5f * t + 2f * t2 - 1.5f * t3
+            xWeights[base + 3] = -0.5f * t2 + 0.5f * t3
+        }
+
+        val rowPA = FloatArray(srcW)
+        val rowPR = FloatArray(srcW)
+        val rowPG = FloatArray(srcW)
+        val rowPB = FloatArray(srcW)
+
+        for (y in 0 until srcH) {
+            val rowStart = y * srcW
+            for (sx in 0 until srcW) {
+                val p = inPx[rowStart + sx]
+                val a = ((p ushr 24) and 0xFF).toFloat()
+                val af = a / 255f
+                rowPA[sx] = a
+                rowPR[sx] = ((p ushr 16) and 0xFF) * af
+                rowPG[sx] = ((p ushr 8) and 0xFF) * af
+                rowPB[sx] = (p and 0xFF) * af
+            }
+            val dstRow = y * dstW
+            for (x in 0 until dstW) {
+                val ix = xMapIdx[x]
+                val x0 = (ix - 1).coerceIn(0, srcW - 1)
+                val x1 = ix.coerceIn(0, srcW - 1)
+                val x2 = (ix + 1).coerceIn(0, srcW - 1)
+                val x3 = (ix + 2).coerceIn(0, srcW - 1)
+                val wb = x * 4
+                val w0 = xWeights[wb]
+                val w1 = xWeights[wb + 1]
+                val w2 = xWeights[wb + 2]
+                val w3 = xWeights[wb + 3]
+                val outIdx = dstRow + x
+                tmpA[outIdx] = (rowPA[x0] * w0 + rowPA[x1] * w1 + rowPA[x2] * w2 + rowPA[x3] * w3).coerceIn(0f, 255f)
+                tmpR[outIdx] = (rowPR[x0] * w0 + rowPR[x1] * w1 + rowPR[x2] * w2 + rowPR[x3] * w3).coerceIn(0f, 255f)
+                tmpG[outIdx] = (rowPG[x0] * w0 + rowPG[x1] * w1 + rowPG[x2] * w2 + rowPG[x3] * w3).coerceIn(0f, 255f)
+                tmpB[outIdx] = (rowPB[x0] * w0 + rowPB[x1] * w1 + rowPB[x2] * w2 + rowPB[x3] * w3).coerceIn(0f, 255f)
+            }
+        }
+
+        val outPx = IntArray(dstW * dstH)
+        val yScale = (srcH - 1f) / max(1, dstH - 1).toFloat()
+        for (y in 0 until dstH) {
+            val gy = y * yScale
+            val iy = gy.toInt().coerceIn(0, srcH - 1)
+            val t = gy - iy
+            val t2 = t * t
+            val t3 = t2 * t
+            val w0 = -0.5f * t + t2 - 0.5f * t3
+            val w1 = 1f - 2.5f * t2 + 1.5f * t3
+            val w2 = 0.5f * t + 2f * t2 - 1.5f * t3
+            val w3 = -0.5f * t2 + 0.5f * t3
+
+            val r0 = (iy - 1).coerceIn(0, srcH - 1) * dstW
+            val r1 = iy.coerceIn(0, srcH - 1) * dstW
+            val r2 = (iy + 1).coerceIn(0, srcH - 1) * dstW
+            val r3 = (iy + 2).coerceIn(0, srcH - 1) * dstW
+            val outRow = y * dstW
+
+            for (x in 0 until dstW) {
+                val aVal = (tmpA[r0 + x] * w0 + tmpA[r1 + x] * w1 + tmpA[r2 + x] * w2 + tmpA[r3 + x] * w3).coerceIn(0f, 255f)
+                val aInt = (aVal + 0.5f).toInt().coerceIn(0, 255)
+                if (aInt == 0) {
+                    outPx[outRow + x] = 0
+                } else {
+                    val pr = (tmpR[r0 + x] * w0 + tmpR[r1 + x] * w1 + tmpR[r2 + x] * w2 + tmpR[r3 + x] * w3).coerceIn(0f, aVal)
+                    val pg = (tmpG[r0 + x] * w0 + tmpG[r1 + x] * w1 + tmpG[r2 + x] * w2 + tmpG[r3 + x] * w3).coerceIn(0f, aVal)
+                    val pb = (tmpB[r0 + x] * w0 + tmpB[r1 + x] * w1 + tmpB[r2 + x] * w2 + tmpB[r3 + x] * w3).coerceIn(0f, aVal)
+                    val invA = 255f / aVal.coerceAtLeast(1f)
+                    val rInt = (pr * invA + 0.5f).toInt().coerceIn(0, 255)
+                    val gInt = (pg * invA + 0.5f).toInt().coerceIn(0, 255)
+                    val bInt = (pb * invA + 0.5f).toInt().coerceIn(0, 255)
+                    outPx[outRow + x] = (aInt shl 24) or (rInt shl 16) or (gInt shl 8) or bInt
+                }
+            }
+        }
+        return Bitmap.createBitmap(outPx, dstW, dstH, Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Edge-aware micro-sharpening (Unsharp Mask) skipping transparent pixels so semi-transparent
+     * circle boundaries never halo while inner iris details gain vector-like crisp edge contrast.
+     */
+    private fun applyAdaptiveUnsharpMask(bitmap: Bitmap, amount: Float) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 6 || h < 6) return
+        val src = IntArray(w * h)
+        val dst = src.clone()
+        bitmap.getPixels(src, 0, w, 0, 0, w, h)
+
+        val diffThresh = 5f
+        val maxDelta = 30f
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val idx = row + x
+                val c = src[idx]
+                val a = (c ushr 24) and 0xFF
+                if (a < 32) continue
+
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                var count = 0
+                for (dy in -1..1) {
+                    val nr = (y + dy) * w
+                    for (dx in -1..1) {
+                        val np = src[nr + x + dx]
+                        val na = (np ushr 24) and 0xFF
+                        if (na >= 32) {
+                            sumR += (np ushr 16) and 0xFF
+                            sumG += (np ushr 8) and 0xFF
+                            sumB += np and 0xFF
+                            count++
+                        }
+                    }
+                }
+                if (count < 4) continue
+
+                val avgR = sumR.toFloat() / count
+                val avgG = sumG.toFloat() / count
+                val avgB = sumB.toFloat() / count
+                val cr = ((c ushr 16) and 0xFF).toFloat()
+                val cg = ((c ushr 8) and 0xFF).toFloat()
+                val cb = (c and 0xFF).toFloat()
+
+                fun sharpenCh(ch: Float, blur: Float): Int {
+                    val d = ch - blur
+                    if (kotlin.math.abs(d) < diffThresh) return ch.roundToInt().coerceIn(0, 255)
+                    val boost = (d * amount).coerceIn(-maxDelta, maxDelta)
+                    return (ch + boost).roundToInt().coerceIn(0, 255)
+                }
+
+                dst[idx] = (a shl 24) or
+                    (sharpenCh(cr, avgR) shl 16) or
+                    (sharpenCh(cg, avgG) shl 8) or
+                    sharpenCh(cb, avgB)
+            }
+        }
+        bitmap.setPixels(dst, 0, w, 0, 0, w, h)
     }
 
     private fun drawWatermarkOverlay(

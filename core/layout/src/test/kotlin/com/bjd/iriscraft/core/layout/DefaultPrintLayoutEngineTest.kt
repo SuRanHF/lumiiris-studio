@@ -325,10 +325,10 @@ class DefaultPrintLayoutEngineTest {
         assertEquals((3..15).map { it.toFloat() }, diameters)
 
         val defaultCfg = LayoutConfig()
-        assertEquals(600, defaultCfg.dpi)
+        assertEquals(900, defaultCfg.dpi)
         assertEquals(0f, defaultCfg.guides.bleedMm, 0.001f)
         assertEquals(OutputColorMode.RGB, defaultCfg.colorMode)
-        assertEquals(2400, defaultCfg.showcaseConfig.exportWidthPx)
+        assertEquals(3600, defaultCfg.showcaseConfig.exportWidthPx)
         assertEquals(1.0f, defaultCfg.showcaseConfig.watermarkDensity, 0.001f)
     }
 }

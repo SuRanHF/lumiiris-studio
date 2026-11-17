@@ -12,7 +12,7 @@ class DefaultShowcaseLayoutEngine : ShowcaseLayoutEngine {
 
     override fun generateShowcase(assets: List<EyeAsset>, config: LayoutConfig): ShowcasePlan {
         val sc = config.showcaseConfig
-        val exportW = sc.exportWidthPx.coerceIn(1200, 4096)
+        val exportW = sc.exportWidthPx.coerceIn(1200, 6000)
 
         if (assets.isEmpty()) {
             return ShowcasePlan(

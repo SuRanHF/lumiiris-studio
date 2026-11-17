@@ -116,7 +116,7 @@ data class ShowcaseConfig(
     val watermarkCustomImagePath: String? = null,
     val backgroundColorArgb: Int = 0xFFF3F4F6.toInt(),
     val cardColorArgb: Int = 0xFFFFFFFF.toInt(),
-    val exportWidthPx: Int = 2400
+    val exportWidthPx: Int = 3600
 )
 
 /**
@@ -129,7 +129,7 @@ data class LayoutConfig(
     val paperWidthMm: Float = PaperPresets.A4.widthMm,
     val paperHeightMm: Float = PaperPresets.A4.heightMm,
     val landscapePaper: Boolean = false,
-    val dpi: Int = 600,
+    val dpi: Int = 900,
     val colorMode: OutputColorMode = OutputColorMode.RGB,
     val displayUnit: UnitType = UnitType.MM,
     val margins: MarginsMm = MarginsMm(),

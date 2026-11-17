@@ -162,8 +162,8 @@ fun InteractiveSheetCanvas(
                             raw.recycle()
                             val scaled = Bitmap.createScaledBitmap(
                                 processed,
-                                processed.width.coerceAtMost(768),
-                                processed.height.coerceAtMost(768),
+                                processed.width.coerceAtMost(1280),
+                                processed.height.coerceAtMost(1280),
                                 true
                             )
                             if (scaled != processed) processed.recycle()
@@ -233,7 +233,7 @@ fun InteractiveSheetCanvas(
         targetZoomRaw: Float
     ): Triple<Float, Float, Float> {
         val curZoom = zoomAnim.value.coerceAtLeast(0.01f)
-        val nextZoom = targetZoomRaw.coerceIn(0.45f, 4.5f)
+        val nextZoom = targetZoomRaw.coerceIn(0.45f, 6.0f)
         if (metrics.width <= 0f || metrics.height <= 0f) {
             return Triple(nextZoom, panXAnim.value + panDelta.x, panYAnim.value + panDelta.y)
         }

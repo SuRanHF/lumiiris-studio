@@ -328,7 +328,7 @@ class WorkspaceViewModel(
                     }
                 } else {
                     runCatching {
-                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 3072)
+                        val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 4096)
                         if (uris.size == 1) {
                             val pendingSplit = tryPrepareMultiEyeSplit(
                                 bmp = bmp,
@@ -586,7 +586,7 @@ class WorkspaceViewModel(
                     activeVariantId = firstVariant.layerId,
                     allVariantIds = allVariantIds,
                     includeBackground = includeBackground,
-                    maxOutputDimension = 1600
+                    maxOutputDimension = 3200
                 )
                 val firstAnalysis = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(firstBmp) }
 
@@ -720,7 +720,7 @@ class WorkspaceViewModel(
                         activeVariantId = variant.layerId,
                         allVariantIds = allVariantIds,
                         includeBackground = includeBackground,
-                        maxOutputDimension = 2400
+                        maxOutputDimension = 3200
                     )
                     val an = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(bmp) }
                     ingestColorBitmap(bmp, variant.name, an)
@@ -772,7 +772,7 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     includeBackground = includeBackground,
-                    maxOutputDimension = 2560
+                    maxOutputDimension = 3200
                 ) ?: error("PSD 未包含可用合并预览图层")
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val baseName = session.sourceFileName.substringBeforeLast('.')
@@ -855,7 +855,7 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     layerNodes = effectiveNodes,
-                    maxOutputDimension = 2560
+                    maxOutputDimension = 3200
                 )
                 val bmp = if (!includeBackground && bgIds.isEmpty() && session.document.layersTopToBottom.size <= 1) {
                     psdDecoder.stripBorderSolidBackground(rawBmp)
@@ -936,7 +936,7 @@ class WorkspaceViewModel(
                     doc = session.document,
                     selectedGroupOrLayerIds = selectedIds.ifEmpty { null },
                     includeBackground = includeBackground,
-                    maxItemDimension = 2400
+                    maxItemDimension = 3200
                 )
                 if (rawSplitItems.isEmpty()) return@runCatching Triple(null, 0, null)
 
@@ -1172,7 +1172,7 @@ class WorkspaceViewModel(
                         activeVariantId = variant.layerId,
                         allVariantIds = allVariantIds,
                         includeBackground = batch.includeBackground,
-                        maxOutputDimension = 2400
+                        maxOutputDimension = 3200
                     )
                     val bw = bmp.width.coerceAtLeast(1)
                     val bh = bmp.height.coerceAtLeast(1)

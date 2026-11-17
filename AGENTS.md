@@ -4,7 +4,7 @@
 
 ## 1. 核心目标与硬件/系统基准
 - **应用名称与包名**：桌面展示名称 `璃瞳`（应用内 `璃瞳 · LumiIris`），包名 `applicationId = "com.lumiiris.studio"`。
-- **版本号递增铁律**：每次代码修改、功能更新或重新打包发布前，必须在 `app/build.gradle.kts` 同步递增 `versionCode`（+1）与 `versionName`。
+- **版本号递增铁律**：每次代码修改、功能更新或重新打包发布前，必须在 `app/build.gradle.kts` 同步递增 `versionCode`（+1）与 `versionName`；常规小版本更新与修复仅递增 **+0.01**（例如 `1.9.0` -> `1.9.1`），仅在用户明确说明大版本更新时才跳跃升级次/主版本号。
 - **产品定位**：BJD 眼珠排版 Android 应用，同时支持 **打印生产模式（真实毫米物理尺寸 + DPI + 裁切辅助）** 与 **展示色卡模式（九宫格/图鉴/长详情图 + 水印）**。
 - **最低系统要求**：`minSdk = 29`（Android 10），`targetSdk = 35`，`compileSdk = 36`。
 - **默认 UI 风格**：`UiDesignStyle.CUPERTINO`（默认极简果味，可在设置中实时切换为 `MIUIX`、`LIQUID_GLASS`、`MATERIAL_EXPRESSIVE`，并叠加大理石浅色/暗房深色主题）。

@@ -71,6 +71,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
 import com.bjd.iriscraft.core.model.EyeAsset
@@ -458,9 +459,27 @@ fun WorkspaceScreen(
             ) {
                 Text("导出与打印", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                 Text(
-                    "当前输出配置：${state.config.dpi} DPI · ${state.config.colorMode.displayName}。导出后可直接选择保存到手机本地目录、系统相册或分享。",
+                    "当前配置：${state.config.dpi} DPI · ${state.config.colorMode.displayName}。可在此直接切换导出清晰度，导出后可自选本地保存位置或一键存入相册。",
                     fontSize = 12.sp,
                     color = palette.textSecondary
+                )
+                StudioSegmentedSelector(
+                    options = listOf(600, 900, 1200),
+                    selected = when {
+                        state.config.dpi >= 1100 -> 1200
+                        state.config.dpi >= 800 -> 900
+                        else -> 600
+                    },
+                    labelOf = {
+                        when (it) {
+                            1200 -> "1200 DPI 极限"
+                            900 -> "900 DPI 超清"
+                            else -> "600 DPI 高清"
+                        }
+                    },
+                    onSelect = { chosenDpi ->
+                        viewModel.updateConfig(false) { it.copy(dpi = chosenDpi) }
+                    }
                 )
                 StudioPrimaryButton(
                     text = "导出当前页高清 PNG (${state.config.dpi} DPI)",

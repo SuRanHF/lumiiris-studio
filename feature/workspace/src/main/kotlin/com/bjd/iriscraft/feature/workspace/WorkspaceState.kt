@@ -66,7 +66,7 @@ data class WorkspaceUiState(
     val selectedAssetId: String? = null,
     val selectedPlacedInstanceId: String? = null,
     val plan: LayoutPlan = LayoutPlan(),
-    val showcasePlan: ShowcasePlan = ShowcasePlan(2400, 2880, 3, 1, emptyList()),
+    val showcasePlan: ShowcasePlan = ShowcasePlan(3600, 4320, 3, 1, emptyList()),
     val currentPageIndex: Int = 0,
     val savedPresets: List<LayoutPresetTemplate> = emptyList(),
     val psdSession: PsdImportSession? = null,
