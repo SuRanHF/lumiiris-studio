@@ -10,6 +10,9 @@ data class AppVersionInfo(
     val forceUpdate: Boolean = false,
     val changelog: String = "",
     val apkUrl: String = "",
+    val fallbackApkUrl: String = "",
+    val externalPageUrl: String = "",
+    val accessCode: String = "",
     val sha256: String = "",
     val fileSizeBytes: Long = 0L,
     val publishedAt: String = ""

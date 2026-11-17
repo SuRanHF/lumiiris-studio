@@ -9,6 +9,7 @@ import com.bjd.iriscraft.core.model.AppVersionInfo
 import com.bjd.iriscraft.core.network.ExternalBrowserDownloadRequiredException
 import com.bjd.iriscraft.core.network.RemoteApiClient
 import java.io.File
+import java.security.MessageDigest
 
 sealed interface UpdateCheckResult {
     data object UpToDate : UpdateCheckResult
@@ -41,32 +42,95 @@ class UpdateManager(
         )
     }
 
+    fun targetApkCacheFile(info: AppVersionInfo): File =
+        File(context.cacheDir, "updates/LumiIris-v${info.versionName}.apk")
+
+    fun getCachedVerifiedApk(info: AppVersionInfo): File? {
+        val file = targetApkCacheFile(info)
+        if (!file.exists() || file.length() < 100_000L) return null
+        if (info.sha256.isNotBlank()) {
+            val actual = computeFileSha256(file)
+            if (!actual.equals(info.sha256.trim(), ignoreCase = true)) return null
+        }
+        return file
+    }
+
+    fun preferredExternalUrl(info: AppVersionInfo): String? =
+        info.externalPageUrl.trim().takeIf { it.isNotEmpty() }
+            ?: info.apkUrl.trim().takeIf { it.isNotEmpty() && isExternalSharePageUrl(it) }
+            ?: info.apkUrl.trim().takeIf { it.isNotEmpty() }
+
+    fun preferredDirectApkUrls(info: AppVersionInfo): List<String> =
+        listOf(info.apkUrl, info.fallbackApkUrl)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isExternalSharePageUrl(it) }
+            .distinct()
+
     suspend fun downloadApk(
         info: AppVersionInfo,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        forceDirectFallback: Boolean = false
     ): Result<File> {
-        if (isExternalSharePageUrl(info.apkUrl)) {
+        getCachedVerifiedApk(info)?.let { cached ->
+            onProgress(1f)
+            return Result.success(cached)
+        }
+
+        if (!forceDirectFallback && info.apkUrl.isNotBlank() && isExternalSharePageUrl(info.apkUrl)) {
             return Result.failure(ExternalBrowserDownloadRequiredException(info.apkUrl))
         }
-        val outFile = File(context.cacheDir, "updates/LumiIris-v${info.versionName}.apk")
-        return apiClient.downloadFile(
-            url = info.apkUrl,
-            destFile = outFile,
-            expectedSha256 = info.sha256,
-            onProgress = onProgress
-        )
+
+        val candidates = preferredDirectApkUrls(info)
+        if (candidates.isEmpty()) {
+            val shareUrl = preferredExternalUrl(info) ?: info.apkUrl
+            return Result.failure(ExternalBrowserDownloadRequiredException(shareUrl))
+        }
+
+        val outFile = targetApkCacheFile(info)
+        var lastError: Throwable? = null
+        for (url in candidates) {
+            onProgress(0f)
+            val attempt = apiClient.downloadFile(
+                url = url,
+                destFile = outFile,
+                expectedSha256 = info.sha256,
+                onProgress = onProgress
+            )
+            if (attempt.isSuccess) return attempt
+            lastError = attempt.exceptionOrNull()
+        }
+        return Result.failure(lastError ?: IllegalStateException("下载地址暂不可用"))
     }
 
     fun isExternalSharePageUrl(url: String): Boolean {
         val lower = url.lowercase()
-        return lower.contains("123pan.") ||
+        return lower.contains("cloud.189.cn") ||
+            lower.contains("189.cn/") ||
+            lower.contains("123pan.") ||
             lower.contains("123865.") ||
             lower.contains("123684.") ||
             lower.contains("123912.") ||
             lower.contains("pan.baidu.") ||
             lower.contains("quark.cn") ||
-            lower.contains("lanzou")
+            lower.contains("lanzou") ||
+            lower.contains("alipan.") ||
+            lower.contains("aliyundrive.") ||
+            lower.contains("drive.uc.cn") ||
+            lower.contains("ctfile.")
     }
+
+    private fun computeFileSha256(file: File): String = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
 
     fun createBrowserDownloadIntent(url: String): Intent =
         Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

@@ -1,5 +1,7 @@
 package com.bjd.iriscraft.feature.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -39,6 +41,8 @@ data class SettingsUiState(
     val availableUpdate: AppVersionInfo? = null,
     val forceUpdate: Boolean = false,
     val downloadProgress: Float? = null,
+    val updateDialogError: String? = null,
+    val readyToInstallCachedApk: Boolean = false,
     val notices: List<InAppNotice> = emptyList(),
     val resources: List<RemoteResourcePack> = emptyList(),
     val savedProjects: List<IrisProject> = emptyList(),
@@ -139,10 +143,13 @@ class SettingsViewModel(
                     }
                 }
                 is UpdateCheckResult.UpdateAvailable -> {
+                    val hasCached = updateManager.getCachedVerifiedApk(res.info) != null
                     _uiState.update {
                         it.copy(
                             availableUpdate = res.info,
                             forceUpdate = res.forceUpdate,
+                            updateDialogError = null,
+                            readyToInstallCachedApk = hasCached,
                             updateStatusText = "发现新版本 v${res.info.versionName}"
                         )
                     }
@@ -157,46 +164,127 @@ class SettingsViewModel(
     }
 
     fun dismissUpdateDialog() {
-        if (!_uiState.value.forceUpdate) {
-            _uiState.update { it.copy(availableUpdate = null, downloadProgress = null) }
+        if (!_uiState.value.forceUpdate && _uiState.value.downloadProgress == null) {
+            _uiState.update {
+                it.copy(
+                    availableUpdate = null,
+                    downloadProgress = null,
+                    updateDialogError = null
+                )
+            }
         }
     }
 
-    fun downloadAndInstallUpdate() {
+    fun downloadAndInstallUpdate(useDirectFallback: Boolean = false) {
         val info = _uiState.value.availableUpdate ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(downloadProgress = 0f, updateStatusText = "正在下载更新包...") }
-            updateManager.downloadApk(info) { progress ->
-                _uiState.update { it.copy(downloadProgress = progress) }
-            }.fold(
+            // Check cached verified APK first so permission return installs immediately without re-downloading
+            val cached = updateManager.getCachedVerifiedApk(info)
+            if (cached != null) {
+                if (!updateManager.canInstallPackages()) {
+                    appContext.startActivity(updateManager.createUnknownSourcesSettingsIntent())
+                    _uiState.update {
+                        it.copy(
+                            readyToInstallCachedApk = true,
+                            updateDialogError = "安装包已就绪，请先开启「允许安装来自此来源的应用」后返回，再点立即安装即可。"
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(updateDialogError = null, updateStatusText = "正在调起安装器...") }
+                    appContext.startActivity(updateManager.createInstallIntent(cached))
+                }
+                return@launch
+            }
+
+            if (!useDirectFallback && updateManager.isExternalSharePageUrl(info.apkUrl)) {
+                openExternalUpdateDownload()
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    downloadProgress = 0f,
+                    updateDialogError = null,
+                    updateStatusText = "正在下载更新包..."
+                )
+            }
+            updateManager.downloadApk(
+                info = info,
+                onProgress = { progress ->
+                    _uiState.update { it.copy(downloadProgress = progress) }
+                },
+                forceDirectFallback = useDirectFallback
+            ).fold(
                 onSuccess = { apkFile ->
-                    _uiState.update { it.copy(downloadProgress = null, updateStatusText = "下载完成，准备安装") }
+                    _uiState.update {
+                        it.copy(
+                            downloadProgress = null,
+                            readyToInstallCachedApk = true,
+                            updateDialogError = null,
+                            updateStatusText = "下载完成，准备安装"
+                        )
+                    }
                     if (!updateManager.canInstallPackages()) {
                         appContext.startActivity(updateManager.createUnknownSourcesSettingsIntent())
+                        _uiState.update {
+                            it.copy(
+                                updateDialogError = "安装包已下载完成！请在系统设置授权「允许安装未知来源应用」后返回，再点一下「立即安装」即可（无需重复下载）。"
+                            )
+                        }
                     } else {
                         appContext.startActivity(updateManager.createInstallIntent(apkFile))
                     }
                 },
                 onFailure = { err ->
                     if (err is ExternalBrowserDownloadRequiredException) {
+                        copyAccessCodeIfPresent(info.accessCode)
                         appContext.startActivity(updateManager.createBrowserDownloadIntent(err.targetUrl))
+                        val codeHint = if (info.accessCode.isNotBlank()) "（已复制访问码：${info.accessCode}）" else ""
                         _uiState.update {
                             it.copy(
                                 availableUpdate = null,
                                 downloadProgress = null,
-                                updateStatusText = "已在浏览器打开 v${info.versionName} 下载页，请保存并安装"
+                                updateDialogError = null,
+                                updateStatusText = "已在浏览器打开 v${info.versionName} 网盘/下载页$codeHint"
                             )
                         }
                     } else {
+                        val reason = err.message ?: "网络连接失败"
                         _uiState.update {
                             it.copy(
                                 downloadProgress = null,
-                                updateStatusText = "下载更新失败：${err.message}"
+                                updateDialogError = "直连下载失败：$reason\n建议点击下方「在浏览器/网盘打开」完成下载。",
+                                updateStatusText = "下载更新失败：$reason"
                             )
                         }
                     }
                 }
             )
+        }
+    }
+
+    fun openExternalUpdateDownload() {
+        val info = _uiState.value.availableUpdate ?: return
+        val target = updateManager.preferredExternalUrl(info) ?: info.apkUrl
+        if (target.isBlank()) return
+        copyAccessCodeIfPresent(info.accessCode)
+        appContext.startActivity(updateManager.createBrowserDownloadIntent(target))
+        val codeHint = if (info.accessCode.isNotBlank()) "（已自动复制访问码：${info.accessCode}）" else ""
+        _uiState.update {
+            it.copy(
+                updateDialogError = null,
+                actionMessage = "已打开下载页面$codeHint",
+                updateStatusText = "已前往浏览器下载 v${info.versionName}$codeHint"
+            )
+        }
+    }
+
+    private fun copyAccessCodeIfPresent(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        runCatching {
+            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("网盘访问码", clean))
         }
     }
 

@@ -345,23 +345,74 @@ fun SettingsScreen(
     }
 
     state.availableUpdate?.let { info ->
+        val isNetdiskPrimary = info.apkUrl.contains("cloud.189.cn", ignoreCase = true) ||
+            info.apkUrl.contains("lanzou", ignoreCase = true) ||
+            info.apkUrl.contains("123pan.", ignoreCase = true) ||
+            info.apkUrl.contains("pan.baidu.", ignoreCase = true) ||
+            info.apkUrl.contains("quark.cn", ignoreCase = true)
+        val hasDirectFallback = info.fallbackApkUrl.isNotBlank() || !isNetdiskPrimary
+        val hasExternalOption = info.externalPageUrl.isNotBlank() || isNetdiskPrimary
+
         AlertDialog(
             onDismissRequest = viewModel::dismissUpdateDialog,
             title = { Text("发现新版本 v${info.versionName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(info.changelog.ifBlank { "包含性能优化与功能更新。" }, fontSize = 13.sp)
+                    if (info.accessCode.isNotBlank()) {
+                        Text(
+                            text = "网盘访问码：${info.accessCode}（点击网盘下载将自动复制）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primary
+                        )
+                    }
                     state.downloadProgress?.let { p ->
                         LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                         Text("下载中 ${(p * 100).toInt()}%", fontSize = 12.sp)
                     }
+                    if (!state.updateDialogError.isNullOrBlank()) {
+                        Text(
+                            text = state.updateDialogError,
+                            fontSize = 12.sp,
+                            color = Color(0xFFDC2626),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (hasExternalOption && state.downloadProgress == null && !isNetdiskPrimary) {
+                        StudioPrimaryButton(
+                            text = if (info.accessCode.isNotBlank()) {
+                                "在网盘/浏览器打开（访问码 ${info.accessCode}）"
+                            } else {
+                                "在网盘/浏览器打开下载"
+                            },
+                            secondary = true,
+                            onClick = viewModel::openExternalUpdateDownload,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (isNetdiskPrimary && hasDirectFallback && state.downloadProgress == null && !state.readyToInstallCachedApk) {
+                        StudioPrimaryButton(
+                            text = "应用内直连高速尝试（GitHub 备用）",
+                            secondary = true,
+                            onClick = { viewModel.downloadAndInstallUpdate(useDirectFallback = true) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             },
             confirmButton = {
+                val primaryText = when {
+                    state.downloadProgress != null -> "下载中..."
+                    state.readyToInstallCachedApk -> "立即安装 (已下载)"
+                    isNetdiskPrimary && info.accessCode.isNotBlank() -> "前往网盘下载 (自动复制码)"
+                    isNetdiskPrimary -> "前往网盘下载"
+                    else -> "立即下载更新"
+                }
                 StudioPrimaryButton(
-                    text = if (state.downloadProgress != null) "下载中..." else "立即下载更新",
+                    text = primaryText,
                     enabled = state.downloadProgress == null,
-                    onClick = viewModel::downloadAndInstallUpdate
+                    onClick = { viewModel.downloadAndInstallUpdate(useDirectFallback = false) }
                 )
             },
             dismissButton = {
