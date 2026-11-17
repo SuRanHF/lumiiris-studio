@@ -17,7 +17,8 @@ data class PsdImportSession(
     val sourceFileName: String,
     val localTempPsdFile: File,
     val document: ParsedPsdDocument,
-    val colorVariants: PsdColorVariantsAnalysis = PsdColorVariantsAnalysis(emptyList())
+    val colorVariants: PsdColorVariantsAnalysis = PsdColorVariantsAnalysis(emptyList()),
+    val colorThumbnailFiles: Map<String, File> = emptyMap()
 )
 
 data class DetectedEyeCandidate(

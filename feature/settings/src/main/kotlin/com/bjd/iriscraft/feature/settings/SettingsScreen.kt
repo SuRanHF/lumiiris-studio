@@ -129,13 +129,13 @@ fun SettingsScreen(
                 )
             }
 
-            // 2. Aliyun Server & Update Check
-            StudioCard(title = "阿里云服务器与检查更新") {
+            // 2. GitHub Releases / Server Update Check
+            StudioCard(title = "GitHub 发布仓 / 自有服务端更新检查") {
                 OutlinedTextField(
                     value = serverInput,
                     onValueChange = { serverInput = it },
-                    label = { Text("服务端 Base URL（域名或公网 IP）") },
-                    placeholder = { Text("https://api.yourdomain.com") },
+                    label = { Text("GitHub 仓库 / version.json 或后端 URL") },
+                    placeholder = { Text("https://github.com/SuRanHF/LumiIris-Releases") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -301,7 +301,7 @@ class WorkspaceViewModel(
                         }
                         val parsedMeta = psdDecoder.parseMetadata(tempPsd)
                         val colorAnalysis = runCatching { psdDecoder.detectColorVariants(tempPsd, parsedMeta) }
-                            .getOrDefault(com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis(emptyList()))
+                            .getOrDefault(PsdColorVariantsAnalysis(emptyList()))
                         _uiState.update {
                             it.copy(
                                 isBusy = false,
@@ -312,6 +312,9 @@ class WorkspaceViewModel(
                                     null
                                 }
                             )
+                        }
+                        if (colorAnalysis.variants.size >= 2) {
+                            preloadColorVariantThumbnails(tempPsd, parsedMeta, colorAnalysis)
                         }
                         return@launch
                     }.onFailure { err ->
@@ -432,6 +435,66 @@ class WorkspaceViewModel(
 
     fun dismissPsdDialog() {
         _uiState.update { it.copy(psdSession = null) }
+    }
+
+    private fun preloadColorVariantThumbnails(
+        psdFile: File,
+        doc: com.bjd.iriscraft.core.psd.ParsedPsdDocument,
+        analysis: PsdColorVariantsAnalysis
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allVariantIds = analysis.variants.map { it.layerId }.toSet()
+            val thumbDir = File(appContext.cacheDir, "psd_thumbs").apply { mkdirs() }
+            val prefix = UUID.randomUUID().toString().take(8)
+            var firstFocusRegion: com.bjd.iriscraft.core.psd.DetectedEyeRegion? = null
+            var refW = 1f
+            var refH = 1f
+
+            for (variant in analysis.variants) {
+                if (_uiState.value.psdSession?.localTempPsdFile != psdFile) break
+                runCatching {
+                    val composed = psdDecoder.composeColorVariant(
+                        psdFile = psdFile,
+                        doc = doc,
+                        activeVariantId = variant.layerId,
+                        allVariantIds = allVariantIds,
+                        includeBackground = false,
+                        maxOutputDimension = 220
+                    )
+                    // If colorway contains 2 or 4 eyes, zoom crop the 1st eyeball so Mode D shows a sharp iris close-up!
+                    if (firstFocusRegion == null) {
+                        val eyePlan = psdDecoder.analyzeMultiEyeBitmap(composed)
+                        firstFocusRegion = eyePlan.regions.firstOrNull()
+                        refW = composed.width.coerceAtLeast(1).toFloat()
+                        refH = composed.height.coerceAtLeast(1).toFloat()
+                    }
+                    val finalThumb = firstFocusRegion?.let { reg ->
+                        val cw = composed.width.coerceAtLeast(1)
+                        val ch = composed.height.coerceAtLeast(1)
+                        val mapped = reg.copy(
+                            cropLeft = ((reg.cropLeft / refW) * cw).toInt().coerceIn(0, cw - 1),
+                            cropTop = ((reg.cropTop / refH) * ch).toInt().coerceIn(0, ch - 1),
+                            cropSize = ((reg.cropSize / refW) * cw).toInt().coerceIn(1, minOf(cw, ch))
+                        )
+                        psdDecoder.cropRegionBitmap(composed, mapped).also { composed.recycle() }
+                    } ?: composed
+
+                    val thumbFile = File(thumbDir, "${prefix}_${variant.layerId}.png")
+                    ImageImportHelper.saveBitmapAsPng(finalThumb, thumbFile)
+                    finalThumb.recycle()
+
+                    _uiState.update { state ->
+                        val sess = state.psdSession ?: return@update state
+                        if (sess.localTempPsdFile != psdFile) return@update state
+                        state.copy(
+                            psdSession = sess.copy(
+                                colorThumbnailFiles = sess.colorThumbnailFiles + (variant.layerId to thumbFile)
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun importPsdColorVariants(session: PsdImportSession, selectedVariantIds: Set<String>, includeBackground: Boolean) {

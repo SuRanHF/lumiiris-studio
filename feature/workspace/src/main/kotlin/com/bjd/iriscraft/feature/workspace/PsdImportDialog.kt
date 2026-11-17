@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,14 +14,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
@@ -28,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,9 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
@@ -157,6 +170,8 @@ fun PsdImportDialog(
                 ) { tab ->
                     when (tab) {
                         3 -> {
+                            var colorViewMode by remember { mutableIntStateOf(0) } // 0=缩略图网格, 1=色号列表
+                            val context = LocalContext.current
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -165,54 +180,152 @@ fun PsdImportDialog(
                                     Icon(Icons.Rounded.Palette, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
                                     Text(
                                         buildString {
-                                            append("自动识别到 ${colorVariants.size} 款叠层配色")
+                                            append("识别到 ${colorVariants.size} 款叠层配色")
                                             session.colorVariants.parentGroupName?.let { append("（$it）") }
                                         },
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = palette.primary
+                                        color = palette.primary,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                                Text(
-                                    "勾选需要导出的色号，每款均会自动保留共享的高光、瞳孔与眼白图层后合成导入：",
-                                    fontSize = 11.sp,
-                                    color = palette.textSecondary
+
+                                StudioSegmentedSelector(
+                                    options = listOf(0, 1),
+                                    selected = colorViewMode,
+                                    labelOf = { if (it == 0) "实拍缩略图" else "色卡与图层名" },
+                                    onSelect = { colorViewMode = it }
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { selectedColorIds = colorVariants.map { it.layerId }.toSet() }) {
-                                        Text("全选", fontSize = 11.sp)
-                                    }
-                                    TextButton(onClick = { selectedColorIds = emptySet() }) {
-                                        Text("全不选", fontSize = 11.sp)
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "已选 ${selectedColorIds.size}/${colorVariants.size}",
+                                        fontSize = 11.sp,
+                                        color = palette.textSecondary
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(onClick = { selectedColorIds = colorVariants.map { it.layerId }.toSet() }) {
+                                            Text("全选", fontSize = 11.sp)
+                                        }
+                                        TextButton(onClick = { selectedColorIds = emptySet() }) {
+                                            Text("全不选", fontSize = 11.sp)
+                                        }
                                     }
                                 }
-                                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                                    items(colorVariants, key = { it.layerId }) { variant ->
-                                        val checked = variant.layerId in selectedColorIds
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
+
+                                if (colorViewMode == 0) {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(3),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 225.dp)
+                                    ) {
+                                        items(colorVariants, key = { it.layerId }) { variant ->
+                                            val checked = variant.layerId in selectedColorIds
+                                            val thumbFile = session.colorThumbnailFiles[variant.layerId]
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (checked) palette.primary.copy(alpha = 0.12f) else palette.cardBackground,
+                                                border = BorderStroke(
+                                                    width = if (checked) 1.5.dp else 1.dp,
+                                                    color = if (checked) palette.primary else palette.divider
+                                                ),
+                                                modifier = Modifier.clickable {
                                                     selectedColorIds = if (checked) selectedColorIds - variant.layerId else selectedColorIds + variant.layerId
                                                 }
-                                                .padding(vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Checkbox(
-                                                checked = checked,
-                                                onCheckedChange = { on ->
-                                                    selectedColorIds = if (on) selectedColorIds + variant.layerId else selectedColorIds - variant.layerId
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    modifier = Modifier.padding(6.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.TopEnd) {
+                                                        if (thumbFile != null) {
+                                                            val req = remember(thumbFile) {
+                                                                ImageRequest.Builder(context).data(thumbFile).size(160).build()
+                                                            }
+                                                            AsyncImage(
+                                                                model = req,
+                                                                contentDescription = variant.name,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.size(54.dp).clip(CircleShape)
+                                                            )
+                                                        } else {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(54.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(Color(variant.swatchArgb))
+                                                                    .border(1.dp, palette.divider, CircleShape)
+                                                            )
+                                                        }
+                                                        if (checked) {
+                                                            Icon(
+                                                                Icons.Rounded.CheckCircle,
+                                                                contentDescription = "已选",
+                                                                tint = palette.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.height(3.dp))
+                                                    Text(
+                                                        text = variant.name,
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (checked) palette.primary else palette.textPrimary
+                                                    )
                                                 }
-                                            )
-                                            Box(
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+                                        items(colorVariants, key = { it.layerId }) { variant ->
+                                            val checked = variant.layerId in selectedColorIds
+                                            val thumbFile = session.colorThumbnailFiles[variant.layerId]
+                                            Row(
                                                 modifier = Modifier
-                                                    .size(18.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(variant.swatchArgb))
-                                                    .border(1.dp, palette.divider, CircleShape)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(variant.name, fontSize = 13.sp, color = palette.textPrimary)
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        selectedColorIds = if (checked) selectedColorIds - variant.layerId else selectedColorIds + variant.layerId
+                                                    }
+                                                    .padding(vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = checked,
+                                                    onCheckedChange = { on ->
+                                                        selectedColorIds = if (on) selectedColorIds + variant.layerId else selectedColorIds - variant.layerId
+                                                    }
+                                                )
+                                                if (thumbFile != null) {
+                                                    val req = remember(thumbFile) {
+                                                        ImageRequest.Builder(context).data(thumbFile).size(96).build()
+                                                    }
+                                                    AsyncImage(
+                                                        model = req,
+                                                        contentDescription = variant.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.size(28.dp).clip(CircleShape)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(variant.swatchArgb))
+                                                        .border(1.dp, palette.divider, CircleShape)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(variant.name, fontSize = 13.sp, color = palette.textPrimary)
+                                            }
                                         }
                                     }
                                 }
