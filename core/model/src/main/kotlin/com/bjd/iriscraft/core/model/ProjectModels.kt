@@ -28,7 +28,7 @@ enum class ThemeColorMode(val displayName: String) {
 data class AppPreferencesModel(
     val uiStyle: UiDesignStyle = UiDesignStyle.CUPERTINO,
     val colorMode: ThemeColorMode = ThemeColorMode.SYSTEM,
-    val serverBaseUrl: String = "http://127.0.0.1:8080",
+    val serverBaseUrl: String = "https://github.com/SuRanHF/lumiiris-releases",
     val autoCheckUpdateOnLaunch: Boolean = true,
     val enableBackgroundNoticeSync: Boolean = true,
     val lastSeenNoticeVersion: Int = 0,

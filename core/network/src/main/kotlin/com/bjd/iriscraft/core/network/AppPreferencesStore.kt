@@ -33,7 +33,7 @@ class AppPreferencesStore(private val context: Context) {
         AppPreferencesModel(
             uiStyle = UiDesignStyle.entries.firstOrNull { it.name == styleName } ?: UiDesignStyle.CUPERTINO,
             colorMode = ThemeColorMode.entries.firstOrNull { it.name == colorName } ?: ThemeColorMode.SYSTEM,
-            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "http://127.0.0.1:8080",
+            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://github.com/SuRanHF/lumiiris-releases",
             autoCheckUpdateOnLaunch = prefs[Keys.AUTO_UPDATE] ?: true,
             enableBackgroundNoticeSync = prefs[Keys.BACKGROUND_SYNC] ?: true,
             lastSeenNoticeVersion = prefs[Keys.LAST_NOTICE_VER] ?: 0,

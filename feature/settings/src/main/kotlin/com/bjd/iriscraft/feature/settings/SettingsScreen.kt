@@ -135,7 +135,7 @@ fun SettingsScreen(
                     value = serverInput,
                     onValueChange = { serverInput = it },
                     label = { Text("GitHub 仓库 / version.json 或后端 URL") },
-                    placeholder = { Text("https://github.com/SuRanHF/LumiIris-Releases") },
+                    placeholder = { Text("https://github.com/SuRanHF/lumiiris-releases") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
