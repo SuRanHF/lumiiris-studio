@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
@@ -39,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -414,10 +417,27 @@ fun StudioSliderRow(
     valueText: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    displayScale: Float = if (valueText.trimEnd().endsWith("%")) 100f else 1f,
+    unitSuffix: String = ""
 ) {
     val style = LocalUiStyle.current
     val palette = LocalStudioPalette.current
+    var showDirectInput by remember { mutableStateOf(false) }
+
+    val safeScale = displayScale.coerceAtLeast(0.0001f)
+    val effectiveSuffix = remember(valueText, unitSuffix) {
+        when {
+            unitSuffix.isNotBlank() -> unitSuffix
+            valueText.trimEnd().endsWith("%") -> "%"
+            valueText.trimEnd().endsWith("°") -> "°"
+            valueText.trimEnd().endsWith("x", ignoreCase = true) -> "x"
+            valueText.trimEnd().endsWith("mm", ignoreCase = true) -> "mm"
+            valueText.trimEnd().endsWith("cm", ignoreCase = true) -> "cm"
+            valueText.trimEnd().endsWith("px", ignoreCase = true) -> "px"
+            else -> ""
+        }
+    }
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
@@ -425,8 +445,32 @@ fun StudioSliderRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(valueText, color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = label,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = palette.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.32f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showDirectInput = true }
+            ) {
+                Text(
+                    text = "$valueText ✎",
+                    color = palette.primary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
         when (style) {
             UiDesignStyle.CUPERTINO -> {
@@ -456,6 +500,61 @@ fun StudioSliderRow(
             }
         }
     }
+
+    if (showDirectInput) {
+        val displayCurrent = value.coerceIn(valueRange.start, valueRange.endInclusive) * safeScale
+        val minDisp = valueRange.start * safeScale
+        val maxDisp = valueRange.endInclusive * safeScale
+        val initialStr = formatCleanEditableNumber(displayCurrent)
+        var textInput by remember(value, showDirectInput) { mutableStateOf(initialStr) }
+
+        AlertDialog(
+            onDismissRequest = { showDirectInput = false },
+            title = { Text("直接填写 · $label") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "可填范围：${formatCleanEditableNumber(minDisp)} ~ ${formatCleanEditableNumber(maxDisp)} $effectiveSuffix".trim(),
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        singleLine = true,
+                        label = {
+                            Text(if (effectiveSuffix.isNotEmpty()) "数值 ($effectiveSuffix)" else "数值")
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (valueRange.start < 0f) KeyboardType.Text else KeyboardType.Decimal
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                StudioPrimaryButton(
+                    text = "确定",
+                    onClick = {
+                        val parsed = textInput.trim().toFloatOrNull()
+                        if (parsed != null && !parsed.isNaN()) {
+                            val internal = (parsed / safeScale).coerceIn(valueRange.start, valueRange.endInclusive)
+                            onValueChange(internal)
+                        }
+                        showDirectInput = false
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showDirectInput = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+private fun formatCleanEditableNumber(v: Float): String {
+    val formatted = if (kotlin.math.abs(v) >= 100f) "%.1f".format(v) else "%.2f".format(v)
+    return formatted.trimEnd('0').trimEnd('.').ifEmpty { "0" }
 }
 
 @Composable

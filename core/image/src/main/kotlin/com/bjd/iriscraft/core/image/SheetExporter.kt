@@ -858,8 +858,9 @@ object SheetExporter {
         pxPerMm: Float,
         colorMode: OutputColorMode
     ) {
-        val barH = 3.8f * pxPerMm
-        val barY = (paperH - max(4f, marginBottom * 0.45f) - 4f) * pxPerMm
+        val barH = (marginBottom.coerceAtLeast(4f) * 0.36f).coerceIn(1.8f, 3.2f) * pxPerMm
+        val barBottomOffsetMm = max(1.0f, (marginBottom - (barH / pxPerMm)) * 0.5f)
+        val barY = (paperH - barBottomOffsetMm) * pxPerMm - barH
         val swatches = intArrayOf(
             Color.CYAN, Color.MAGENTA, Color.YELLOW, Color.BLACK,
             Color.RED, Color.GREEN, Color.BLUE,

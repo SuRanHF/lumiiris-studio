@@ -67,6 +67,12 @@ fun InspectorPanel(
     val palette = LocalStudioPalette.current
     var sectionTab by remember { mutableIntStateOf(0) } // 0=纸张间距, 1=光学辅线, 2=统计预设
     var newPresetName by remember { mutableStateOf("") }
+    val unitDisplayScale = when (config.displayUnit) {
+        UnitType.MM -> 1f
+        UnitType.CM -> 0.1f
+        UnitType.INCH -> 1f / 25.4f
+        UnitType.PX -> config.dpi / 25.4f
+    }
 
     Column(
         modifier = modifier
@@ -126,6 +132,8 @@ fun InspectorPanel(
                             valueText = UnitConverter.formatValue(config.paperWidthMm, config.displayUnit, config.dpi),
                             value = config.paperWidthMm,
                             valueRange = 50f..450f,
+                            displayScale = unitDisplayScale,
+                            unitSuffix = config.displayUnit.suffix,
                             onValueChange = { w -> onUpdateConfig(false) { it.copy(paperWidthMm = w) } }
                         )
                         StudioSliderRow(
@@ -133,6 +141,8 @@ fun InspectorPanel(
                             valueText = UnitConverter.formatValue(config.paperHeightMm, config.displayUnit, config.dpi),
                             value = config.paperHeightMm,
                             valueRange = 50f..600f,
+                            displayScale = unitDisplayScale,
+                            unitSuffix = config.displayUnit.suffix,
                             onValueChange = { h -> onUpdateConfig(false) { it.copy(paperHeightMm = h) } }
                         )
                     }
@@ -231,6 +241,8 @@ fun InspectorPanel(
                         valueText = UnitConverter.formatValue(config.horizontalGapMm, config.displayUnit, config.dpi),
                         value = config.horizontalGapMm,
                         valueRange = 0f..25f,
+                        displayScale = unitDisplayScale,
+                        unitSuffix = config.displayUnit.suffix,
                         onValueChange = { g -> onUpdateConfig(false) { it.copy(horizontalGapMm = g) } }
                     )
                     StudioSliderRow(
@@ -238,6 +250,8 @@ fun InspectorPanel(
                         valueText = UnitConverter.formatValue(config.verticalGapMm, config.displayUnit, config.dpi),
                         value = config.verticalGapMm,
                         valueRange = 0f..25f,
+                        displayScale = unitDisplayScale,
+                        unitSuffix = config.displayUnit.suffix,
                         onValueChange = { g -> onUpdateConfig(false) { it.copy(verticalGapMm = g) } }
                     )
                     if (config.unitMode == LayoutUnitMode.PAIR) {
@@ -246,6 +260,8 @@ fun InspectorPanel(
                             valueText = UnitConverter.formatValue(config.pairInnerGapMm, config.displayUnit, config.dpi),
                             value = config.pairInnerGapMm,
                             valueRange = 0f..15f,
+                            displayScale = unitDisplayScale,
+                            unitSuffix = config.displayUnit.suffix,
                             onValueChange = { g -> onUpdateConfig(false) { it.copy(pairInnerGapMm = g) } }
                         )
                         StudioSwitchRow(
@@ -256,13 +272,15 @@ fun InspectorPanel(
                     }
 
                     StudioSliderRow(
-                        label = "四边安全边距",
+                        label = "四周安全边距",
                         valueText = UnitConverter.formatValue(config.margins.left, config.displayUnit, config.dpi),
                         value = config.margins.left,
                         valueRange = 0f..30f,
+                        displayScale = unitDisplayScale,
+                        unitSuffix = config.displayUnit.suffix,
                         onValueChange = { m ->
                             onUpdateConfig(false) {
-                                it.copy(margins = it.margins.copy(top = m, left = m, right = m, bottom = maxOf(m, 10f)))
+                                it.copy(margins = it.margins.copy(top = m, bottom = m, left = m, right = m))
                             }
                         }
                     )

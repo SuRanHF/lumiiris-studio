@@ -52,16 +52,11 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         val scale = config.opticalCompensation.effectiveScale()
         val labelExtraH = if (config.guides.labelEnabled) 3.2f else 0f
-        // Avoid double-subtracting margins.bottom and calibrationReserve so bottom rows pack right above the bar
-        val effectiveBottomMargin = max(
-            config.margins.bottom.coerceAtLeast(0f),
-            if (config.guides.colorCalibrationBarEnabled) 8.5f else 0f
-        )
 
         val minX = config.margins.left.coerceAtLeast(0f)
         val minY = config.margins.top.coerceAtLeast(0f)
-        val maxX = (paperW - config.margins.right).coerceAtLeast(minX + 5f)
-        val maxY = (paperH - effectiveBottomMargin).coerceAtLeast(minY + 5f)
+        val maxX = (paperW - config.margins.right.coerceAtLeast(0f)).coerceAtLeast(minX + 5f)
+        val maxY = (paperH - config.margins.bottom.coerceAtLeast(0f)).coerceAtLeast(minY + 5f)
         val usableW = maxX - minX
         val usableH = maxY - minY
 
@@ -761,7 +756,12 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         serial: Int,
         overrideLabel: String? = null
     ) {
-        val label = overrideLabel ?: "${"%.0f".format(asset.targetWidthMm)}mm ${asset.code}"
+        val dShown = if (kotlin.math.abs(asset.nominalDiameterMm - kotlin.math.round(asset.nominalDiameterMm)) < 0.05f) {
+            "${kotlin.math.round(asset.nominalDiameterMm).toInt()}mm"
+        } else {
+            "${"%.1f".format(asset.nominalDiameterMm)}mm"
+        }
+        val label = overrideLabel ?: "$dShown ${asset.code}"
         if (config.unitMode == LayoutUnitMode.SINGLE) {
             target += PlacedEyeItem(
                 instanceId = "p${pageIndex}_${asset.id}_$serial",

@@ -136,7 +136,10 @@ class DefaultPrintLayoutEngineTest {
             val cfg = LayoutConfig(
                 arrangementMode = mode,
                 unitMode = LayoutUnitMode.PAIR,
-                fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+                fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+                horizontalGapMm = 2.5f,
+                verticalGapMm = 2.5f,
+                pairInnerGapMm = 1.5f
             )
             val plan = engine.generatePlan(listOf(asset), cfg)
             val items = plan.pages.single().items
@@ -157,6 +160,7 @@ class DefaultPrintLayoutEngineTest {
         }
         // 16 singles * (10 + 2) gap = 190mm across 198mm usable width -> exactly 16 columns
         val gridCfg = LayoutConfig(
+            margins = com.bjd.iriscraft.core.model.MarginsMm(6f, 6f, 6f, 6f),
             arrangementMode = ArrangementMode.GRID,
             unitMode = LayoutUnitMode.SINGLE,
             fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
@@ -190,7 +194,10 @@ class DefaultPrintLayoutEngineTest {
         val gridCfg = LayoutConfig(
             arrangementMode = ArrangementMode.GRID,
             unitMode = LayoutUnitMode.PAIR,
-            fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            horizontalGapMm = 2.5f,
+            verticalGapMm = 2.5f,
+            pairInnerGapMm = 1.5f
         )
         val gridItems = engine.generatePlan(listOf(pair1, pair2), gridCfg).pages.single().items
         val p1MaxX = gridItems.filter { it.assetId == "p1" }.maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
@@ -330,5 +337,30 @@ class DefaultPrintLayoutEngineTest {
         assertEquals(OutputColorMode.RGB, defaultCfg.colorMode)
         assertEquals(3600, defaultCfg.showcaseConfig.exportWidthPx)
         assertEquals(1.0f, defaultCfg.showcaseConfig.watermarkDensity, 0.001f)
+        // Default margins = 0.8cm (8mm) symmetrically on all 4 sides
+        assertEquals(8f, defaultCfg.margins.top, 0.001f)
+        assertEquals(8f, defaultCfg.margins.bottom, 0.001f)
+        assertEquals(8f, defaultCfg.margins.left, 0.001f)
+        assertEquals(8f, defaultCfg.margins.right, 0.001f)
+        // Default shank spacing = 0.5cm (5mm)
+        assertEquals(5f, defaultCfg.horizontalGapMm, 0.001f)
+        assertEquals(5f, defaultCfg.verticalGapMm, 0.001f)
+        assertEquals(5f, defaultCfg.pairInnerGapMm, 0.001f)
+    }
+
+    @Test
+    fun `top and bottom page margins stay symmetrical even when set to 4mm with labels disabled`() {
+        val asset = sampleAsset(diameterMm = 14f)
+        val cfg = LayoutConfig(
+            margins = com.bjd.iriscraft.core.model.MarginsMm(4f, 4f, 4f, 4f),
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            guides = com.bjd.iriscraft.core.model.PrintGuidesConfig(labelEnabled = false, colorCalibrationBarEnabled = true)
+        )
+        val items = engine.generatePlan(listOf(asset), cfg).pages.single().items
+        val topSpace = items.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
+        val bottomSpace = cfg.effectivePaperHeightMm - items.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
+        assertEquals("Top and bottom page margins must match symmetrically", topSpace, bottomSpace, 0.25f)
     }
 }

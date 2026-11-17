@@ -46,10 +46,10 @@ enum class OutputColorMode(val displayName: String, val subtitle: String) {
 
 @Serializable
 data class MarginsMm(
-    val top: Float = 6f,
+    val top: Float = 8f,
     val bottom: Float = 8f,
-    val left: Float = 6f,
-    val right: Float = 6f
+    val left: Float = 8f,
+    val right: Float = 8f
 )
 
 @Serializable
@@ -138,9 +138,9 @@ data class LayoutConfig(
     val unitMode: LayoutUnitMode = LayoutUnitMode.PAIR,
     val fillStrategy: FillStrategy = FillStrategy.AUTO_FILL_SINGLE,
     val multiColorOrderMode: MultiColorOrderMode = MultiColorOrderMode.GROUPED_BLOCKS,
-    val horizontalGapMm: Float = 2.5f,
-    val verticalGapMm: Float = 2.5f,
-    val pairInnerGapMm: Float = 1.5f,
+    val horizontalGapMm: Float = 5f,
+    val verticalGapMm: Float = 5f,
+    val pairInnerGapMm: Float = 5f,
     val pairRightEyeMirror: Boolean = false,
     val autoMultiPage: Boolean = true,
     val guides: PrintGuidesConfig = PrintGuidesConfig(),
