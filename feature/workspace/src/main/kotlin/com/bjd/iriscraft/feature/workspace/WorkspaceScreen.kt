@@ -115,7 +115,7 @@ fun WorkspaceScreen(
             .background(Color.Transparent)
     ) {
         StudioTopBar(
-            title = "瞳排工坊",
+            title = "璃瞳 · LumiIris",
             subtitle = "${state.config.workMode.displayName} · ${state.plan.statistics.totalActiveItems}颗 / ${state.plan.statistics.pageCount}页",
             actions = {
                 IconButton(onClick = launchImport) {

@@ -93,7 +93,7 @@ data class ShowcaseConfig(
     val showSizeBadge: Boolean = true,
     val headerTitle: String = "BJD 眼珠色卡图鉴",
     val subtitle: String = "高透树脂 / 玻璃眼通用参考",
-    val watermarkText: String = "@IrisCraft Studio",
+    val watermarkText: String = "@璃瞳 LumiIris",
     val watermarkEnabled: Boolean = true,
     val watermarkOpacity: Float = 0.28f,
     val watermarkPosition: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,

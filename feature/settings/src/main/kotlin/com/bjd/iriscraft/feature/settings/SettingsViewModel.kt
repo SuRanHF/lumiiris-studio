@@ -229,7 +229,7 @@ class SettingsViewModel(
             context = appContext,
             payload = PushPayload(
                 messageId = "demo_${System.currentTimeMillis()}",
-                title = "瞳排工坊 · 远端推送通道测试",
+                title = "璃瞳 · 远端推送通道测试",
                 body = "系统级通知栏通道运行正常，后续开通阿里云移动推送后将直接复用此通道。",
                 channel = PushChannelType.NOTICES,
                 receivedAtEpochMs = System.currentTimeMillis()

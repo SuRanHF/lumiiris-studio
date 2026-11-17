@@ -47,7 +47,7 @@ data class ExportResultFeedback(
 
 data class WorkspaceUiState(
     val projectId: String = "default_project",
-    val projectName: String = "未命名 BJD 眼珠工程",
+    val projectName: String = "未命名璃瞳工程",
     val config: LayoutConfig = LayoutConfig(),
     val assets: List<EyeAsset> = emptyList(),
     val selectedAssetId: String? = null,

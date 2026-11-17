@@ -44,7 +44,7 @@ class UpdateManager(
         info: AppVersionInfo,
         onProgress: (Float) -> Unit
     ): Result<File> {
-        val outFile = File(context.cacheDir, "updates/IrisCraft-v${info.versionName}.apk")
+        val outFile = File(context.cacheDir, "updates/LumiIris-v${info.versionName}.apk")
         return apiClient.downloadFile(
             url = info.apkUrl,
             destFile = outFile,
