@@ -69,8 +69,8 @@ fun QuickImportConfirmDialog(
     val palette = LocalStudioPalette.current
     var diameterMm by remember(asset) { mutableFloatStateOf(asset.targetWidthMm) }
     var irisRatio by remember(asset) { mutableFloatStateOf(asset.irisRatio) }
-    var fillStrategy by remember(isOnlyAsset, currentConfig) {
-        mutableStateOf(if (isOnlyAsset) FillStrategy.AUTO_FILL_SINGLE else currentConfig.fillStrategy)
+    var fillStrategy by remember(currentConfig) {
+        mutableStateOf(currentConfig.fillStrategy)
     }
     var desiredCount by remember(asset) { mutableIntStateOf(asset.desiredCount) }
     var unitMode by remember(currentConfig) { mutableStateOf(currentConfig.unitMode) }
@@ -138,7 +138,7 @@ fun QuickImportConfirmDialog(
                     options = FillStrategy.entries,
                     selected = fillStrategy,
                     labelOf = {
-                        if (it == FillStrategy.AUTO_FILL_SINGLE) "单款铺满整页" else "指定数量排布"
+                        if (it == FillStrategy.AUTO_FILL_SINGLE) "铺满整页（默认）" else "指定数量排布"
                     },
                     onSelect = { fillStrategy = it }
                 )

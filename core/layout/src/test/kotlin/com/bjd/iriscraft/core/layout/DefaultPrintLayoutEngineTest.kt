@@ -99,4 +99,29 @@ class DefaultPrintLayoutEngineTest {
         assertEquals(1, singlePagePlan.pages.size)
         assertTrue(singlePagePlan.statistics.overflowCount > 0)
     }
+
+    @Test
+    fun `auto fill with multiple pair assets fills whole A4 sheet alternating pairs`() {
+        val pair1 = sampleAsset(id = "p1", diameterMm = 14f).copy(
+            code = "#01",
+            pairedRightBitmapPath = "/tmp/sample_p1_r.png"
+        )
+        val pair2 = sampleAsset(id = "p2", diameterMm = 14f).copy(
+            code = "#02",
+            pairedRightBitmapPath = "/tmp/sample_p2_r.png"
+        )
+        val config = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            pairRightEyeMirror = true
+        )
+        val plan = engine.generatePlan(listOf(pair1, pair2), config)
+        val items = plan.pages.single().items
+        // Should fill full A4 sheet (far more than 8 items) cycling p1 and p2 pairs
+        assertTrue(items.size > 40)
+        assertTrue(items.any { it.assetId == "p1" })
+        assertTrue(items.any { it.assetId == "p2" })
+        // Paired L+R assets must not force synthetic mirroring over artist's right bitmap
+        assertTrue(items.none { it.mirrorHorizontal })
+    }
 }

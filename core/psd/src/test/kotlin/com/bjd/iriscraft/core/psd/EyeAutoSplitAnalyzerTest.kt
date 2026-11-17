@@ -97,6 +97,39 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(EyeSheetTopology.TWO_PAIRS_DISTINCT, plan.topology)
         assertEquals(4, plan.regions.size)
         assertEquals(listOf(0, 2), plan.recommendedIndices)
+        assertEquals(listOf(0 to 1, 2 to 3), plan.pairGroups)
+        assertEquals(listOf(0 to 1, 2 to 3), plan.dedupedPairGroups)
+    }
+
+    @Test
+    fun `pre segmented 4 layers group two by two into 1 deduped pair or 2 distinct pairs`() {
+        fun singleEyeRaster(irisColor: Int, highlightLeft: Boolean): DecodedRaster {
+            val px = IntArray(160 * 160) { 0xFFFFFFFF.toInt() }
+            drawSyntheticEye(px, 160, cx = 80, cy = 80, radius = 64, irisColor = irisColor, highlightLeft = highlightLeft)
+            return DecodedRaster(160, 160, px)
+        }
+        // Same pair repeated across 4 layers
+        val dupLayers = listOf(
+            singleEyeRaster(0xFF1565C0.toInt(), true),
+            singleEyeRaster(0xFF1565C0.toInt(), false),
+            singleEyeRaster(0xFF1565C0.toInt(), true),
+            singleEyeRaster(0xFF1565C0.toInt(), false)
+        )
+        val dupPlan = analyzer.analyzePreSegmentedRasters(dupLayers)
+        assertEquals(EyeSheetTopology.TWO_PAIRS_IDENTICAL, dupPlan.topology)
+        assertEquals(listOf(0 to 1, 2 to 3), dupPlan.pairGroups)
+        assertEquals(listOf(0 to 1), dupPlan.dedupedPairGroups)
+
+        // Two distinct colorway pairs across 4 layers
+        val distinctLayers = listOf(
+            singleEyeRaster(0xFF1565C0.toInt(), true),
+            singleEyeRaster(0xFF1565C0.toInt(), false),
+            singleEyeRaster(0xFFD81B60.toInt(), true),
+            singleEyeRaster(0xFFD81B60.toInt(), false)
+        )
+        val distinctPlan = analyzer.analyzePreSegmentedRasters(distinctLayers)
+        assertEquals(EyeSheetTopology.TWO_PAIRS_DISTINCT, distinctPlan.topology)
+        assertEquals(listOf(0 to 1, 2 to 3), distinctPlan.dedupedPairGroups)
     }
 
     @Test

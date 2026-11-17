@@ -16,7 +16,10 @@ import kotlin.math.min
 data class SplitEyeGroupResult(
     val groupId: String,
     val name: String,
-    val bitmap: Bitmap
+    val bitmap: Bitmap,
+    val boundsCenterX: Float = 0f,
+    val boundsCenterY: Float = 0f,
+    val boundsHeight: Float = 0f
 )
 
 data class BitmapMultiEyeAnalysis(
@@ -107,6 +110,25 @@ class PsdAndroidDecoder(
             emptyList()
         }
         BitmapMultiEyeAnalysis(plan = plan, crops = crops)
+    }
+
+    suspend fun analyzePreSegmentedBitmaps(bitmaps: List<Bitmap>): EyeAutoSplitPlan = withContext(Dispatchers.IO) {
+        val rasters = bitmaps.map { bmp ->
+            val dim = 96
+            val scale = min(1f, dim.toFloat() / max(bmp.width, bmp.height).coerceAtLeast(1).toFloat())
+            val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+            val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+            val proxy = if (w == bmp.width && h == bmp.height && bmp.config == Bitmap.Config.ARGB_8888) {
+                bmp
+            } else {
+                Bitmap.createScaledBitmap(bmp, w, h, true)
+            }
+            val pixels = IntArray(w * h)
+            proxy.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (proxy !== bmp) proxy.recycle()
+            DecodedRaster(w, h, pixels)
+        }
+        autoSplitter.analyzePreSegmentedRasters(rasters)
     }
 
     suspend fun parseMetadata(file: File): ParsedPsdDocument =
@@ -205,7 +227,8 @@ class PsdAndroidDecoder(
                 }
                 if (children.isEmpty()) continue
                 val cropped = renderAndCropTightStreaming(psdFile, doc, children, maxItemDimension) ?: continue
-                results += SplitEyeGroupResult(gid, group.node.name, cropped)
+                val (cx, cy, bh) = computeBoundsCenter(children)
+                results += SplitEyeGroupResult(gid, group.node.name, cropped, cx, cy, bh)
             }
         }
 
@@ -216,10 +239,28 @@ class PsdAndroidDecoder(
             val lid = layer.node.id
             if (selectedGroupOrLayerIds != null && lid !in selectedGroupOrLayerIds) continue
             val cropped = renderAndCropTightStreaming(psdFile, doc, listOf(layer), maxItemDimension) ?: continue
-            results += SplitEyeGroupResult(lid, layer.node.name, cropped)
+            val (cx, cy, bh) = computeBoundsCenter(listOf(layer))
+            results += SplitEyeGroupResult(lid, layer.node.name, cropped, cx, cy, bh)
         }
 
         results
+    }
+
+    private fun computeBoundsCenter(layers: List<ParsedPsdLayer>): Triple<Float, Float, Float> {
+        var minL = Int.MAX_VALUE
+        var minT = Int.MAX_VALUE
+        var maxR = Int.MIN_VALUE
+        var maxB = Int.MIN_VALUE
+        for (l in layers) {
+            if (!l.node.visible || l.channelSlices.isEmpty()) continue
+            if (l.node.boundsRight <= l.node.boundsLeft || l.node.boundsBottom <= l.node.boundsTop) continue
+            minL = min(minL, l.node.boundsLeft)
+            minT = min(minT, l.node.boundsTop)
+            maxR = max(maxR, l.node.boundsRight)
+            maxB = max(maxB, l.node.boundsBottom)
+        }
+        if (minL >= maxR || minT >= maxB) return Triple(0f, 0f, 0f)
+        return Triple((minL + maxR) * 0.5f, (minT + maxB) * 0.5f, (maxB - minT).toFloat())
     }
 
     private fun isDescendantOf(

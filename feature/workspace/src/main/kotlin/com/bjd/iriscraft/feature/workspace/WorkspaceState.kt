@@ -29,7 +29,7 @@ data class DetectedEyeCandidate(
 data class PendingMultiEyeSplit(
     val sourceFileName: String,
     val sourceType: EyeSourceType,
-    val unsplitFullFile: File,
+    val unsplitFullFile: File?,
     val unsplitWidthPx: Int,
     val unsplitHeightPx: Int,
     val psdSourcePath: String?,

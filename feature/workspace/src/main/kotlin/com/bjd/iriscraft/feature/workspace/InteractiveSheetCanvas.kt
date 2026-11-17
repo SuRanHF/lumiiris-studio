@@ -147,23 +147,29 @@ fun InteractiveSheetCanvas(
         val activeKeys = HashSet<String>()
         withContext(Dispatchers.IO) {
             for (asset in assets) {
-                val key = "${asset.id}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
-                activeKeys += key
-                if (!bitmapCache.containsKey(key)) {
-                    val raw = BitmapFactory.decodeFile(asset.localBitmapPath)
-                    if (raw != null) {
-                        val processed = EyeBitmapProcessor.processAssetBitmap(raw, asset, context)
-                        raw.recycle()
-                        val scaled = Bitmap.createScaledBitmap(
-                            processed,
-                            processed.width.coerceAtMost(512),
-                            processed.height.coerceAtMost(512),
-                            true
-                        )
-                        if (scaled != processed) processed.recycle()
-                        val imgBmp = scaled.asImageBitmap()
-                        withContext(Dispatchers.Main) {
-                            bitmapCache[key] = imgBmp
+                val sidePairs = buildList {
+                    add("L" to asset.localBitmapPath)
+                    asset.pairedRightBitmapPath?.let { add("R" to it) }
+                }
+                for ((sideTag, filePath) in sidePairs) {
+                    val key = "${asset.id}_${sideTag}_${filePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
+                    activeKeys += key
+                    if (!bitmapCache.containsKey(key)) {
+                        val raw = BitmapFactory.decodeFile(filePath)
+                        if (raw != null) {
+                            val processed = EyeBitmapProcessor.processAssetBitmap(raw, asset, context)
+                            raw.recycle()
+                            val scaled = Bitmap.createScaledBitmap(
+                                processed,
+                                processed.width.coerceAtMost(512),
+                                processed.height.coerceAtMost(512),
+                                true
+                            )
+                            if (scaled != processed) processed.recycle()
+                            val imgBmp = scaled.asImageBitmap()
+                            withContext(Dispatchers.Main) {
+                                bitmapCache[key] = imgBmp
+                            }
                         }
                     }
                 }
@@ -522,7 +528,10 @@ fun InteractiveSheetCanvas(
                     continue
                 }
 
-                val key = "${asset.id}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
+                val useRight = item.isRightEyeInPair && asset.isPairedAsset
+                val sideTag = if (useRight) "R" else "L"
+                val sidePath = asset.bitmapPathFor(item.isRightEyeInPair)
+                val key = "${asset.id}_${sideTag}_${sidePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}"
                 val bmp = bitmapCache[key]
 
                 if (bmp != null) {

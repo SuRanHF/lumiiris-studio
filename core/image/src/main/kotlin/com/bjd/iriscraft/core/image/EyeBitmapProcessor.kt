@@ -231,6 +231,7 @@ object EyeBitmapProcessor {
         customCount: Int = 6
     ): List<EyeAsset> = withContext(Dispatchers.IO) {
         val baseBitmap = BitmapFactory.decodeFile(baseAsset.localBitmapPath) ?: return@withContext emptyList()
+        val rightBitmap = baseAsset.pairedRightBitmapPath?.let { BitmapFactory.decodeFile(it) }
         val specs = if (useCuratedPalette) {
             CuratedBjdColorVariants.presets.take(customCount.coerceIn(1, CuratedBjdColorVariants.presets.size))
         } else {
@@ -268,14 +269,26 @@ object EyeBitmapProcessor {
             ImageImportHelper.saveBitmapAsPng(rendered, outFile)
             rendered.recycle()
 
+            val rightPath = if (rightBitmap != null) {
+                val renderedR = processAssetBitmap(rightBitmap, variantAsset)
+                val outFileR = File(outputDir, "${variantAsset.id}_r.png")
+                ImageImportHelper.saveBitmapAsPng(renderedR, outFileR)
+                renderedR.recycle()
+                outFileR.absolutePath
+            } else {
+                null
+            }
+
             // Store clean baked PNG with identity ColorAdjustment so downstream doesn't double-apply
             results += variantAsset.copy(
                 localBitmapPath = outFile.absolutePath,
+                pairedRightBitmapPath = rightPath,
                 colorAdjustment = ColorAdjustment()
             )
         }
 
         baseBitmap.recycle()
+        rightBitmap?.recycle()
         results
     }
 

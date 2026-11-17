@@ -39,6 +39,8 @@ data class EyeAutoSplitPlan(
     val recommendedIndices: List<Int>,
     val pairRepresentativeIndices: List<Int>,
     val allIndices: List<Int>,
+    val pairGroups: List<Pair<Int, Int>> = emptyList(),
+    val dedupedPairGroups: List<Pair<Int, Int>> = emptyList(),
     val summaryTitle: String,
     val summaryDetail: String
 )
@@ -200,6 +202,57 @@ class EyeAutoSplitAnalyzer {
             System.arraycopy(source.argbPixels, srcOff, out, y * cw, copyCount)
         }
         return DecodedRaster(width = cw, height = ch, argbPixels = out)
+    }
+
+    /**
+     * Analyzes already-separated layer bitmaps (from Mode C batch split) in reading order
+     * so 2 or 4 individual PSD layers are still grouped two-by-two (两两成对) and deduplicated.
+     */
+    fun analyzePreSegmentedRasters(rasters: List<DecodedRaster>): EyeAutoSplitPlan {
+        if (rasters.isEmpty()) return singleOrEmptyPlan(1, 1, emptyList())
+        val regions = rasters.mapIndexed { idx, r ->
+            val side = min(r.width, r.height).coerceAtLeast(1)
+            DetectedEyeRegion(
+                index = idx,
+                boundsLeft = 0,
+                boundsTop = 0,
+                boundsRight = r.width,
+                boundsBottom = r.height,
+                cropLeft = 0,
+                cropTop = 0,
+                cropSize = side,
+                centerX = r.width * 0.5f,
+                centerY = r.height * 0.5f,
+                areaPixels = r.width * r.height,
+                rowIndex = idx / 2,
+                colIndex = idx % 2
+            )
+        }
+        val fps = rasters.map { raster ->
+            val hasAlpha = raster.argbPixels.any { ((it ushr 24) and 0xFF) < 32 }
+            val (bgR, bgG, bgB) = if (hasAlpha) {
+                Triple(255, 255, 255)
+            } else {
+                estimateBorderBgColor(raster.argbPixels, raster.width, raster.height)
+            }
+            val reg = DetectedEyeRegion(
+                index = 0,
+                boundsLeft = 0,
+                boundsTop = 0,
+                boundsRight = raster.width,
+                boundsBottom = raster.height,
+                cropLeft = 0,
+                cropTop = 0,
+                cropSize = min(raster.width, raster.height),
+                centerX = raster.width * 0.5f,
+                centerY = raster.height * 0.5f,
+                areaPixels = raster.width * raster.height,
+                rowIndex = 0,
+                colIndex = 0
+            )
+            buildFingerprint(raster, reg, hasAlpha, bgR, bgG, bgB)
+        }
+        return buildSplitPlan(rasters[0].width, rasters[0].height, regions, fps)
     }
 
     private fun estimateBorderBgColor(proxyPixels: IntArray, pw: Int, ph: Int): Triple<Int, Int, Int> {
@@ -602,6 +655,12 @@ class EyeAutoSplitAnalyzer {
         return kept
     }
 
+    private fun isSamePairDesign(fps: List<RegionFingerprint>, pA: Pair<Int, Int>, pB: Pair<Int, Int>): Boolean {
+        val direct = isSameEyeDesign(fps, pA.first, pB.first) && isSameEyeDesign(fps, pA.second, pB.second)
+        val crossed = isSameEyeDesign(fps, pA.first, pB.second) && isSameEyeDesign(fps, pA.second, pB.first)
+        return direct || crossed
+    }
+
     private fun buildSplitPlan(
         srcW: Int,
         srcH: Int,
@@ -613,6 +672,7 @@ class EyeAutoSplitAnalyzer {
             0, 1 -> singleOrEmptyPlan(srcW, srcH, regions)
             2 -> {
                 val symmetric = isSameEyeDesign(fps, 0, 1)
+                val pairs = listOf(0 to 1)
                 if (symmetric) {
                     EyeAutoSplitPlan(
                         sourceWidth = srcW,
@@ -622,8 +682,10 @@ class EyeAutoSplitAnalyzer {
                         recommendedIndices = listOf(0),
                         pairRepresentativeIndices = listOf(0, 1),
                         allIndices = all,
+                        pairGroups = pairs,
+                        dedupedPairGroups = pairs,
                         summaryTitle = "检测到 1 对（2 颗）同款眼珠",
-                        summaryDetail = "两颗为对称同款，推荐提取 1 颗纯净基准瞳（成对排版自动镜像成对），避免两颗挤入同一个圆框。"
+                        summaryDetail = "自动按【左+右成对】绑定为 1 对，铺满整页排布时左右两眼始终两两相伴。"
                     )
                 } else {
                     EyeAutoSplitPlan(
@@ -634,25 +696,22 @@ class EyeAutoSplitAnalyzer {
                         recommendedIndices = listOf(0, 1),
                         pairRepresentativeIndices = listOf(0, 1),
                         allIndices = all,
-                        summaryTitle = "检测到 1 对（2 颗）异色/差异眼珠",
-                        summaryDetail = "左眼与右眼高光或虹膜存在差异，推荐切分为左+右 2 颗独立素材再排版。"
+                        pairGroups = pairs,
+                        dedupedPairGroups = pairs,
+                        summaryTitle = "检测到 1 对（2 颗）左/右独立高光对眼",
+                        summaryDetail = "自动将左眼与右眼绑定为 1 对（保留各自高光细节，铺满整页两两成对印刷）。"
                     )
                 }
             }
             4 -> {
-                // Pair 1 = (0, 1), Pair 2 = (2, 3) (supports both 2x2 grid and 1x4 horizontal/vertical strip)
-                val pair1MatchesPair2Direct = isSameEyeDesign(fps, 0, 2) && isSameEyeDesign(fps, 1, 3)
-                val pair1MatchesPair2Cross = isSameEyeDesign(fps, 0, 3) && isSameEyeDesign(fps, 1, 2)
-                val pairsIdentical = pair1MatchesPair2Direct || pair1MatchesPair2Cross
+                // Pair 1 = (0, 1), Pair 2 = (2, 3) (supports both 2x2 grid and 1x4 strip)
+                val pairs = listOf(0 to 1, 2 to 3)
+                val pairsIdentical = isSamePairDesign(fps, pairs[0], pairs[1])
 
                 if (pairsIdentical) {
                     val leftRightSymmetric = isSameEyeDesign(fps, 0, 1)
                     val rec = if (leftRightSymmetric) listOf(0) else listOf(0, 1)
-                    val detail = if (leftRightSymmetric) {
-                        "检测到两对完全同款（共 4 颗），已智能去重折合为 1 对（提取 1 颗高清基准图，成对排版自动输出一对）。如需分别调控左右高光，也可提取第 1 对 [左+右]。"
-                    } else {
-                        "检测到两对重复的异色/定向对眼（共 4 颗），已自动去重折合为第 1 对（左+右 2 颗），省去重复废片。"
-                    }
+                    val detail = "检测到 2 对重复对眼（#1+#2 与 #3+#4 同款），推荐去重折合为 1 对（左+右成对铺满整页）；亦可保留 2 对各自两两成对。"
                     EyeAutoSplitPlan(
                         sourceWidth = srcW,
                         sourceHeight = srcH,
@@ -661,7 +720,9 @@ class EyeAutoSplitAnalyzer {
                         recommendedIndices = rec,
                         pairRepresentativeIndices = listOf(0, 1),
                         allIndices = all,
-                        summaryTitle = "检测到 2 对（4 颗）重复眼珠 · 已自动变成 1 对",
+                        pairGroups = pairs,
+                        dedupedPairGroups = listOf(0 to 1),
+                        summaryTitle = "检测到 2 对（4 颗）重复眼珠 · 已去重折合为 1 对",
                         summaryDetail = detail
                     )
                 } else {
@@ -676,13 +737,24 @@ class EyeAutoSplitAnalyzer {
                         recommendedIndices = rec,
                         pairRepresentativeIndices = listOf(0, 1),
                         allIndices = all,
-                        summaryTitle = "检测到 2 对（4 颗）不同款式瞳孔",
-                        summaryDetail = "第 1 对与第 2 对配色不同，已自动对每对去重提取代表单瞳（推荐保留 ${rec.size} 款，亦可展开保留第 1 对或全部 4 颗）。"
+                        pairGroups = pairs,
+                        dedupedPairGroups = pairs,
+                        summaryTitle = "检测到 2 对（4 颗）眼珠 · 已自动两两成对",
+                        summaryDetail = "已按行分组绑定为第 1 对（#1+#2）与第 2 对（#3+#4），两两成对并默认铺满整页。"
                     )
                 }
             }
             else -> {
                 val rec = greedyDeduplicate(all, fps)
+                val pairs = if (regions.size >= 2 && regions.size % 2 == 0) {
+                    (0 until regions.size step 2).map { it to (it + 1) }
+                } else emptyList()
+                val dedupedPairs = ArrayList<Pair<Int, Int>>()
+                for (p in pairs) {
+                    if (dedupedPairs.none { existing -> isSamePairDesign(fps, existing, p) }) {
+                        dedupedPairs.add(p)
+                    }
+                }
                 EyeAutoSplitPlan(
                     sourceWidth = srcW,
                     sourceHeight = srcH,
@@ -691,8 +763,18 @@ class EyeAutoSplitAnalyzer {
                     recommendedIndices = rec,
                     pairRepresentativeIndices = if (regions.size >= 2) listOf(0, 1) else rec,
                     allIndices = all,
-                    summaryTitle = "检测到 ${regions.size} 颗独立眼珠",
-                    summaryDetail = "已按视觉特征智能去重为 ${rec.size} 款独立眼珠，也可全部拆开导入。"
+                    pairGroups = pairs,
+                    dedupedPairGroups = dedupedPairs,
+                    summaryTitle = if (pairs.isNotEmpty()) {
+                        "检测到 ${pairs.size} 对（${regions.size} 颗）眼珠"
+                    } else {
+                        "检测到 ${regions.size} 颗独立眼珠"
+                    },
+                    summaryDetail = if (dedupedPairs.isNotEmpty()) {
+                        "可一键按两两成对导入 ${dedupedPairs.size} 对（去重重复对），或单独拆为 ${rec.size} 款独立单瞳。"
+                    } else {
+                        "已按视觉特征智能去重为 ${rec.size} 款独立眼珠，也可全部拆开导入。"
+                    }
                 )
             }
         }

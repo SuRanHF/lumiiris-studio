@@ -35,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -49,35 +48,38 @@ import com.bjd.iriscraft.core.psd.EyeSheetTopology
 
 /**
  * Interactive confirmation dialog displayed when an imported PSD/image contains 2 or 4+ eyes.
- * Shows cropped eye candidates and lets the user apply smart pair deduplication (e.g. 2 pairs -> 1 pair)
- * or pick any custom subset with 1 tap.
+ * Displays grouped Left+Right pairs (两两成对) by default so 2-pair PSD sheets never fragment
+ * into 4 unrelated single items unless manually chosen.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiEyeSplitDialog(
     split: PendingMultiEyeSplit,
     onDismissKeepUnsplit: () -> Unit,
+    onApplyPairs: (pairs: List<Pair<Int, Int>>) -> Unit,
     onApplySelection: (indices: List<Int>, forcePairModeIfSingle: Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
     val context = LocalContext.current
     val plan = split.plan
 
+    val dedupedPairs = plan.dedupedPairGroups
+    val allPairs = plan.pairGroups
+    val hasPairs = dedupedPairs.isNotEmpty()
+
     var selectedSet by remember(split) {
         mutableStateOf(plan.recommendedIndices.toSet())
     }
 
     val primaryButtonText = when {
-        plan.topology == EyeSheetTopology.TWO_PAIRS_IDENTICAL && plan.recommendedIndices.size == 1 ->
-            "变成 1 对纯净眼珠 (去重提取 · 推荐)"
-        plan.topology == EyeSheetTopology.TWO_PAIRS_IDENTICAL && plan.recommendedIndices.size == 2 ->
-            "保留第 1 对 · 左+右 2 颗 (推荐)"
-        plan.topology == EyeSheetTopology.TWO_PAIRS_DISTINCT ->
-            "去重提取 ${plan.recommendedIndices.size} 款配色 (推荐)"
-        plan.topology == EyeSheetTopology.ONE_PAIR_SYMMETRIC ->
-            "提取纯净单瞳 · 成对排布 (推荐)"
-        plan.topology == EyeSheetTopology.ONE_PAIR_ASYMMETRIC ->
-            "拆分为左+右 2 颗导入 (推荐)"
+        hasPairs && plan.topology == EyeSheetTopology.TWO_PAIRS_IDENTICAL ->
+            "去重保留 1 对 [左+右] 铺满整页 (推荐)"
+        hasPairs && plan.topology == EyeSheetTopology.TWO_PAIRS_DISTINCT ->
+            "按两两成对导入 ${dedupedPairs.size} 对 铺满整页 (推荐)"
+        hasPairs && (plan.topology == EyeSheetTopology.ONE_PAIR_SYMMETRIC || plan.topology == EyeSheetTopology.ONE_PAIR_ASYMMETRIC) ->
+            "按左+右成对导入 1 对 铺满整页 (推荐)"
+        hasPairs ->
+            "按两两成对导入 ${dedupedPairs.size} 对 (推荐)"
         else ->
             "智能去重导入 (${plan.recommendedIndices.size} 颗 · 推荐)"
     }
@@ -107,16 +109,99 @@ fun MultiEyeSplitDialog(
                     color = palette.textSecondary
                 )
 
+                // Visual Pair Groupings (两两成对视图)
+                if (allPairs.isNotEmpty()) {
+                    Text(
+                        "识别到的两两成对分组：",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        allPairs.forEachIndexed { pairIdx, (lIdx, rIdx) ->
+                            val candL = split.candidates.getOrNull(lIdx)
+                            val candR = split.candidates.getOrNull(rIdx)
+                            if (candL != null && candR != null) {
+                                val isRecPair = (lIdx to rIdx) in dedupedPairs
+                                val reqL = remember(candL.cropFile) {
+                                    ImageRequest.Builder(context).data(candL.cropFile).size(128).build()
+                                }
+                                val reqR = remember(candR.cropFile) {
+                                    ImageRequest.Builder(context).data(candR.cropFile).size(128).build()
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isRecPair) palette.primary.copy(alpha = 0.10f) else palette.cardBackground,
+                                    border = BorderStroke(
+                                        width = if (isRecPair) 1.5.dp else 1.dp,
+                                        color = if (isRecPair) palette.primary else palette.divider
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        AsyncImage(
+                                            model = reqL,
+                                            contentDescription = "左眼 #${lIdx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(38.dp).clip(CircleShape)
+                                        )
+                                        AsyncImage(
+                                            model = reqR,
+                                            contentDescription = "右眼 #${rIdx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(38.dp).clip(CircleShape)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "第 ${pairIdx + 1} 对（#${lIdx + 1} 左 + #${rIdx + 1} 右）",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textPrimary
+                                            )
+                                            Text(
+                                                if (isRecPair) "推荐保留此对（成对印刷互不拆散）" else "与第 1 对同款，已自动去重折叠",
+                                                fontSize = 10.sp,
+                                                color = if (isRecPair) palette.primary else palette.textSecondary
+                                            )
+                                        }
+                                        if (isRecPair) {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = "保留此对",
+                                                tint = palette.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Secondary row when 2 pairs duplicate -> let user still keep all pairs two-by-two if desired
+                if (allPairs.size > dedupedPairs.size && allPairs.size >= 2) {
+                    OutlinedButton(
+                        onClick = { onApplyPairs(allPairs) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("保留全部 ${allPairs.size} 对（两两成对导入，不去重）", fontSize = 12.sp)
+                    }
+                }
+
                 Text(
-                    "已智能定位切分候选（点击圆圈可自选保留）：",
+                    "或点击单颗候选手动微调导入：",
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary
+                    color = palette.textSecondary
                 )
 
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     for (cand in split.candidates) {
@@ -124,14 +209,14 @@ fun MultiEyeSplitDialog(
                         val imageReq = remember(cand.cropFile) {
                             ImageRequest.Builder(context)
                                 .data(cand.cropFile)
-                                .size(192)
+                                .size(144)
                                 .build()
                         }
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) palette.primary.copy(alpha = 0.12f) else palette.cardBackground,
                             border = BorderStroke(
-                                width = if (isSelected) 2.dp else 1.dp,
+                                width = if (isSelected) 1.5.dp else 1.dp,
                                 color = if (isSelected) palette.primary else palette.divider
                             ),
                             modifier = Modifier.clickable {
@@ -141,30 +226,28 @@ fun MultiEyeSplitDialog(
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(8.dp)
+                                modifier = Modifier.padding(6.dp)
                             ) {
                                 Box(contentAlignment = Alignment.TopEnd) {
                                     AsyncImage(
                                         model = imageReq,
                                         contentDescription = "眼珠 #${cand.index + 1}",
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(62.dp)
-                                            .clip(CircleShape)
+                                        modifier = Modifier.size(48.dp).clip(CircleShape)
                                     )
                                     if (isSelected) {
                                         Icon(
                                             Icons.Rounded.CheckCircle,
                                             contentDescription = "已选中",
                                             tint = palette.primary,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "#${cand.index + 1} ${if (cand.isRecommended) "·推荐" else ""}",
-                                    fontSize = 11.sp,
+                                    text = "#${cand.index + 1}",
+                                    fontSize = 10.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (isSelected) palette.primary else palette.textSecondary
                                 )
@@ -173,42 +256,21 @@ fun MultiEyeSplitDialog(
                     }
                 }
 
-                // Quick action chips row for common 4-eye / 2-eye choices
-                if (plan.regions.size >= 2) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (plan.regions.size >= 4 && plan.recommendedIndices.size == 1 && plan.pairRepresentativeIndices.size == 2) {
-                            OutlinedButton(
-                                onClick = {
-                                    onApplySelection(plan.pairRepresentativeIndices, false)
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("保留第1对 (2颗)", fontSize = 11.sp, maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onApplySelection(plan.allIndices, false)
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("全部拆为 ${plan.regions.size} 颗", fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
-                }
-
-                if (selectedSet.sorted() != plan.recommendedIndices) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     OutlinedButton(
-                        onClick = {
-                            val chosen = selectedSet.sorted()
-                            onApplySelection(chosen, chosen.size == 1)
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = { onApplySelection(selectedSet.sorted(), selectedSet.size == 1) },
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("按自选导入 (${selectedSet.size} 颗)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("自选 (${selectedSet.size} 颗)", fontSize = 11.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { onApplySelection(plan.allIndices, false) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("全部拆为单颗 (${plan.regions.size})", fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
@@ -217,13 +279,17 @@ fun MultiEyeSplitDialog(
             StudioPrimaryButton(
                 text = primaryButtonText,
                 onClick = {
-                    onApplySelection(plan.recommendedIndices, plan.recommendedIndices.size == 1)
+                    if (hasPairs) {
+                        onApplyPairs(dedupedPairs)
+                    } else {
+                        onApplySelection(plan.recommendedIndices, plan.recommendedIndices.size == 1)
+                    }
                 }
             )
         },
         dismissButton = {
             TextButton(onClick = onDismissKeepUnsplit) {
-                Text("保持整图不切")
+                Text(if (split.unsplitFullFile != null) "保持整图不切" else "取消")
             }
         }
     )

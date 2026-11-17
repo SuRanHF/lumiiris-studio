@@ -61,6 +61,7 @@ data class EyeAsset(
     val code: String = "#01",
     val sourceType: EyeSourceType = EyeSourceType.IMAGE,
     val localBitmapPath: String,
+    val pairedRightBitmapPath: String? = null,
     val psdSourcePath: String? = null,
     val psdGroupId: String? = null,
     val psdLayers: List<PsdLayerNode> = emptyList(),
@@ -77,7 +78,13 @@ data class EyeAsset(
     val whiteBgRemoval: WhiteBgRemovalConfig = WhiteBgRemovalConfig(),
     val circularCrop: Boolean = true,
     val overlay: OverlayConfig = OverlayConfig()
-)
+) {
+    val isPairedAsset: Boolean
+        get() = !pairedRightBitmapPath.isNullOrBlank()
+
+    fun bitmapPathFor(isRightEyeInPair: Boolean): String =
+        if (isRightEyeInPair && !pairedRightBitmapPath.isNullOrBlank()) pairedRightBitmapPath else localBitmapPath
+}
 
 @Serializable
 data class ColorVariantPreset(

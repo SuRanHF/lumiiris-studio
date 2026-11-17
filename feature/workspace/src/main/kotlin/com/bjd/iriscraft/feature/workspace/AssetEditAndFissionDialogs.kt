@@ -42,7 +42,8 @@ fun AssetDetailAndFissionDialog(
     asset: EyeAsset,
     onDismiss: () -> Unit,
     onApplyAssetEdit: (EyeAsset) -> Unit,
-    onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit
+    onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit,
+    onDeleteAsset: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalStudioPalette.current
@@ -263,7 +264,12 @@ fun AssetDetailAndFissionDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            Row {
+                TextButton(onClick = onDeleteAsset) {
+                    Text("删除此眼珠", color = androidx.compose.ui.graphics.Color(0xFFEF4444))
+                }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
         }
     )
 }

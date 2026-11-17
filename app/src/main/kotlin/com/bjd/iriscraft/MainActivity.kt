@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -55,8 +56,8 @@ class MainActivity : ComponentActivity() {
         val container = (application as IrisCraftApplication).container
 
         setContent {
-            val prefs by container.prefsStore.preferences.collectAsStateWithLifecycle(
-                initialValue = com.bjd.iriscraft.core.model.AppPreferencesModel()
+            val prefsOrNull by container.prefsStore.preferences.collectAsStateWithLifecycle(
+                initialValue = null
             )
             val glassSuspension = remember { GlassSuspensionController() }
 
@@ -88,17 +89,20 @@ class MainActivity : ComponentActivity() {
                 }
             )
 
-            StudioThemeWrapper(
-                uiStyle = prefs.uiStyle,
-                colorMode = prefs.colorMode,
-                glassSuspension = glassSuspension
-            ) {
-                MainShell(
-                    workspaceVm = workspaceVm,
-                    settingsVm = settingsVm,
-                    autoCheckOnLaunch = prefs.autoCheckUpdateOnLaunch,
+            val prefs = prefsOrNull
+            if (prefs != null) {
+                StudioThemeWrapper(
+                    uiStyle = prefs.uiStyle,
+                    colorMode = prefs.colorMode,
                     glassSuspension = glassSuspension
-                )
+                ) {
+                    MainShell(
+                        workspaceVm = workspaceVm,
+                        settingsVm = settingsVm,
+                        autoCheckOnLaunch = prefs.autoCheckUpdateOnLaunch,
+                        glassSuspension = glassSuspension
+                    )
+                }
             }
         }
     }
@@ -118,12 +122,15 @@ private fun MainShell(
 
     LaunchedEffect(currentTab) {
         glassSuspension.isSuspended = true
-        delay(240)
+        withFrameNanos { }
+        delay(650)
         glassSuspension.isSuspended = false
     }
 
     LaunchedEffect(autoCheckOnLaunch) {
         if (autoCheckOnLaunch) {
+            // Defer cold-start network sync so UI JIT & shader compilation finish cleanly first
+            delay(1800)
             settingsVm.checkForUpdates(silentIfLatest = true)
             settingsVm.syncNoticesAndResources()
         }

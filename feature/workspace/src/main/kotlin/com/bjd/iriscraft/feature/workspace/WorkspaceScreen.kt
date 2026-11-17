@@ -289,6 +289,7 @@ fun WorkspaceScreen(
                                 selected = asset.id == state.selectedAssetId,
                                 onSelect = { viewModel.selectAsset(asset.id) },
                                 onEdit = { viewModel.openFissionEditor(asset) },
+                                onRemove = { viewModel.removeAsset(asset.id) },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -446,6 +447,7 @@ fun WorkspaceScreen(
         MultiEyeSplitDialog(
             split = multiSplit,
             onDismissKeepUnsplit = viewModel::dismissMultiEyeSplitKeepUnsplit,
+            onApplyPairs = viewModel::applyMultiEyePairGroups,
             onApplySelection = viewModel::applyMultiEyeSplitSelection
         )
     }
@@ -491,6 +493,10 @@ fun WorkspaceScreen(
             },
             onGenerateColorVariants = { curated, count ->
                 viewModel.generateColorVariants(asset, curated, count)
+            },
+            onDeleteAsset = {
+                viewModel.removeAsset(asset.id)
+                viewModel.openFissionEditor(null)
             }
         )
     }
@@ -599,6 +605,7 @@ private fun CompactPhoneAssetPill(
     selected: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
@@ -621,9 +628,9 @@ private fun CompactPhoneAssetPill(
             .studioBounceClick(onClick = onSelect)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             AsyncImage(
                 model = pillThumbReq,
@@ -632,11 +639,19 @@ private fun CompactPhoneAssetPill(
                 modifier = Modifier.size(34.dp).clip(CircleShape)
             )
             Column {
-                Text(asset.code, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text(
+                    if (asset.isPairedAsset) "${asset.code} 成对" else asset.code,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary
+                )
                 Text("${"%.0f".format(asset.targetWidthMm)}mm", fontSize = 10.sp, color = palette.textSecondary)
             }
             IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = "编辑/裂变", tint = palette.primary, modifier = Modifier.size(15.dp))
+            }
+            IconButton(onClick = onRemove, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "删除眼珠", tint = Color(0xFFEF4444), modifier = Modifier.size(15.dp))
             }
         }
     }

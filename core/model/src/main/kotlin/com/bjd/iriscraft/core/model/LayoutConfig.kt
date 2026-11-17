@@ -22,8 +22,8 @@ enum class LayoutUnitMode(val displayName: String) {
 
 @Serializable
 enum class FillStrategy(val displayName: String) {
-    AUTO_FILL_SINGLE("单款铺满整页"),
-    MIXED_BATCH("多款按数量混排")
+    AUTO_FILL_SINGLE("铺满整页（推荐）"),
+    MIXED_BATCH("指定数量混排")
 }
 
 @Serializable
@@ -118,7 +118,7 @@ data class LayoutConfig(
     val backgroundColorArgb: Int = 0xFFFFFFFF.toInt(),
     val arrangementMode: ArrangementMode = ArrangementMode.HONEYCOMB,
     val unitMode: LayoutUnitMode = LayoutUnitMode.PAIR,
-    val fillStrategy: FillStrategy = FillStrategy.MIXED_BATCH,
+    val fillStrategy: FillStrategy = FillStrategy.AUTO_FILL_SINGLE,
     val horizontalGapMm: Float = 3.0f,
     val verticalGapMm: Float = 3.0f,
     val pairInnerGapMm: Float = 1.5f,

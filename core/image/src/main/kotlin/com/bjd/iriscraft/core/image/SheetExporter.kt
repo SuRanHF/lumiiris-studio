@@ -395,9 +395,11 @@ object SheetExporter {
         for (item in page.items) {
             if (item.deleted) continue
             val asset = assetsById[item.assetId] ?: continue
+            val useRight = item.isRightEyeInPair && asset.isPairedAsset
+            val cacheKey = if (useRight) "${asset.id}_R" else "${asset.id}_L"
 
-            val bmp = processedCache.getOrPut(asset.id) {
-                val raw = BitmapFactory.decodeFile(asset.localBitmapPath)
+            val bmp = processedCache.getOrPut(cacheKey) {
+                val raw = BitmapFactory.decodeFile(asset.bitmapPathFor(item.isRightEyeInPair))
                 if (raw != null) EyeBitmapProcessor.processAssetBitmap(raw, asset, context).also { raw.recycle() }
                 else Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             }

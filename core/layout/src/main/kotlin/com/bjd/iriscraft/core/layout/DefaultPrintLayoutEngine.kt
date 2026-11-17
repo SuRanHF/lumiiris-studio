@@ -62,8 +62,12 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         return when (config.fillStrategy) {
             FillStrategy.AUTO_FILL_SINGLE -> {
-                val primary = assets.firstOrNull { it.id == primaryAssetId } ?: assets.first()
-                layoutSingleFill(primary, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+                if (assets.size <= 1) {
+                    val primary = assets.firstOrNull { it.id == primaryAssetId } ?: assets.first()
+                    layoutSingleFill(primary, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+                } else {
+                    layoutAutoFillMulti(assets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+                }
             }
             FillStrategy.MIXED_BATCH -> {
                 layoutMixedBatch(assets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
@@ -129,6 +133,128 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             }
             y += rowStepY
             rowIndex++
+        }
+
+        val page = LayoutPage(0, paperW, paperH, items)
+        return LayoutPlan(
+            pages = listOf(page),
+            statistics = computeStats(listOf(page), usableW, usableH, overflowCount = 0)
+        )
+    }
+
+    /**
+     * Fills an entire printable page cycling round-robin across multiple active eye designs/pairs.
+     */
+    private fun layoutAutoFillMulti(
+        assets: List<EyeAsset>,
+        config: LayoutConfig,
+        scale: Float,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        paperW: Float,
+        paperH: Float,
+        labelExtraH: Float,
+        usableW: Float,
+        usableH: Float
+    ): LayoutPlan {
+        val isPair = config.unitMode == LayoutUnitMode.PAIR
+        val specs = assets.map { asset ->
+            val pw = (asset.targetWidthMm * scale).coerceAtLeast(2f)
+            val ph = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+            val uw = if (isPair) pw * 2f + config.pairInnerGapMm else pw
+            Triple(asset, pw, ph) to uw
+        }
+
+        val items = mutableListOf<PlacedEyeItem>()
+        val firstW = specs[0].first.second
+        val firstH = specs[0].first.third
+        val uniformSize = specs.all {
+            kotlin.math.abs(it.first.second - firstW) < 0.05f &&
+                kotlin.math.abs(it.first.third - firstH) < 0.05f
+        }
+
+        if (uniformSize) {
+            val unitW = specs[0].second
+            val stepX = unitW + config.horizontalGapMm
+            val rowStepY = computeRowStepY(
+                printedW = firstW,
+                printedH = firstH,
+                unitW = unitW,
+                isPair = isPair,
+                config = config,
+                labelExtraH = labelExtraH
+            )
+            var y = minY
+            var rowIndex = 0
+            var counter = 0
+            while (y + firstH + labelExtraH <= maxY + 0.01f) {
+                val stagger = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
+                    stepX * 0.5f
+                } else {
+                    0f
+                }
+                var x = minX + stagger
+                while (x + unitW <= maxX + 0.01f) {
+                    val asset = assets[counter % assets.size]
+                    addUnitItems(
+                        target = items,
+                        asset = asset,
+                        pageIndex = 0,
+                        x = x,
+                        y = y,
+                        printedW = firstW,
+                        printedH = firstH,
+                        config = config,
+                        serial = counter + 1
+                    )
+                    counter++
+                    x += stepX
+                }
+                y += rowStepY
+                rowIndex++
+            }
+        } else {
+            var cursorX = minX
+            var cursorY = minY
+            var rowMaxH = 0f
+            var rowIndex = 0
+            var counter = 0
+            val maxIterations = 600
+            while (counter < maxIterations) {
+                val (triple, unitW) = specs[counter % specs.size]
+                val (asset, pw, ph) = triple
+                if (unitW > usableW + 0.01f || ph + labelExtraH > usableH + 0.01f) {
+                    counter++
+                    if (counter >= assets.size && items.isEmpty()) break
+                    continue
+                }
+                if (cursorX + unitW > maxX + 0.01f) {
+                    cursorY += rowMaxH + config.verticalGapMm + labelExtraH
+                    rowIndex++
+                    rowMaxH = 0f
+                    val stagger = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
+                        (unitW + config.horizontalGapMm) * 0.5f
+                    } else 0f
+                    cursorX = if (minX + stagger + unitW <= maxX + 0.01f) minX + stagger else minX
+                }
+                if (cursorY + ph + labelExtraH > maxY + 0.01f) break
+                addUnitItems(
+                    target = items,
+                    asset = asset,
+                    pageIndex = 0,
+                    x = cursorX,
+                    y = cursorY,
+                    printedW = pw,
+                    printedH = ph,
+                    config = config,
+                    serial = counter + 1
+                )
+                cursorX += unitW + config.horizontalGapMm
+                rowMaxH = max(rowMaxH, ph)
+                counter++
+            }
         }
 
         val page = LayoutPage(0, paperW, paperH, items)
@@ -360,7 +486,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 targetWidthMm = asset.targetWidthMm,
                 targetHeightMm = asset.targetHeightMm,
                 rotationDeg = asset.rotationDeg,
-                mirrorHorizontal = asset.mirrorHorizontal xor config.pairRightEyeMirror,
+                mirrorHorizontal = if (asset.isPairedAsset) asset.mirrorHorizontal else (asset.mirrorHorizontal xor config.pairRightEyeMirror),
                 irisRatio = asset.irisRatio,
                 label = ""
             )
