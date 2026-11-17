@@ -27,6 +27,11 @@ class PsdColorVariantAnalyzerTest {
             assertTrue(names.contains("樱花粉"))
             assertTrue(names.contains("冰海蓝"))
             assertTrue(names.contains("翡翠绿"))
+
+            val bgIds = PsdLayerClassifier.findBackgroundLayerIds(doc)
+            val bgNames = doc.layersTopToBottom.filter { it.node.id in bgIds }.map { it.node.name }.toSet()
+            assertTrue(bgNames.contains("白底"))
+            assertEquals(1, bgNames.size)
         } finally {
             tmp.delete()
         }

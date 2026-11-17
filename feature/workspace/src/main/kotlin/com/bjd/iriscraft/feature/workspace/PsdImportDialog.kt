@@ -47,26 +47,30 @@ import androidx.compose.ui.unit.sp
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
+import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.psd.PsdLayerClassifier
 
 @Composable
 fun PsdImportDialog(
     session: PsdImportSession,
     onDismiss: () -> Unit,
-    onImportComposite: () -> Unit,
-    onImportCustomLayers: (List<PsdLayerNode>) -> Unit,
-    onImportSplitBatch: (Set<String>) -> Unit,
-    onImportColorVariants: (Set<String>) -> Unit = {}
+    onImportComposite: (includeBackground: Boolean) -> Unit,
+    onImportCustomLayers: (List<PsdLayerNode>, includeBackground: Boolean) -> Unit,
+    onImportSplitBatch: (Set<String>, includeBackground: Boolean) -> Unit,
+    onImportColorVariants: (Set<String>, includeBackground: Boolean) -> Unit = { _, _ -> }
 ) {
     val palette = LocalStudioPalette.current
     val doc = session.document
     val colorVariants = session.colorVariants.variants
     val hasColorVariants = colorVariants.size >= 2
+    val bgLayerIds = remember(doc) { PsdLayerClassifier.findBackgroundLayerIds(doc) }
+    var includeBackground by remember(doc) { mutableStateOf(false) }
 
     val splittableItems = remember(doc) {
-        val groups = doc.layersTopToBottom.filter { it.node.isGroup && it.node.depth == 0 }.map { it.node }
+        val groups = doc.layersTopToBottom.filter { it.node.isGroup && it.node.depth == 0 && it.node.id !in bgLayerIds }.map { it.node }
         val standalone = doc.layersTopToBottom.filter {
-            !it.node.isGroup && it.node.parentGroupId == null && it.channelSlices.isNotEmpty()
+            !it.node.isGroup && it.node.parentGroupId == null && it.channelSlices.isNotEmpty() && it.node.id !in bgLayerIds
         }.map { it.node }
         groups + standalone
     }
@@ -86,7 +90,12 @@ fun PsdImportDialog(
         )
     }
     var editableLayers by remember(session) {
-        mutableStateOf(doc.layersTopToBottom.map { it.node })
+        mutableStateOf(
+            doc.layersTopToBottom.map { parsed ->
+                val n = parsed.node
+                if (n.id in bgLayerIds) n.copy(visible = false) else n
+            }
+        )
     }
 
     var selectedSplitIds by remember(splittableItems) {
@@ -125,6 +134,20 @@ fun PsdImportDialog(
                         }
                     },
                     onSelect = { modeIndex = it }
+                )
+
+                StudioSwitchRow(
+                    title = "导入 PSD 背景图层",
+                    subtitle = if (includeBackground) "已开启：保留原白底 / 背景板" else "默认关闭：自动透明抠底排版",
+                    checked = includeBackground,
+                    onCheckedChange = { checked ->
+                        includeBackground = checked
+                        if (bgLayerIds.isNotEmpty()) {
+                            editableLayers = editableLayers.map { n ->
+                                if (n.id in bgLayerIds) n.copy(visible = checked) else n
+                            }
+                        }
+                    }
                 )
 
                 AnimatedContent(
@@ -291,10 +314,10 @@ fun PsdImportDialog(
                 },
                 onClick = {
                     when (modeIndex) {
-                        3 -> onImportColorVariants(selectedColorIds)
-                        0 -> onImportComposite()
-                        1 -> onImportCustomLayers(editableLayers)
-                        else -> onImportSplitBatch(selectedSplitIds)
+                        3 -> onImportColorVariants(selectedColorIds, includeBackground)
+                        0 -> onImportComposite(includeBackground)
+                        1 -> onImportCustomLayers(editableLayers, includeBackground)
+                        else -> onImportSplitBatch(selectedSplitIds, includeBackground)
                     }
                 }
             )

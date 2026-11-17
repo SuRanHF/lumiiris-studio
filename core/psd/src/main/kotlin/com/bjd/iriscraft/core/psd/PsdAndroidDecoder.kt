@@ -51,8 +51,10 @@ class PsdAndroidDecoder(
         doc: ParsedPsdDocument,
         activeVariantId: String,
         allVariantIds: Set<String>,
+        includeBackground: Boolean = false,
         maxOutputDimension: Int = 1600
     ): Bitmap = withContext(Dispatchers.IO) {
+        val bgIds = if (includeBackground) emptySet() else PsdLayerClassifier.findBackgroundLayerIds(doc)
         val nodeMap = doc.layersTopToBottom.associate { it.node.id to it.node }
         val activeAncestors = HashSet<String>()
         var curParent = nodeMap[activeVariantId]?.parentGroupId
@@ -65,12 +67,116 @@ class PsdAndroidDecoder(
         val overrideNodes = doc.layersTopToBottom.map { parsed ->
             val n = parsed.node
             when {
+                n.id in bgIds -> n.copy(visible = false)
                 n.id in allVariantIds -> n.copy(visible = n.id == activeVariantId)
                 n.id in activeAncestors -> n.copy(visible = true)
                 else -> n
             }
         }
-        composeLayers(psdFile, doc, overrideNodes, maxOutputDimension)
+        val composed = composeLayers(psdFile, doc, overrideNodes, maxOutputDimension)
+        if (!includeBackground && bgIds.isEmpty()) {
+            stripBorderSolidBackground(composed)
+        } else {
+            composed
+        }
+    }
+
+    /**
+     * Flood-fills solid opaque outer sheet margins touching image borders to alpha=0
+     * while preserving interior white specular catchlights & white sclera intact.
+     */
+    fun stripBorderSolidBackground(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= 2 || h <= 2) return source
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var transparentEdges = 0
+        val perimeterCoords = ArrayList<Int>(w * 2 + h * 2)
+        for (x in 0 until w) {
+            perimeterCoords.add(x)
+            perimeterCoords.add((h - 1) * w + x)
+        }
+        for (y in 1 until h - 1) {
+            perimeterCoords.add(y * w)
+            perimeterCoords.add(y * w + (w - 1))
+        }
+
+        for (idx in perimeterCoords) {
+            if (((pixels[idx] ushr 24) and 0xFF) < 32) transparentEdges++
+        }
+        // Already has transparent borders
+        if (transparentEdges > perimeterCoords.size * 0.25f) return source
+
+        // Sample median border color from 8 anchor border pixels
+        val anchors = intArrayOf(
+            pixels[0], pixels[w - 1], pixels[(h - 1) * w], pixels[h * w - 1],
+            pixels[w / 2], pixels[(h - 1) * w + w / 2], pixels[(h / 2) * w], pixels[(h / 2) * w + w - 1]
+        )
+        val rs = IntArray(8); val gs = IntArray(8); val bs = IntArray(8)
+        for (i in 0 until 8) {
+            rs[i] = (anchors[i] ushr 16) and 0xFF
+            gs[i] = (anchors[i] ushr 8) and 0xFF
+            bs[i] = anchors[i] and 0xFF
+        }
+        rs.sort(); gs.sort(); bs.sort()
+        val bgR = rs[4]; val bgG = gs[4]; val bgB = bs[4]
+
+        // Only strip neutral light/white/dark solid studio canvas backgrounds
+        val maxBg = max(bgR, max(bgG, bgB))
+        val minBg = min(bgR, min(bgG, bgB))
+        val isNeutralCanvas = (maxBg - minBg <= 24) && (minBg >= 210 || maxBg <= 28)
+        if (!isNeutralCanvas) return source
+
+        val visited = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        var head = 0
+        var tail = 0
+
+        fun isBgColor(argb: Int): Boolean {
+            val a = (argb ushr 24) and 0xFF
+            if (a < 24) return true
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            return max(kotlin.math.abs(r - bgR), max(kotlin.math.abs(g - bgG), kotlin.math.abs(b - bgB))) <= 24
+        }
+
+        for (idx in perimeterCoords) {
+            if (!visited[idx] && isBgColor(pixels[idx])) {
+                visited[idx] = true
+                queue[tail++] = idx
+            }
+        }
+        if (tail == 0) return source
+
+        while (head < tail) {
+            val cur = queue[head++]
+            pixels[cur] = pixels[cur] and 0x00FFFFFF // alpha = 0
+            val x = cur % w
+            val y = cur / w
+            if (x > 0) {
+                val n = cur - 1
+                if (!visited[n] && isBgColor(pixels[n])) { visited[n] = true; queue[tail++] = n }
+            }
+            if (x + 1 < w) {
+                val n = cur + 1
+                if (!visited[n] && isBgColor(pixels[n])) { visited[n] = true; queue[tail++] = n }
+            }
+            if (y > 0) {
+                val n = cur - w
+                if (!visited[n] && isBgColor(pixels[n])) { visited[n] = true; queue[tail++] = n }
+            }
+            if (y + 1 < h) {
+                val n = cur + w
+                if (!visited[n] && isBgColor(pixels[n])) { visited[n] = true; queue[tail++] = n }
+            }
+        }
+
+        val out = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        source.recycle()
+        return out
     }
 
     fun analyzeMultiEyeBitmap(source: Bitmap): EyeAutoSplitPlan {
@@ -181,11 +287,26 @@ class PsdAndroidDecoder(
     suspend fun getMergedPreviewBitmap(
         psdFile: File,
         doc: ParsedPsdDocument,
+        includeBackground: Boolean = false,
         maxOutputDimension: Int = 1600
     ): Bitmap? = withContext(Dispatchers.IO) {
+        if (!includeBackground) {
+            val bgIds = PsdLayerClassifier.findBackgroundLayerIds(doc)
+            if (bgIds.isNotEmpty()) {
+                val nodesWithoutBg = doc.layersTopToBottom.map { parsed ->
+                    val n = parsed.node
+                    if (n.id in bgIds) n.copy(visible = false) else n
+                }
+                return@withContext composeLayers(psdFile, doc, nodesWithoutBg, maxOutputDimension)
+            }
+        }
         val merged = parser.decodeMergedComposite(psdFile, doc, maxOutputDimension)
-        if (merged != null) return@withContext toBitmap(merged)
-        composeLayers(psdFile, doc, doc.layersTopToBottom.map { it.node }, maxOutputDimension)
+        if (merged != null) {
+            val rawBmp = toBitmap(merged)
+            return@withContext if (includeBackground) rawBmp else stripBorderSolidBackground(rawBmp)
+        }
+        val composed = composeLayers(psdFile, doc, doc.layersTopToBottom.map { it.node }, maxOutputDimension)
+        if (includeBackground) composed else stripBorderSolidBackground(composed)
     }
 
     /**
@@ -246,34 +367,45 @@ class PsdAndroidDecoder(
         psdFile: File,
         doc: ParsedPsdDocument,
         selectedGroupOrLayerIds: Set<String>? = null,
+        includeBackground: Boolean = false,
         maxItemDimension: Int = 1280
     ): List<SplitEyeGroupResult> = withContext(Dispatchers.IO) {
+        val bgIds = if (includeBackground) emptySet() else PsdLayerClassifier.findBackgroundLayerIds(doc)
         val topLevelGroups = doc.layersTopToBottom.filter { it.node.isGroup && it.node.depth == 0 }
         val results = mutableListOf<SplitEyeGroupResult>()
 
         if (topLevelGroups.isNotEmpty()) {
             for (group in topLevelGroups) {
                 val gid = group.node.id
+                if (gid in bgIds) continue
                 if (selectedGroupOrLayerIds != null && gid !in selectedGroupOrLayerIds) continue
                 val children = doc.layersTopToBottom.filter {
-                    !it.node.isGroup && isDescendantOf(it.node, gid, doc.layersTopToBottom) && it.channelSlices.isNotEmpty()
+                    !it.node.isGroup &&
+                        it.node.id !in bgIds &&
+                        isDescendantOf(it.node, gid, doc.layersTopToBottom) &&
+                        it.channelSlices.isNotEmpty()
                 }
                 if (children.isEmpty()) continue
                 val cropped = renderAndCropTightStreaming(psdFile, doc, children, maxItemDimension) ?: continue
+                val finalBmp = if (includeBackground) cropped else stripBorderSolidBackground(cropped)
                 val (cx, cy, bh) = computeBoundsCenter(children)
-                results += SplitEyeGroupResult(gid, group.node.name, cropped, cx, cy, bh)
+                results += SplitEyeGroupResult(gid, group.node.name, finalBmp, cx, cy, bh)
             }
         }
 
         val standaloneRasters = doc.layersTopToBottom.filter {
-            !it.node.isGroup && it.node.parentGroupId == null && it.channelSlices.isNotEmpty()
+            !it.node.isGroup &&
+                it.node.parentGroupId == null &&
+                it.node.id !in bgIds &&
+                it.channelSlices.isNotEmpty()
         }
         for (layer in standaloneRasters) {
             val lid = layer.node.id
             if (selectedGroupOrLayerIds != null && lid !in selectedGroupOrLayerIds) continue
             val cropped = renderAndCropTightStreaming(psdFile, doc, listOf(layer), maxItemDimension) ?: continue
+            val finalBmp = if (includeBackground) cropped else stripBorderSolidBackground(cropped)
             val (cx, cy, bh) = computeBoundsCenter(listOf(layer))
-            results += SplitEyeGroupResult(lid, layer.node.name, cropped, cx, cy, bh)
+            results += SplitEyeGroupResult(lid, layer.node.name, finalBmp, cx, cy, bh)
         }
 
         results

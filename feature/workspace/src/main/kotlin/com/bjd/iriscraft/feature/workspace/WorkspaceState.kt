@@ -7,6 +7,7 @@ import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.PsdLayerNode
 import com.bjd.iriscraft.core.model.ShowcasePlan
+import com.bjd.iriscraft.core.psd.DetectedColorVariantLayer
 import com.bjd.iriscraft.core.psd.EyeAutoSplitPlan
 import com.bjd.iriscraft.core.psd.ParsedPsdDocument
 import com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis
@@ -28,6 +29,13 @@ data class DetectedEyeCandidate(
     val isPairRepresentative: Boolean
 )
 
+data class PendingColorVariantBatch(
+    val session: PsdImportSession,
+    val variants: List<DetectedColorVariantLayer>,
+    val includeBackground: Boolean,
+    val firstColorBitmapFile: File
+)
+
 data class PendingMultiEyeSplit(
     val sourceFileName: String,
     val sourceType: EyeSourceType,
@@ -38,7 +46,8 @@ data class PendingMultiEyeSplit(
     val psdLayers: List<PsdLayerNode>,
     val psdGroupId: String? = null,
     val plan: EyeAutoSplitPlan,
-    val candidates: List<DetectedEyeCandidate>
+    val candidates: List<DetectedEyeCandidate>,
+    val colorVariantBatch: PendingColorVariantBatch? = null
 )
 
 data class ExportResultFeedback(

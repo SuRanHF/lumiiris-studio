@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Palette
@@ -91,6 +92,7 @@ fun WorkspaceScreen(
 
     var showPhoneInspectorSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -189,6 +191,14 @@ fun WorkspaceScreen(
                             onClick = launchImport,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (state.assets.isNotEmpty()) {
+                            StudioPrimaryButton(
+                                text = "一键清空 (${state.assets.size})",
+                                secondary = true,
+                                onClick = { showClearConfirmDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -280,6 +290,23 @@ fun WorkspaceScreen(
                                 ) {
                                     Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = palette.primary)
                                     Text("导入图/PSD", fontSize = 10.sp, color = palette.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (state.assets.isNotEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFEF4444).copy(alpha = 0.12f),
+                                    modifier = Modifier.clickable { showClearConfirmDialog = true }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "一键清空", tint = Color(0xFFEF4444))
+                                        Text("一键清空", fontSize = 10.sp, color = Color(0xFFEF4444), fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -473,14 +500,34 @@ fun WorkspaceScreen(
         )
     }
 
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("一键清空眼珠") },
+            text = { Text("确定要清空当前全部 ${state.assets.size} 款眼珠素材吗？纸张大小、眼径与间距等参数会保留。") },
+            confirmButton = {
+                StudioPrimaryButton(
+                    text = "确认清空",
+                    onClick = {
+                        showClearConfirmDialog = false
+                        viewModel.clearAllAssets()
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
     state.psdSession?.let { session ->
         PsdImportDialog(
             session = session,
             onDismiss = viewModel::dismissPsdDialog,
-            onImportComposite = { viewModel.importPsdComposite(session) },
-            onImportCustomLayers = { nodes -> viewModel.importPsdCustomLayers(session, nodes) },
-            onImportSplitBatch = { ids -> viewModel.importPsdSplitBatch(session, ids) },
-            onImportColorVariants = { ids -> viewModel.importPsdColorVariants(session, ids) }
+            onImportComposite = { includeBg -> viewModel.importPsdComposite(session, includeBg) },
+            onImportCustomLayers = { nodes, includeBg -> viewModel.importPsdCustomLayers(session, nodes, includeBg) },
+            onImportSplitBatch = { ids, includeBg -> viewModel.importPsdSplitBatch(session, ids, includeBg) },
+            onImportColorVariants = { ids, includeBg -> viewModel.importPsdColorVariants(session, ids, includeBg) }
         )
     }
 

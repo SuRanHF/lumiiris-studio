@@ -145,4 +145,35 @@ class DefaultPrintLayoutEngineTest {
             assertTrue("Mode $mode should reach near bottom of A4 (>260mm), was $maxBottom", maxBottom > 260f)
         }
     }
+
+    @Test
+    fun `grid groups 16 columns by 4 colors into integer 4-col blocks and honeycomb groups by whole rows`() {
+        val colors = (1..4).map { idx ->
+            sampleAsset(id = "c$idx", diameterMm = 10f).copy(code = "#0$idx")
+        }
+        // 16 singles * (10 + 2) gap = 190mm across 198mm usable width -> exactly 16 columns
+        val gridCfg = LayoutConfig(
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            horizontalGapMm = 2f,
+            verticalGapMm = 2f
+        )
+        val gridPlan = engine.generatePlan(colors, gridCfg)
+        val firstRow = gridPlan.pages.single().items.take(16)
+        assertEquals(16, firstRow.size)
+        for (col in 0 until 16) {
+            val expectedColor = "c${(col / 4) + 1}"
+            assertEquals(expectedColor, firstRow[col].assetId)
+        }
+
+        // Honeycomb groups cleanly into contiguous whole rows without diagonal color mixing
+        val hexCfg = gridCfg.copy(arrangementMode = ArrangementMode.HONEYCOMB)
+        val hexPlan = engine.generatePlan(colors, hexCfg)
+        val distinctRowIds = hexPlan.pages.single().items
+            .groupBy { (it.centerYMm * 10f).toInt() }
+            .values
+            .map { rowItems -> rowItems.map { it.assetId }.distinct() }
+        assertTrue("Every row in honeycomb should contain only 1 colorway", distinctRowIds.all { it.size == 1 })
+    }
 }

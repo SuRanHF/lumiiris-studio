@@ -178,6 +178,26 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val usedTotalH = (rows - 1) * rowStepY + rowSpanH
         val startY = minY + ((usableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
 
+        val n = assets.size
+        // Prefer integer column blocks in Grid when columns divide evenly by colorway/asset count
+        // (e.g. 16 cols / 4 colors = 4 contiguous columns per colorway); otherwise partition whole rows cleanly.
+        val useColumnBlocks = n > 1 && !isHoneycomb && cols >= n && (cols % n == 0)
+        val colGroupSize = if (useColumnBlocks) cols / n else 1
+        val rowToAsset = if (n > 1 && !useColumnBlocks && rows >= n) {
+            val map = IntArray(rows)
+            val baseRows = rows / n
+            val remRows = rows % n
+            var rCursor = 0
+            for (assetIdx in 0 until n) {
+                val span = baseRows + if (assetIdx < remRows) 1 else 0
+                for (k in 0 until span) {
+                    if (rCursor < rows) map[rCursor++] = assetIdx
+                }
+            }
+            map
+        } else null
+        val totalSlots = rows * cols
+
         var counter = 0
         for (rowIndex in 0 until rows) {
             val y = startY + rowIndex * rowStepY
@@ -185,7 +205,13 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val rowCols = if (isOddStaggered) oddCols else cols
             var x = if (isOddStaggered) oddStartX else evenStartX
             for (c in 0 until rowCols) {
-                val asset = assets[counter % assets.size]
+                val assetIdx = when {
+                    n <= 1 -> 0
+                    useColumnBlocks -> (c / colGroupSize).coerceIn(0, n - 1)
+                    rowToAsset != null -> rowToAsset[rowIndex]
+                    else -> ((counter * n) / totalSlots.coerceAtLeast(1)).coerceIn(0, n - 1)
+                }
+                val asset = assets[assetIdx]
                 addUnitItems(
                     target = items,
                     asset = asset,

@@ -25,16 +25,32 @@ import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.psd.EyeSheetTopology
 import com.bjd.iriscraft.core.psd.PsdAndroidDecoder
+import com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis
+import com.bjd.iriscraft.core.psd.PsdLayerClassifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+
+private data class PersistSnapshot(
+    val projectId: String,
+    val projectName: String,
+    val config: LayoutConfig,
+    val assets: List<EyeAsset>,
+    val plan: com.bjd.iriscraft.core.model.LayoutPlan
+)
 
 class WorkspaceViewModel(
     private val appContext: Context,
@@ -52,6 +68,11 @@ class WorkspaceViewModel(
             val presets = projectRepository.listPresets()
             val existing = projectRepository.listProjects().firstOrNull()
             if (existing != null) {
+                val restoredPlan = if (existing.plan.pages.isEmpty() && existing.assets.isNotEmpty()) {
+                    printEngine.generatePlan(existing.assets, existing.config, existing.assets.firstOrNull()?.id)
+                } else {
+                    existing.plan
+                }
                 _uiState.update {
                     it.copy(
                         projectId = existing.id,
@@ -59,7 +80,7 @@ class WorkspaceViewModel(
                         config = existing.config,
                         assets = existing.assets,
                         selectedAssetId = existing.assets.firstOrNull()?.id,
-                        plan = existing.plan,
+                        plan = restoredPlan,
                         showcasePlan = showcaseEngine.generateShowcase(existing.assets, existing.config),
                         savedPresets = presets
                     )
@@ -67,7 +88,46 @@ class WorkspaceViewModel(
             } else {
                 _uiState.update { it.copy(savedPresets = presets) }
             }
+            startAutoSaveObserver()
         }
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startAutoSaveObserver() {
+        viewModelScope.launch {
+            _uiState
+                .map { PersistSnapshot(it.projectId, it.projectName, it.config, it.assets, it.plan) }
+                .distinctUntilChanged()
+                .drop(1)
+                .debounce(350)
+                .collectLatest { snap ->
+                    saveSnapshotToDisk(snap)
+                }
+        }
+    }
+
+    private suspend fun saveSnapshotToDisk(snap: PersistSnapshot) {
+        runCatching {
+            val existing = projectRepository.listProjects().firstOrNull { it.id == snap.projectId }
+            val createdMs = existing?.createdAtEpochMs ?: System.currentTimeMillis()
+            projectRepository.saveProject(
+                IrisProject(
+                    id = snap.projectId,
+                    name = snap.projectName,
+                    createdAtEpochMs = createdMs,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    config = snap.config,
+                    assets = snap.assets,
+                    plan = snap.plan
+                )
+            )
+        }
+    }
+
+    private fun flushProjectSaveNow() {
+        val st = _uiState.value
+        val snap = PersistSnapshot(st.projectId, st.projectName, st.config, st.assets, st.plan)
+        viewModelScope.launch { saveSnapshotToDisk(snap) }
     }
 
     fun updateConfig(manualStrategyChanged: Boolean = false, transform: (LayoutConfig) -> LayoutConfig) {
@@ -200,6 +260,24 @@ class WorkspaceViewModel(
                 statusMessage = if (newAssets.isEmpty()) "已清空眼珠素材，请重新导入" else "已移除该眼珠并重新铺满排版"
             )
         }
+        flushProjectSaveNow()
+    }
+
+    fun clearAllAssets() {
+        _uiState.update { state ->
+            val emptyPlan = printEngine.generatePlan(emptyList(), state.config, null)
+            val emptyShowcase = showcaseEngine.generateShowcase(emptyList(), state.config)
+            state.copy(
+                assets = emptyList(),
+                selectedAssetId = null,
+                selectedPlacedInstanceId = null,
+                plan = emptyPlan,
+                showcasePlan = emptyShowcase,
+                currentPageIndex = 0,
+                statusMessage = "已一键清空全部眼珠（当前纸张与尺寸参数已保留）"
+            )
+        }
+        flushProjectSaveNow()
     }
 
     fun importFilesFromUris(uris: List<Uri>) {
@@ -356,81 +434,131 @@ class WorkspaceViewModel(
         _uiState.update { it.copy(psdSession = null) }
     }
 
-    fun importPsdColorVariants(session: PsdImportSession, selectedVariantIds: Set<String>) {
+    fun importPsdColorVariants(session: PsdImportSession, selectedVariantIds: Set<String>, includeBackground: Boolean) {
         val variants = session.colorVariants.variants.filter { it.layerId in selectedVariantIds }
         if (variants.isEmpty()) {
             _uiState.update { it.copy(statusMessage = "请至少勾选 1 个配色图层") }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在按配色逐层流式合成 ${variants.size} 款瞳孔...") }
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在识别第 1 款配色中的对眼结构...") }
             runCatching {
                 val allVariantIds = session.colorVariants.variants.map { it.layerId }.toSet()
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val layersSnapshot = session.document.layersTopToBottom.map { it.node }
+                val firstVariant = variants.first()
+
+                val firstBmp = psdDecoder.composeColorVariant(
+                    psdFile = session.localTempPsdFile,
+                    doc = session.document,
+                    activeVariantId = firstVariant.layerId,
+                    allVariantIds = allVariantIds,
+                    includeBackground = includeBackground,
+                    maxOutputDimension = 1600
+                )
+                val firstAnalysis = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(firstBmp) }
+
+                // A2: If colorway #1 contains 2+ pairs (4+ eyes), ask user once which pair(s) to extract and batch apply to all colors!
+                if (firstAnalysis.plan.pairGroups.size >= 2 && firstAnalysis.crops.size >= 2) {
+                    val firstRawFile = File(assetDir, "colorbatch_raw_${UUID.randomUUID().toString().take(8)}.png")
+                    withContext(Dispatchers.IO) {
+                        ImageImportHelper.saveBitmapAsPng(firstBmp, firstRawFile)
+                    }
+                    firstBmp.recycle()
+
+                    val recSet = firstAnalysis.plan.recommendedIndices.toSet()
+                    val pairSet = firstAnalysis.plan.pairRepresentativeIndices.toSet()
+                    val candidates = withContext(Dispatchers.IO) {
+                        firstAnalysis.crops.mapIndexed { idx, cropBmp ->
+                            val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
+                            ImageImportHelper.saveBitmapAsPng(cropBmp, cropFile)
+                            val cw = cropBmp.width
+                            val ch = cropBmp.height
+                            cropBmp.recycle()
+                            DetectedEyeCandidate(
+                                index = idx,
+                                cropFile = cropFile,
+                                widthPx = cw,
+                                heightPx = ch,
+                                isRecommended = idx in recSet,
+                                isPairRepresentative = idx in pairSet
+                            )
+                        }
+                    }
+
+                    val pending = PendingMultiEyeSplit(
+                        sourceFileName = session.sourceFileName,
+                        sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                        unsplitFullFile = null,
+                        unsplitWidthPx = 0,
+                        unsplitHeightPx = 0,
+                        psdSourcePath = session.localTempPsdFile.absolutePath,
+                        psdLayers = layersSnapshot,
+                        plan = firstAnalysis.plan,
+                        candidates = candidates,
+                        colorVariantBatch = PendingColorVariantBatch(
+                            session = session,
+                            variants = variants,
+                            includeBackground = includeBackground,
+                            firstColorBitmapFile = firstRawFile
+                        )
+                    )
+                    return@runCatching pending to 0
+                }
+
+                // Single eye or single pair per colorway: directly extract all checked colors!
                 val basePrefix = session.sourceFileName.substringBeforeLast('.').take(10)
                 var addedCount = 0
 
-                for (variant in variants) {
-                    val bmp = psdDecoder.composeColorVariant(
-                        psdFile = session.localTempPsdFile,
-                        doc = session.document,
-                        activeVariantId = variant.layerId,
-                        allVariantIds = allVariantIds,
-                        maxOutputDimension = 1600
-                    )
-                    // If the colorway artwork also contains 1 or 2 pairs on the canvas, extract clean primary pair automatically!
-                    val splitPlan = withContext(Dispatchers.IO) { psdDecoder.analyzeMultiEyeBitmap(bmp) }
-                    val pairGroups = splitPlan.dedupedPairGroups
-                    if (pairGroups.isNotEmpty() && splitPlan.regions.size >= 2) {
-                        for ((pIdx, pair) in pairGroups.withIndex()) {
-                            val bmpL = psdDecoder.cropRegionBitmap(bmp, splitPlan.regions[pair.first])
-                            val bmpR = psdDecoder.cropRegionBitmap(bmp, splitPlan.regions[pair.second])
-                            val id = "psdc_${UUID.randomUUID().toString().take(8)}"
-                            val fileL = File(assetDir, "${id}_l.png")
-                            val fileR = File(assetDir, "${id}_r.png")
-                            withContext(Dispatchers.IO) {
-                                ImageImportHelper.saveBitmapAsPng(bmpL, fileL)
-                                ImageImportHelper.saveBitmapAsPng(bmpR, fileR)
-                            }
-                            val lw = bmpL.width
-                            val lh = bmpL.height
-                            bmpL.recycle(); bmpR.recycle()
-
-                            val nextIdx = _uiState.value.assets.size + 1
-                            val suffix = if (pairGroups.size > 1) "_第${pIdx + 1}对" else ""
-                            addAssetAndRelayout(
-                                EyeAsset(
-                                    id = id,
-                                    name = "${variant.name.take(12)}$suffix",
-                                    code = "#%02d".format(nextIdx),
-                                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
-                                    localBitmapPath = fileL.absolutePath,
-                                    pairedRightBitmapPath = fileR.absolutePath,
-                                    psdSourcePath = session.localTempPsdFile.absolutePath,
-                                    psdLayers = layersSnapshot,
-                                    originalWidthPx = lw,
-                                    originalHeightPx = lh
-                                )
-                            )
-                            addedCount++
-                        }
-                        bmp.recycle()
-                    } else {
+                suspend fun ingestColorBitmap(bmp: Bitmap, colorName: String, analysis: com.bjd.iriscraft.core.psd.BitmapMultiEyeAnalysis) {
+                    val pairs = analysis.plan.dedupedPairGroups
+                    if (pairs.isNotEmpty() && analysis.plan.regions.size >= 2) {
+                        val p = pairs.first()
+                        val bmpL = psdDecoder.cropRegionBitmap(bmp, analysis.plan.regions[p.first])
+                        val bmpR = psdDecoder.cropRegionBitmap(bmp, analysis.plan.regions[p.second])
                         val id = "psdc_${UUID.randomUUID().toString().take(8)}"
-                        val outFile = File(assetDir, "$id.png")
+                        val fileL = File(assetDir, "${id}_l.png")
+                        val fileR = File(assetDir, "${id}_r.png")
                         withContext(Dispatchers.IO) {
-                            ImageImportHelper.saveBitmapAsPng(bmp, outFile)
+                            ImageImportHelper.saveBitmapAsPng(bmpL, fileL)
+                            ImageImportHelper.saveBitmapAsPng(bmpR, fileR)
                         }
-                        val w = bmp.width
-                        val h = bmp.height
-                        bmp.recycle()
+                        val lw = bmpL.width; val lh = bmpL.height
+                        bmpL.recycle(); bmpR.recycle()
 
                         val nextIdx = _uiState.value.assets.size + 1
                         addAssetAndRelayout(
                             EyeAsset(
                                 id = id,
-                                name = "${basePrefix}_${variant.name.take(10)}",
+                                name = colorName.take(16),
+                                code = "#%02d".format(nextIdx),
+                                sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                localBitmapPath = fileL.absolutePath,
+                                pairedRightBitmapPath = fileR.absolutePath,
+                                psdSourcePath = session.localTempPsdFile.absolutePath,
+                                psdLayers = layersSnapshot,
+                                originalWidthPx = lw,
+                                originalHeightPx = lh
+                            )
+                        )
+                        addedCount++
+                    } else {
+                        val targetBmp = if (analysis.plan.regions.size == 1) {
+                            psdDecoder.cropRegionBitmap(bmp, analysis.plan.regions[0])
+                        } else {
+                            bmp
+                        }
+                        val id = "psdc_${UUID.randomUUID().toString().take(8)}"
+                        val outFile = File(assetDir, "$id.png")
+                        withContext(Dispatchers.IO) { ImageImportHelper.saveBitmapAsPng(targetBmp, outFile) }
+                        val w = targetBmp.width; val h = targetBmp.height
+                        if (targetBmp !== bmp) targetBmp.recycle()
+
+                        val nextIdx = _uiState.value.assets.size + 1
+                        addAssetAndRelayout(
+                            EyeAsset(
+                                id = id,
+                                name = "${basePrefix}_${colorName.take(10)}",
                                 code = "#%02d".format(nextIdx),
                                 sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
                                 localBitmapPath = outFile.absolutePath,
@@ -442,22 +570,51 @@ class WorkspaceViewModel(
                         )
                         addedCount++
                     }
+                    analysis.crops.forEach { it.recycle() }
                 }
-                addedCount
-            }.onSuccess { addedCount ->
-                _uiState.update { state ->
-                    val cfg = state.config.copy(
-                        unitMode = LayoutUnitMode.PAIR,
-                        fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
+
+                ingestColorBitmap(firstBmp, firstVariant.name, firstAnalysis)
+                firstBmp.recycle()
+
+                for (variant in variants.drop(1)) {
+                    val bmp = psdDecoder.composeColorVariant(
+                        psdFile = session.localTempPsdFile,
+                        doc = session.document,
+                        activeVariantId = variant.layerId,
+                        allVariantIds = allVariantIds,
+                        includeBackground = includeBackground,
+                        maxOutputDimension = 1600
                     )
-                    val newPlan = printEngine.generatePlan(state.assets, cfg, state.selectedAssetId)
-                    state.copy(
-                        isBusy = false,
-                        config = cfg,
-                        plan = newPlan,
-                        layoutPulseNonce = state.layoutPulseNonce + 1,
-                        statusMessage = "已自动识别并合成 ${variants.size} 款配色（共导入 $addedCount 组）并铺满整页"
-                    )
+                    val an = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(bmp) }
+                    ingestColorBitmap(bmp, variant.name, an)
+                    bmp.recycle()
+                }
+                null to addedCount
+            }.onSuccess { (pendingSplit, addedCount) ->
+                if (pendingSplit != null) {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingMultiEyeSplit = pendingSplit,
+                            statusMessage = "请在弹窗选择第 1 款颜色中要保留的对眼（将套用全部配色）"
+                        )
+                    }
+                } else {
+                    _uiState.update { state ->
+                        val cfg = state.config.copy(
+                            unitMode = LayoutUnitMode.PAIR,
+                            fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
+                        )
+                        val newPlan = printEngine.generatePlan(state.assets, cfg, state.selectedAssetId)
+                        state.copy(
+                            isBusy = false,
+                            config = cfg,
+                            plan = newPlan,
+                            layoutPulseNonce = state.layoutPulseNonce + 1,
+                            statusMessage = "已自动识别并合成 ${variants.size} 款配色（分块铺满整页）"
+                        )
+                    }
+                    flushProjectSaveNow()
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "多色拆解失败: ${err.message}") }
@@ -465,13 +622,14 @@ class WorkspaceViewModel(
         }
     }
 
-    fun importPsdComposite(session: PsdImportSession) {
+    fun importPsdComposite(session: PsdImportSession, includeBackground: Boolean) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式解码 PSD 合并图层...") }
             runCatching {
                 val bmp = psdDecoder.getMergedPreviewBitmap(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
+                    includeBackground = includeBackground,
                     maxOutputDimension = 2048
                 ) ?: error("PSD 未包含可用合并预览图层")
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
@@ -530,6 +688,7 @@ class WorkspaceViewModel(
                             statusMessage = "已流式导入 PSD 合并成品图"
                         )
                     }
+                    flushProjectSaveNow()
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 导入异常: ${err.message}") }
@@ -537,16 +696,27 @@ class WorkspaceViewModel(
         }
     }
 
-    fun importPsdCustomLayers(session: PsdImportSession, editedNodes: List<PsdLayerNode>) {
+    fun importPsdCustomLayers(session: PsdImportSession, editedNodes: List<PsdLayerNode>, includeBackground: Boolean) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在逐层流式合成 PSD 图层...") }
             runCatching {
-                val bmp = psdDecoder.composeLayers(
+                val bgIds = if (includeBackground) emptySet() else PsdLayerClassifier.findBackgroundLayerIds(session.document)
+                val effectiveNodes = if (!includeBackground && bgIds.isNotEmpty()) {
+                    editedNodes.map { if (it.id in bgIds) it.copy(visible = false) else it }
+                } else {
+                    editedNodes
+                }
+                val rawBmp = psdDecoder.composeLayers(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
-                    layerNodes = editedNodes,
+                    layerNodes = effectiveNodes,
                     maxOutputDimension = 2048
                 )
+                val bmp = if (!includeBackground && bgIds.isEmpty()) {
+                    psdDecoder.stripBorderSolidBackground(rawBmp)
+                } else {
+                    rawBmp
+                }
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val baseName = "${session.sourceFileName.substringBeforeLast('.')}·图层合成"
 
@@ -609,7 +779,7 @@ class WorkspaceViewModel(
         }
     }
 
-    fun importPsdSplitBatch(session: PsdImportSession, selectedIds: Set<String>) {
+    fun importPsdSplitBatch(session: PsdImportSession, selectedIds: Set<String>, includeBackground: Boolean) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在流式拆解 PSD 图层组并识别成对关系...") }
             runCatching {
@@ -617,6 +787,7 @@ class WorkspaceViewModel(
                     psdFile = session.localTempPsdFile,
                     doc = session.document,
                     selectedGroupOrLayerIds = selectedIds.ifEmpty { null },
+                    includeBackground = includeBackground,
                     maxItemDimension = 1600
                 )
                 if (rawSplitItems.isEmpty()) return@runCatching Triple(null, 0, null)
@@ -758,6 +929,7 @@ class WorkspaceViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 pending.candidates.forEach { it.cropFile.delete() }
+                pending.colorVariantBatch?.firstColorBitmapFile?.delete()
             }
             val fullFile = pending.unsplitFullFile
             if (fullFile == null) {
@@ -800,6 +972,115 @@ class WorkspaceViewModel(
         }
 
         viewModelScope.launch {
+            val batch = pending.colorVariantBatch
+            if (batch != null) {
+                _uiState.update { it.copy(isBusy = true, pendingMultiEyeSplit = null, statusMessage = "正在批量按所选对数合成全部 ${batch.variants.size} 款颜色...") }
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val allVariantIds = batch.session.colorVariants.variants.map { it.layerId }.toSet()
+                val usedIndices = validPairs.flatMap { listOf(it.first, it.second) }.toSet()
+                withContext(Dispatchers.IO) {
+                    pending.candidates.filter { it.index !in usedIndices }.forEach { it.cropFile.delete() }
+                    batch.firstColorBitmapFile.delete()
+                }
+
+                val candByIdx = pending.candidates.associateBy { it.index }
+                val firstVariant = batch.variants.first()
+                // Colorway 1 uses its already cropped PNGs directly; subsequent colorways reuse normalized coordinates!
+                validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
+                    val lc = candByIdx[lIdx] ?: return@forEachIndexed
+                    val rc = candByIdx[rIdx] ?: return@forEachIndexed
+                    val nextIdx = _uiState.value.assets.size + 1
+                    val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
+                    addAssetAndRelayout(
+                        EyeAsset(
+                            id = "psdc_${UUID.randomUUID().toString().take(8)}",
+                            name = "${firstVariant.name.take(12)}$suffix",
+                            code = "#%02d".format(nextIdx),
+                            sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                            localBitmapPath = lc.cropFile.absolutePath,
+                            pairedRightBitmapPath = rc.cropFile.absolutePath,
+                            psdSourcePath = pending.psdSourcePath,
+                            psdLayers = pending.psdLayers,
+                            originalWidthPx = lc.widthPx,
+                            originalHeightPx = rc.heightPx
+                        )
+                    )
+                }
+
+                val refW = pending.plan.sourceWidth.coerceAtLeast(1).toFloat()
+                val refH = pending.plan.sourceHeight.coerceAtLeast(1).toFloat()
+
+                for (variant in batch.variants.drop(1)) {
+                    val bmp = psdDecoder.composeColorVariant(
+                        psdFile = batch.session.localTempPsdFile,
+                        doc = batch.session.document,
+                        activeVariantId = variant.layerId,
+                        allVariantIds = allVariantIds,
+                        includeBackground = batch.includeBackground,
+                        maxOutputDimension = 1600
+                    )
+                    val bw = bmp.width.coerceAtLeast(1)
+                    val bh = bmp.height.coerceAtLeast(1)
+                    validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
+                        val regL = pending.plan.regions.getOrNull(lIdx)
+                        val regR = pending.plan.regions.getOrNull(rIdx)
+                        if (regL != null && regR != null) {
+                            fun cropMapped(r: com.bjd.iriscraft.core.psd.DetectedEyeRegion): Bitmap {
+                                val cl = ((r.cropLeft / refW) * bw).toInt().coerceIn(0, bw - 1)
+                                val ct = ((r.cropTop / refH) * bh).toInt().coerceIn(0, bh - 1)
+                                val cs = ((r.cropSize / refW) * bw).toInt().coerceIn(1, minOf(bw - cl, bh - ct))
+                                return Bitmap.createBitmap(bmp, cl, ct, cs, cs)
+                            }
+                            val cropL = cropMapped(regL)
+                            val cropR = cropMapped(regR)
+                            val id = "psdc_${UUID.randomUUID().toString().take(8)}"
+                            val fileL = File(assetDir, "${id}_l.png")
+                            val fileR = File(assetDir, "${id}_r.png")
+                            withContext(Dispatchers.IO) {
+                                ImageImportHelper.saveBitmapAsPng(cropL, fileL)
+                                ImageImportHelper.saveBitmapAsPng(cropR, fileR)
+                            }
+                            val lw = cropL.width; val lh = cropL.height
+                            cropL.recycle(); cropR.recycle()
+                            val nextIdx = _uiState.value.assets.size + 1
+                            val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
+                            addAssetAndRelayout(
+                                EyeAsset(
+                                    id = id,
+                                    name = "${variant.name.take(12)}$suffix",
+                                    code = "#%02d".format(nextIdx),
+                                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                    localBitmapPath = fileL.absolutePath,
+                                    pairedRightBitmapPath = fileR.absolutePath,
+                                    psdSourcePath = pending.psdSourcePath,
+                                    psdLayers = pending.psdLayers,
+                                    originalWidthPx = lw,
+                                    originalHeightPx = lh
+                                )
+                            )
+                        }
+                    }
+                    bmp.recycle()
+                }
+
+                _uiState.update { state ->
+                    val newCfg = state.config.copy(
+                        unitMode = LayoutUnitMode.PAIR,
+                        fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
+                    )
+                    val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+                    state.copy(
+                        isBusy = false,
+                        config = newCfg,
+                        plan = newPlan,
+                        layoutPulseNonce = state.layoutPulseNonce + 1,
+                        statusMessage = "已从 ${batch.variants.size} 款颜色按所选 ${validPairs.size} 对批量提取并分块铺满"
+                    )
+                }
+                flushProjectSaveNow()
+                return@launch
+            }
+
             val usedIndices = validPairs.flatMap { listOf(it.first, it.second) }.toSet()
             withContext(Dispatchers.IO) {
                 pending.unsplitFullFile?.delete()
@@ -853,6 +1134,7 @@ class WorkspaceViewModel(
                     statusMessage = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）"
                 )
             }
+            flushProjectSaveNow()
         }
     }
 

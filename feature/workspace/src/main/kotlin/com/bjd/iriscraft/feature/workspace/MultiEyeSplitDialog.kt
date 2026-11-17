@@ -86,7 +86,11 @@ fun MultiEyeSplitDialog(
         selectedPairIndices.sorted().mapNotNull { allPairs.getOrNull(it) }
     }
 
+    val batch = split.colorVariantBatch
     val primaryButtonText = when {
+        batch != null && hasPairs && chosenPairsList.isEmpty() -> "请至少勾选 1 对"
+        batch != null && hasPairs ->
+            "提取所选 ${chosenPairsList.size} 对并套用至 ${batch.variants.size} 款颜色"
         hasPairs && chosenPairsList.isEmpty() -> "请至少勾选 1 对"
         hasPairs && chosenPairsList.size == 1 && allPairs.size >= 2 && plan.topology == EyeSheetTopology.TWO_PAIRS_IDENTICAL ->
             "导入已选 ${chosenPairsList.size} 对（去重推荐）"
@@ -102,8 +106,16 @@ fun MultiEyeSplitDialog(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.primary)
                 Column {
-                    Text(plan.summaryTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(split.sourceFileName, fontSize = 11.sp, color = palette.textSecondary)
+                    Text(
+                        if (batch != null) "先选第 1 款颜色里的对眼（共 ${batch.variants.size} 色）" else plan.summaryTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        if (batch != null) "基准示例：${batch.variants.firstOrNull()?.name ?: split.sourceFileName} · 选择后将批量套用到所有已选颜色" else split.sourceFileName,
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
                 }
             }
         },
