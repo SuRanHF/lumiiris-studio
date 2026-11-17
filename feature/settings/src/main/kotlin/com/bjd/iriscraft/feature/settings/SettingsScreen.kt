@@ -4,7 +4,9 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,8 +25,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,9 @@ fun SettingsScreen(
     var serverInput by remember(state.preferences.serverBaseUrl) {
         mutableStateOf(state.preferences.serverBaseUrl)
     }
+    var developerModeUnlocked by rememberSaveable { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var devUnlockHint by remember { mutableStateOf<String?>(null) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -67,8 +74,8 @@ fun SettingsScreen(
             .background(Color.Transparent)
     ) {
         StudioTopBar(
-            title = "风格、更新与远端推送",
-            subtitle = "当前版本 v${state.currentVersionName} (${state.currentVersionCode})"
+            title = "风格与检查更新",
+            subtitle = "璃瞳 LumiIris v${state.currentVersionName}"
         )
 
         Column(
@@ -129,34 +136,60 @@ fun SettingsScreen(
                 )
             }
 
-            // 2. GitHub Releases / Server Update Check
-            StudioCard(title = "GitHub 发布仓 / 自有服务端更新检查") {
-                OutlinedTextField(
-                    value = serverInput,
-                    onValueChange = { serverInput = it },
-                    label = { Text("GitHub 仓库 / version.json 或后端 URL") },
-                    placeholder = { Text("https://github.com/SuRanHF/lumiiris-releases") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioPrimaryButton(
-                        text = "保存地址",
-                        secondary = true,
-                        onClick = { viewModel.saveServerUrl(serverInput) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    StudioPrimaryButton(
-                        text = "连通性测试",
-                        secondary = true,
-                        onClick = { viewModel.testServerConnection(serverInput) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (!state.pingStatusText.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(state.pingStatusText, fontSize = 12.sp, color = palette.primary)
+            // 2. User-facing Version & Update Check (tapping version 5x unlocks Creator Developer Mode)
+            StudioCard(title = "应用版本与检查更新") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (!developerModeUnlocked) {
+                                versionTapCount++
+                                when {
+                                    versionTapCount >= 5 -> {
+                                        developerModeUnlocked = true
+                                        versionTapCount = 0
+                                        devUnlockHint = "已开启创作者开发者调试模式"
+                                    }
+                                    versionTapCount >= 2 -> {
+                                        devUnlockHint = "再连续轻触 ${5 - versionTapCount} 次进入开发者调试模式"
+                                    }
+                                }
+                            } else {
+                                devUnlockHint = "当前处于开发者调试模式"
+                            }
+                        }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "璃瞳 · LumiIris Studio",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                "当前版本 v${state.currentVersionName} (${state.currentVersionCode})",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary
+                            )
+                        }
+                        if (developerModeUnlocked) {
+                            Text(
+                                "开发者已开启",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primary
+                            )
+                        }
+                    }
+                    if (!devUnlockHint.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(devUnlockHint!!, fontSize = 11.sp, color = palette.primary)
+                    }
                 }
 
                 Spacer(Modifier.height(6.dp))
@@ -174,45 +207,10 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(state.updateStatusText, fontSize = 12.sp, color = palette.textSecondary)
                 }
-            }
-
-            // 3. In-App Push & System Push Bridge
-            StudioCard(title = "远端推送（App 内消息 + 系统通知通道）") {
-                StudioSwitchRow(
-                    title = "后台定时拉取高优推送",
-                    subtitle = "通过 WorkManager 定时轮询阿里云公告并在状态栏提醒",
-                    checked = state.preferences.enableBackgroundNoticeSync,
-                    onCheckedChange = viewModel::setBackgroundSync
-                )
-                Text(
-                    "系统级 Push SDK：${state.pushProviderName}（${if (state.pushConfigured) "已配置密钥" else "待开通密钥，当前由本地桥接通道生效"}）",
-                    fontSize = 11.sp,
-                    color = palette.textSecondary
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioPrimaryButton(
-                        text = "同步远端消息/素材",
-                        onClick = viewModel::syncNoticesAndResources,
-                        modifier = Modifier.weight(1f)
-                    )
-                    StudioPrimaryButton(
-                        text = "测试系统通知",
-                        secondary = true,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                viewModel.triggerLocalSystemNotificationDemo()
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
 
                 if (state.notices.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
-                    Text("远端公告消息", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text("官方公告", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                     state.notices.forEach { n ->
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             Text("· [${n.priority}] ${n.title}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
@@ -223,7 +221,7 @@ fun SettingsScreen(
 
                 if (state.resources.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
-                    Text("远端下发高光/模板包", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                    Text("精选高光与模板资源", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                     state.resources.forEach { pack ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -239,6 +237,83 @@ fun SettingsScreen(
                                 onClick = { viewModel.downloadResourcePack(pack) }
                             )
                         }
+                    }
+                }
+            }
+
+            // 3. Hidden Creator Developer Mode (Server URLs, Connectivity & Push SDK Debugging)
+            AnimatedVisibility(visible = developerModeUnlocked) {
+                StudioCard(title = "创作者开发者模式（内部调试入口）") {
+                    OutlinedTextField(
+                        value = serverInput,
+                        onValueChange = { serverInput = it },
+                        label = { Text("GitHub 仓库 / version.json 或后端 URL") },
+                        placeholder = { Text("https://github.com/SuRanHF/lumiiris-releases") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "保存地址",
+                            secondary = true,
+                            onClick = { viewModel.saveServerUrl(serverInput) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "连通性测试",
+                            secondary = true,
+                            onClick = { viewModel.testServerConnection(serverInput) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (!state.pingStatusText.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(state.pingStatusText, fontSize = 12.sp, color = palette.primary)
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    StudioSwitchRow(
+                        title = "后台定时拉取高优推送",
+                        subtitle = "WorkManager 轮询远端公告并在状态栏提醒",
+                        checked = state.preferences.enableBackgroundNoticeSync,
+                        onCheckedChange = viewModel::setBackgroundSync
+                    )
+                    Text(
+                        "系统级 Push SDK：${state.pushProviderName}（${if (state.pushConfigured) "已配置密钥" else "待开通密钥，当前由本地桥接通道生效"}）",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "同步远端消息/素材",
+                            onClick = viewModel::syncNoticesAndResources,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "测试系统通知",
+                            secondary = true,
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    viewModel.triggerLocalSystemNotificationDemo()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = {
+                            developerModeUnlocked = false
+                            versionTapCount = 0
+                            devUnlockHint = null
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("锁定并隐藏开发者入口")
                     }
                 }
             }

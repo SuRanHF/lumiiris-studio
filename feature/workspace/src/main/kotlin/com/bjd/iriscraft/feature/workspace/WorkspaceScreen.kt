@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -523,11 +522,14 @@ fun WorkspaceScreen(
     state.psdSession?.let { session ->
         PsdImportDialog(
             session = session,
+            initialMultiColorOrderMode = state.config.multiColorOrderMode,
             onDismiss = viewModel::dismissPsdDialog,
             onImportComposite = { includeBg -> viewModel.importPsdComposite(session, includeBg) },
             onImportCustomLayers = { nodes, includeBg -> viewModel.importPsdCustomLayers(session, nodes, includeBg) },
             onImportSplitBatch = { ids, includeBg -> viewModel.importPsdSplitBatch(session, ids, includeBg) },
-            onImportColorVariants = { ids, includeBg -> viewModel.importPsdColorVariants(session, ids, includeBg) }
+            onImportColorVariants = { ids, includeBg, orderMode ->
+                viewModel.importPsdColorVariants(session, ids, includeBg, orderMode)
+            }
         )
     }
 
@@ -616,10 +618,11 @@ private fun AssetThumbnailCard(
             AsyncImage(
                 model = thumbReq,
                 contentDescription = asset.name,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceElevated.copy(alpha = 0.45f))
             )
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -683,8 +686,11 @@ private fun CompactPhoneAssetPill(
             AsyncImage(
                 model = pillThumbReq,
                 contentDescription = asset.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(34.dp).clip(CircleShape)
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surfaceElevated.copy(alpha = 0.45f))
             )
             Column {
                 Text(

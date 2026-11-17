@@ -20,6 +20,7 @@ import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PsdLayerNode
 import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.project.ProjectRepository
@@ -503,14 +504,26 @@ class WorkspaceViewModel(
         }
     }
 
-    fun importPsdColorVariants(session: PsdImportSession, selectedVariantIds: Set<String>, includeBackground: Boolean) {
+    fun importPsdColorVariants(
+        session: PsdImportSession,
+        selectedVariantIds: Set<String>,
+        includeBackground: Boolean,
+        orderMode: MultiColorOrderMode = _uiState.value.config.multiColorOrderMode
+    ) {
         val variants = session.colorVariants.variants.filter { it.layerId in selectedVariantIds }
         if (variants.isEmpty()) {
             _uiState.update { it.copy(statusMessage = "请至少勾选 1 个配色图层") }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在识别第 1 款配色中的对眼结构...") }
+            _uiState.update { state ->
+                state.copy(
+                    isBusy = true,
+                    psdSession = null,
+                    config = state.config.copy(multiColorOrderMode = orderMode),
+                    statusMessage = "正在识别第 1 款配色中的对眼结构..."
+                )
+            }
             runCatching {
                 val allVariantIds = session.colorVariants.variants.map { it.layerId }.toSet()
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
@@ -612,10 +625,10 @@ class WorkspaceViewModel(
                         )
                         addedCount++
                     } else {
-                        val targetBmp = if (analysis.plan.regions.size == 1) {
+                        val targetBmp = if (analysis.plan.regions.size > 1) {
                             psdDecoder.cropRegionBitmap(bmp, analysis.plan.regions[0])
                         } else {
-                            bmp
+                            psdDecoder.trimTransparentToSquare(bmp)
                         }
                         val id = "psdc_${UUID.randomUUID().toString().take(8)}"
                         val outFile = File(assetDir, "$id.png")

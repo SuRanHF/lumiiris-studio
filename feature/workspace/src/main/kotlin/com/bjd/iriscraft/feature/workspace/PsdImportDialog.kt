@@ -61,17 +61,19 @@ import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
+import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PsdLayerNode
 import com.bjd.iriscraft.core.psd.PsdLayerClassifier
 
 @Composable
 fun PsdImportDialog(
     session: PsdImportSession,
+    initialMultiColorOrderMode: MultiColorOrderMode = MultiColorOrderMode.GROUPED_BLOCKS,
     onDismiss: () -> Unit,
     onImportComposite: (includeBackground: Boolean) -> Unit,
     onImportCustomLayers: (List<PsdLayerNode>, includeBackground: Boolean) -> Unit,
     onImportSplitBatch: (Set<String>, includeBackground: Boolean) -> Unit,
-    onImportColorVariants: (Set<String>, includeBackground: Boolean) -> Unit = { _, _ -> }
+    onImportColorVariants: (Set<String>, includeBackground: Boolean, orderMode: MultiColorOrderMode) -> Unit = { _, _, _ -> }
 ) {
     val palette = LocalStudioPalette.current
     val doc = session.document
@@ -119,6 +121,9 @@ fun PsdImportDialog(
 
     var selectedColorIds by remember(colorVariants) {
         mutableStateOf(colorVariants.map { it.layerId }.toSet())
+    }
+    var selectedOrderMode by remember(initialMultiColorOrderMode) {
+        mutableStateOf(initialMultiColorOrderMode)
     }
 
     AlertDialog(
@@ -197,6 +202,19 @@ fun PsdImportDialog(
                                     onSelect = { colorViewMode = it }
                                 )
 
+                                StudioSegmentedSelector(
+                                    options = MultiColorOrderMode.entries,
+                                    selected = selectedOrderMode,
+                                    labelOf = {
+                                        if (it == MultiColorOrderMode.GROUPED_BLOCKS) {
+                                            "同色分块（红红红）"
+                                        } else {
+                                            "颜色交替（红蓝绿）"
+                                        }
+                                    },
+                                    onSelect = { selectedOrderMode = it }
+                                )
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -250,8 +268,11 @@ fun PsdImportDialog(
                                                             AsyncImage(
                                                                 model = req,
                                                                 contentDescription = variant.name,
-                                                                contentScale = ContentScale.Crop,
-                                                                modifier = Modifier.size(54.dp).clip(CircleShape)
+                                                                contentScale = ContentScale.Fit,
+                                                                modifier = Modifier
+                                                                    .size(56.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                                             )
                                                         } else {
                                                             Box(
@@ -311,8 +332,11 @@ fun PsdImportDialog(
                                                     AsyncImage(
                                                         model = req,
                                                         contentDescription = variant.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.size(28.dp).clip(CircleShape)
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                                     )
                                                     Spacer(Modifier.width(6.dp))
                                                 }
@@ -427,7 +451,7 @@ fun PsdImportDialog(
                 },
                 onClick = {
                     when (modeIndex) {
-                        3 -> onImportColorVariants(selectedColorIds, includeBackground)
+                        3 -> onImportColorVariants(selectedColorIds, includeBackground, selectedOrderMode)
                         0 -> onImportComposite(includeBackground)
                         1 -> onImportCustomLayers(editableLayers, includeBackground)
                         else -> onImportSplitBatch(selectedSplitIds, includeBackground)

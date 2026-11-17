@@ -106,19 +106,19 @@ class EyeAutoSplitAnalyzer {
         val usesAlphaMask = transparentCount.toFloat() / (pw * ph).toFloat() > 0.12f
         val (bgR, bgG, bgB) = if (usesAlphaMask) Triple(255, 255, 255) else estimateBorderBgColor(proxyPixels, pw, ph)
 
-        // Foreground binary mask on proxy
+        // Foreground binary mask on proxy (sensitive alpha >= 8 and color diff > 10 so pale handles stay intact)
         val fg = BooleanArray(pw * ph)
         for (i in proxyPixels.indices) {
             val argb = proxyPixels[i]
             val a = (argb ushr 24) and 0xFF
             if (usesAlphaMask) {
-                fg[i] = a >= 32
+                fg[i] = a >= 8
             } else {
                 val r = (argb ushr 16) and 0xFF
                 val g = (argb ushr 8) and 0xFF
                 val b = argb and 0xFF
                 val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
-                fg[i] = a >= 32 && maxDiff > 22
+                fg[i] = a >= 8 && maxDiff > 10
             }
         }
 
@@ -158,7 +158,7 @@ class EyeAutoSplitAnalyzer {
             return singleOrEmptyPlan(srcW, srcH, emptyList())
         }
 
-        // Attempt valley projection split if touching shadows joined two adjacent eyes into one capsule
+        // Attempt valley projection split if touching shadows joined two adjacent symmetrical eyeballs
         val splitAdjusted = ArrayList<ProxyComponent>(nonFrame.size * 2)
         for (comp in nonFrame) {
             splitAdjusted.addAll(tryValleySplitIfJoinedPair(comp, fg, pw))
@@ -176,7 +176,42 @@ class EyeAutoSplitAnalyzer {
         }
 
         val maxEyeArea = plausibleCircular.maxOf { it.area }
-        val filtered = plausibleCircular.filter { it.area >= max(9, (maxEyeArea * 0.24f).roundToInt()) }
+        val maxEyeDim = plausibleCircular.maxOf { max(it.width, it.height) }
+        val primaries = plausibleCircular.filter {
+            it.area >= max(9, (maxEyeArea * 0.40f).roundToInt()) &&
+                max(it.width, it.height) >= max(4, (maxEyeDim * 0.55f).roundToInt())
+        }.ifEmpty {
+            listOf(plausibleCircular.maxBy { it.area })
+        }
+
+        // Attach detached satellite parts (e.g. eye handles 眼柄 / outer catchlights) to nearest primary eyeball
+        val mergedPrimaries = primaries.toMutableList()
+        val primarySet = primaries.toSet()
+        for (part in splitAdjusted) {
+            if (part in primarySet || part.area < 4) continue
+            var bestIdx = -1
+            var bestDist = Float.MAX_VALUE
+            for (i in mergedPrimaries.indices) {
+                val p = mergedPrimaries[i]
+                val d = hypot(part.centerX - p.centerX, part.centerY - p.centerY)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0 && bestDist <= maxEyeDim * 1.35f) {
+                val p = mergedPrimaries[bestIdx]
+                mergedPrimaries[bestIdx] = ProxyComponent(
+                    minX = min(p.minX, part.minX),
+                    maxX = max(p.maxX, part.maxX),
+                    minY = min(p.minY, part.minY),
+                    maxY = max(p.maxY, part.maxY),
+                    area = p.area + part.area
+                )
+            }
+        }
+        val filtered = mergedPrimaries
+
         if (filtered.size <= 1) {
             val singleList = filtered.firstOrNull()?.let { comp ->
                 buildRegions(listOf(comp to (0 to 0)), srcW, srcH, pw, ph)
@@ -378,9 +413,7 @@ class EyeAutoSplitAnalyzer {
                 val splitX = comp.minX + minDx
                 val left = tighterSubBounds(fg, pw, comp.minX, splitX - 1, comp.minY, comp.maxY)
                 val right = tighterSubBounds(fg, pw, splitX + 1, comp.maxX, comp.minY, comp.maxY)
-                if (left != null && right != null &&
-                    left.area >= comp.area * 0.25f && right.area >= comp.area * 0.25f
-                ) {
+                if (left != null && right != null && isSymmetricPairHalves(left, right)) {
                     return listOf(left, right)
                 }
             }
@@ -410,14 +443,25 @@ class EyeAutoSplitAnalyzer {
                 val splitY = comp.minY + minDy
                 val top = tighterSubBounds(fg, pw, comp.minX, comp.maxX, comp.minY, splitY - 1)
                 val bottom = tighterSubBounds(fg, pw, comp.minX, comp.maxX, splitY + 1, comp.maxY)
-                if (top != null && bottom != null &&
-                    top.area >= comp.area * 0.25f && bottom.area >= comp.area * 0.25f
-                ) {
+                if (top != null && bottom != null && isSymmetricPairHalves(top, bottom)) {
                     return listOf(top, bottom)
                 }
             }
         }
         return listOf(comp)
+    }
+
+    /**
+     * Prevents valley split from slicing an eye handle (眼柄) off the eyeball:
+     * only allows splitting when BOTH halves match closely in area, width, height, and compact eye shape.
+     */
+    private fun isSymmetricPairHalves(a: ProxyComponent, b: ProxyComponent): Boolean {
+        val areaRatio = min(a.area, b.area).toFloat() / max(a.area, b.area).coerceAtLeast(1).toFloat()
+        val wRatio = min(a.width, b.width).toFloat() / max(a.width, b.width).coerceAtLeast(1).toFloat()
+        val hRatio = min(a.height, b.height).toFloat() / max(a.height, b.height).coerceAtLeast(1).toFloat()
+        val aspA = max(a.width, a.height).toFloat() / min(a.width, a.height).coerceAtLeast(1).toFloat()
+        val aspB = max(b.width, b.height).toFloat() / min(b.width, b.height).coerceAtLeast(1).toFloat()
+        return areaRatio >= 0.56f && wRatio >= 0.65f && hRatio >= 0.65f && aspA <= 1.55f && aspB <= 1.55f
     }
 
     private fun tighterSubBounds(
@@ -536,10 +580,10 @@ class EyeAutoSplitAnalyzer {
             val cx = center.first
             val cy = center.second
 
-            // Generous safety margin for anti-aliased rims / protruding eye handles;
+            // Generous 10% safety margin for anti-aliased rims / protruding eye handles;
             // only clamp extra outer padding against neighboring bounds — never clip inside [l..r, t..b]!
-            val padX = max((bw * 0.06f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(4))
-            val padY = max((bh * 0.06f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(4))
+            val padX = max((bw * 0.10f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(4))
+            val padY = max((bh * 0.10f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(4))
             var cropL = (l - padX).coerceAtLeast(0)
             var cropT = (t - padY).coerceAtLeast(0)
             var cropR = (r + padX).coerceAtMost(srcW)

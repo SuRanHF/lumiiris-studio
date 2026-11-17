@@ -8,6 +8,7 @@ import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PlacedEyeItem
 import kotlin.math.PI
 import kotlin.math.max
@@ -176,12 +177,13 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val rowSpanH = printedH + labelExtraH
 
         val n = assets.size
-        // Partition multiple designs into clearly separated visual blocks (column blocks if an explicit
-        // aisle fits between integer column groups; otherwise full-width row blocks with a wide cutting corridor).
+        val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
+        // Partition multiple designs into clearly separated visual blocks (GROUPED_BLOCKS),
+        // or cycle sequentially per slot across rows (INTERLEAVED: 红蓝绿 / 黑白紫 / 红蓝绿).
         val minColAisleExtraMm = 2.2f
         val desiredColAisleExtraMm = maxOf(5.0f, config.horizontalGapMm * 2.0f)
         val rawSlackW = usableW - evenSpanW
-        val useColumnBlocks = n > 1 && !isHoneycomb && cols >= n && (cols % n == 0) &&
+        val useColumnBlocks = !isInterleaved && n > 1 && !isHoneycomb && cols >= n && (cols % n == 0) &&
             (rawSlackW >= (n - 1) * minColAisleExtraMm)
         val extraColGap = if (useColumnBlocks) {
             minOf(desiredColAisleExtraMm, rawSlackW / (n - 1))
@@ -192,12 +194,12 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         } else evenStartX
         val adjOddStartX = if (useColumnBlocks) adjEvenStartX else oddStartX
 
-        val extraBlockGapY = if (n > 1 && !useColumnBlocks) {
+        val extraBlockGapY = if (!isInterleaved && n > 1 && !useColumnBlocks) {
             maxOf(6.5f, config.verticalGapMm * 2.6f)
         } else 0f
 
         var rows = 1 + ((usableH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
-        if (n > 1 && !useColumnBlocks && extraBlockGapY > 0f) {
+        if (!isInterleaved && n > 1 && !useColumnBlocks && extraBlockGapY > 0f) {
             while (rows > n) {
                 val transitions = minOf(rows, n) - 1
                 val neededH = (rows - 1) * rowStepY + rowSpanH + transitions * extraBlockGapY
@@ -207,7 +209,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
 
         val colGroupSize = if (useColumnBlocks) cols / n else 1
-        val rowToAsset = if (n > 1 && !useColumnBlocks && rows >= n) {
+        val rowToAsset = if (!isInterleaved && n > 1 && !useColumnBlocks && rows >= n) {
             val map = IntArray(rows)
             val baseRows = rows / n
             val remRows = rows % n
@@ -249,6 +251,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 }
                 val assetIdx = when {
                     n <= 1 -> 0
+                    isInterleaved -> counter % n
                     useColumnBlocks -> (c / colGroupSize).coerceIn(0, n - 1)
                     rowToAsset != null -> rowToAsset[rowIndex]
                     else -> ((counter * n) / totalSlots.coerceAtLeast(1)).coerceIn(0, n - 1)
@@ -316,6 +319,37 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 usableH = usableH,
                 labelExtraH = labelExtraH
             )
+        } else if (config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED) {
+            val mixedItems = mutableListOf<PlacedEyeItem>()
+            var cursorX = minX
+            var cursorY = minY
+            var rowMaxH = 0f
+            var rowIndex = 0
+            var counter = 0
+            while (counter < 600) {
+                val (triple, unitW) = specs[counter % specs.size]
+                val (asset, pw, ph) = triple
+                if (unitW > usableW + 0.01f || ph + labelExtraH > usableH + 0.01f) {
+                    counter++
+                    if (counter >= assets.size && mixedItems.isEmpty()) break
+                    continue
+                }
+                if (cursorX + unitW > maxX + 0.01f) {
+                    cursorY += rowMaxH + config.verticalGapMm + labelExtraH
+                    rowIndex++
+                    rowMaxH = 0f
+                    val stagger = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
+                        (unitW + config.horizontalGapMm) * 0.5f
+                    } else 0f
+                    cursorX = if (minX + stagger + unitW <= maxX + 0.01f) minX + stagger else minX
+                }
+                if (cursorY + ph + labelExtraH > maxY + 0.01f) break
+                addUnitItems(mixedItems, asset, 0, cursorX, cursorY, pw, ph, config, counter + 1)
+                cursorX += unitW + config.horizontalGapMm
+                rowMaxH = max(rowMaxH, ph)
+                counter++
+            }
+            mixedItems
         } else {
             // Mixed sizes still partition into separated horizontal asset blocks with a wide cutting corridor
             val mixedItems = mutableListOf<PlacedEyeItem>()

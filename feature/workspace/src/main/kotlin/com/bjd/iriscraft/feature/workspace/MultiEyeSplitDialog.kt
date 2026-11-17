@@ -2,6 +2,7 @@ package com.bjd.iriscraft.feature.workspace
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -216,14 +216,20 @@ fun MultiEyeSplitDialog(
                                         AsyncImage(
                                             model = reqL,
                                             contentDescription = "左眼 #${lIdx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(36.dp).clip(CircleShape)
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                         )
                                         AsyncImage(
                                             model = reqR,
                                             contentDescription = "右眼 #${rIdx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(36.dp).clip(CircleShape)
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -306,8 +312,11 @@ fun MultiEyeSplitDialog(
                                             AsyncImage(
                                                 model = imageReq,
                                                 contentDescription = "眼珠 #${cand.index + 1}",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.size(46.dp).clip(CircleShape)
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .size(50.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                             )
                                             if (isSelected) {
                                                 Icon(

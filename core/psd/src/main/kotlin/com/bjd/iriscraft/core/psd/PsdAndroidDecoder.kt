@@ -262,6 +262,69 @@ class PsdAndroidDecoder(
         return out
     }
 
+    /**
+     * Exact pixel-level trim for single-eye canvases: keeps every non-transparent pixel intact
+     * with safety margin and centers onto a 1:1 transparent square without approximation clipping.
+     */
+    fun trimTransparentToSquare(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w <= 2 || h <= 2) return source
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var minX = w
+        var maxX = -1
+        var minY = h
+        var maxY = -1
+        var transparentCount = 0
+        for (y in 0 until h) {
+            val off = y * w
+            for (x in 0 until w) {
+                val a = (pixels[off + x] ushr 24) and 0xFF
+                if (a > 2) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                } else {
+                    transparentCount++
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY || transparentCount < w * h * 0.05f) {
+            if (w == h) return source.copy(Bitmap.Config.ARGB_8888, false)
+            val side = max(w, h)
+            val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            Canvas(out).drawBitmap(source, (side - w) * 0.5f, (side - h) * 0.5f, null)
+            return out
+        }
+
+        val bw = maxX - minX + 1
+        val bh = maxY - minY + 1
+        val pad = max((max(bw, bh) * 0.04f).roundToInt(), 4)
+        val l = (minX - pad).coerceAtLeast(0)
+        val t = (minY - pad).coerceAtLeast(0)
+        val r = (maxX + 1 + pad).coerceAtMost(w)
+        val b = (maxY + 1 + pad).coerceAtMost(h)
+        val cw = (r - l).coerceAtLeast(1)
+        val ch = (b - t).coerceAtLeast(1)
+        val side = max(cw, ch).coerceAtLeast(1)
+        if (cw == side && ch == side) {
+            return Bitmap.createBitmap(source, l, t, cw, ch)
+        }
+        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val dstX = (side - cw) / 2
+        val dstY = (side - ch) / 2
+        Canvas(out).drawBitmap(
+            source,
+            Rect(l, t, l + cw, t + ch),
+            Rect(dstX, dstY, dstX + cw, dstY + ch),
+            null
+        )
+        return out
+    }
+
     suspend fun extractMultiEyeCrops(source: Bitmap): BitmapMultiEyeAnalysis = withContext(Dispatchers.IO) {
         val plan = analyzeMultiEyeBitmap(source)
         val crops = if (plan.regions.size >= 2) {
@@ -372,10 +435,10 @@ class PsdAndroidDecoder(
             paint.xfermode = mapBlendMode(stateNode.blendKey)
 
             val dstRect = Rect(
-                (stateNode.boundsLeft * scale).toInt(),
-                (stateNode.boundsTop * scale).toInt(),
-                (stateNode.boundsRight * scale).toInt(),
-                (stateNode.boundsBottom * scale).toInt()
+                (stateNode.boundsLeft * scale).roundToInt(),
+                (stateNode.boundsTop * scale).roundToInt(),
+                (stateNode.boundsRight * scale).roundToInt(),
+                (stateNode.boundsBottom * scale).roundToInt()
             )
             if (dstRect.width() > 0 && dstRect.height() > 0) {
                 canvas.drawBitmap(layerBitmap, null, dstRect, paint)
@@ -514,10 +577,10 @@ class PsdAndroidDecoder(
             paint.alpha = (l.node.opacity.coerceIn(0f, 1f) * 255f).toInt()
             paint.xfermode = mapBlendMode(l.node.blendKey)
             val dst = Rect(
-                padX + ((l.node.boundsLeft - minL) * scale).toInt(),
-                padY + ((l.node.boundsTop - minT) * scale).toInt(),
-                padX + ((l.node.boundsRight - minL) * scale).toInt(),
-                padY + ((l.node.boundsBottom - minT) * scale).toInt()
+                padX + ((l.node.boundsLeft - minL) * scale).roundToInt(),
+                padY + ((l.node.boundsTop - minT) * scale).roundToInt(),
+                padX + ((l.node.boundsRight - minL) * scale).roundToInt(),
+                padY + ((l.node.boundsBottom - minT) * scale).roundToInt()
             )
             canvas.drawBitmap(lb, null, dst, paint)
             lb.recycle()

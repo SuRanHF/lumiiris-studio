@@ -5,6 +5,7 @@ import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.OpticalCompensationConfig
 import com.bjd.iriscraft.core.model.PaperPresets
 import org.junit.Assert.assertEquals
@@ -202,5 +203,28 @@ class DefaultPrintLayoutEngineTest {
         val p2MinY = rowItems.filter { it.assetId == "p2" }.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
         val blockAisleY = p2MinY - p1MaxY
         assertTrue("Row block aisle ($blockAisleY mm) should be clearly wider than verticalGap", blockAisleY >= 8.0f)
+    }
+
+    @Test
+    fun `interleaved multi-color order cycles colors row-by-row like red-blue-green then black-white-purple`() {
+        val colorIds = listOf("red", "blue", "green", "black", "white", "purple")
+        val colors = colorIds.map { id ->
+            sampleAsset(id = id, diameterMm = 60f) // 60mm fits 3 columns across 198mm usable width
+        }
+        val cfg = LayoutConfig(
+            arrangementMode = ArrangementMode.GRID,
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            multiColorOrderMode = MultiColorOrderMode.INTERLEAVED,
+            horizontalGapMm = 2f,
+            verticalGapMm = 2f
+        )
+        val items = engine.generatePlan(colors, cfg).pages.single().items
+        // Expect at least 3 rows x 3 columns = 9 items cycling:
+        // Row 0: red, blue, green
+        // Row 1: black, white, purple
+        // Row 2: red, blue, green
+        assertTrue("Should fit >= 9 items, got ${items.size}", items.size >= 9)
+        assertEquals(listOf("red", "blue", "green", "black", "white", "purple", "red", "blue", "green"), items.take(9).map { it.assetId })
     }
 }

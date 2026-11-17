@@ -27,6 +27,12 @@ enum class FillStrategy(val displayName: String) {
 }
 
 @Serializable
+enum class MultiColorOrderMode(val displayName: String, val patternPreview: String) {
+    GROUPED_BLOCKS("同色分块", "红红红 / 蓝蓝蓝（按款分块）"),
+    INTERLEAVED("颜色交替", "红蓝绿 / 黑白紫（逐格交替）")
+}
+
+@Serializable
 enum class CutLineStyle(val displayName: String) {
     SOLID("细实线"),
     DASHED("虚线")
@@ -119,6 +125,7 @@ data class LayoutConfig(
     val arrangementMode: ArrangementMode = ArrangementMode.HONEYCOMB,
     val unitMode: LayoutUnitMode = LayoutUnitMode.PAIR,
     val fillStrategy: FillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+    val multiColorOrderMode: MultiColorOrderMode = MultiColorOrderMode.GROUPED_BLOCKS,
     val horizontalGapMm: Float = 2.5f,
     val verticalGapMm: Float = 2.5f,
     val pairInnerGapMm: Float = 1.5f,

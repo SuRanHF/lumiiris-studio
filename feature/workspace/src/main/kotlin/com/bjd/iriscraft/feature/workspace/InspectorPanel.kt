@@ -44,6 +44,7 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PaperPresets
 import com.bjd.iriscraft.core.model.UnitConverter
 import com.bjd.iriscraft.core.model.UnitType
@@ -184,6 +185,23 @@ fun InspectorPanel(
                         selected = config.fillStrategy,
                         labelOf = { it.displayName },
                         onSelect = { f -> onUpdateConfig(true) { it.copy(fillStrategy = f) } }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("多色 / 多款排布样式", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(3.dp))
+                    StudioSegmentedSelector(
+                        options = MultiColorOrderMode.entries,
+                        selected = config.multiColorOrderMode,
+                        labelOf = {
+                            if (it == MultiColorOrderMode.GROUPED_BLOCKS) {
+                                "同色分块（红红红）"
+                            } else {
+                                "颜色交替（红蓝绿）"
+                            }
+                        },
+                        onSelect = { order ->
+                            onUpdateConfig(false) { it.copy(multiColorOrderMode = order) }
+                        }
                     )
 
                     StudioSliderRow(

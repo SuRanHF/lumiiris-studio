@@ -178,6 +178,26 @@ class EyeAutoSplitAnalyzerTest {
         assertTrue("Cropped handle pixels must stay intact, count=$nonTransparent", nonTransparent > 18000)
     }
 
+    @Test
+    fun `does not split single eyeball with thin neck handle in valley split`() {
+        val w = 360
+        val h = 420
+        val pixels = IntArray(w * h) { 0x00000000 }
+        // Single eyeball radius 75 at cy=120, connected via narrow 16px neck to a wider bottom handle 80x90 (total height 255 > width 150 * 1.68)
+        drawSyntheticEye(pixels, w, cx = 180, cy = 120, radius = 75, irisColor = 0xFF00838F.toInt(), highlightLeft = true)
+        for (y in 190..215) {
+            for (x in 172..188) pixels[y * w + x] = 0xFF006064.toInt()
+        }
+        for (y in 216..305) {
+            for (x in 140..220) pixels[y * w + x] = 0xFF004D40.toInt()
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.SINGLE_OR_EMPTY, plan.topology)
+        assertEquals("Single eye + narrow-neck handle must stay as 1 region, not cut at neck", 1, plan.regions.size)
+        assertTrue("Bottom of handle (305) must remain enclosed", plan.regions[0].cropTop + plan.regions[0].cropHeight >= 305)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,
