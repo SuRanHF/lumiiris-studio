@@ -247,8 +247,8 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverInput,
                         onValueChange = { serverInput = it },
-                        label = { Text("GitHub 仓库 / version.json 或后端 URL") },
-                        placeholder = { Text("https://github.com/SuRanHF/lumiiris-releases") },
+                        label = { Text("Gitee / GitHub / version.json 更新源地址") },
+                        placeholder = { Text("https://gitee.com/wanoujj/lumiiris-releases") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

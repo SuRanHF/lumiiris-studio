@@ -37,14 +37,18 @@ private data class GitHubReleaseDto(
     val name: String = "",
     val body: String = "",
     val published_at: String = "",
+    val created_at: String = "",
     val assets: List<GitHubAssetDto> = emptyList()
 )
 
+class ExternalBrowserDownloadRequiredException(val targetUrl: String) :
+    IllegalStateException("需要使用系统浏览器打开网盘或网页下载链接")
+
 /**
  * Standardized HTTP client supporting:
- * 1. Aliyun / custom REST API (`docs/05_API_SPEC.md`)
- * 2. GitHub Public Releases repository (`https://github.com/owner/repo`) — works even with closed source via Releases-only repo
- * 3. Direct static JSON manifest URL (`https://.../version.json`)
+ * 1. Gitee Public Releases / raw manifests (`https://gitee.com/owner/repo`) with auto GitHub fallback
+ * 2. GitHub Public Releases repository (`https://github.com/owner/repo`)
+ * 3. Direct static JSON manifest URL (`https://.../version.json`) or Aliyun REST API (`docs/05_API_SPEC.md`)
  */
 class RemoteApiClient(
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -52,6 +56,10 @@ class RemoteApiClient(
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 ) {
+    companion object {
+        const val GITHUB_FALLBACK_REPO = "https://github.com/SuRanHF/lumiiris-releases"
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -61,8 +69,10 @@ class RemoteApiClient(
         runCatching {
             val clean = normalizeBaseUrl(baseUrl)
             val start = System.currentTimeMillis()
+            val giteeRepo = parseGiteeRepo(clean)
             val ghRepo = parseGitHubRepo(clean)
             val probeUrl = when {
+                giteeRepo != null -> "https://gitee.com/api/v5/repos/${giteeRepo.first}/${giteeRepo.second}"
                 ghRepo != null -> "https://api.github.com/repos/${ghRepo.first}/${ghRepo.second}"
                 clean.endsWith(".json", ignoreCase = true) -> clean
                 else -> "$clean/api/v1/app/version"
@@ -82,6 +92,17 @@ class RemoteApiClient(
     suspend fun fetchLatestVersion(baseUrl: String): Result<AppVersionInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = normalizeBaseUrl(baseUrl)
+            val giteeRepo = parseGiteeRepo(clean)
+            if (giteeRepo != null) {
+                val primaryResult = runCatching { fetchFromGitee(giteeRepo.first, giteeRepo.second) }
+                if (primaryResult.isSuccess) return@runCatching primaryResult.getOrThrow()
+                // Fallback to public GitHub Releases mirror if Gitee is not published or unreachable
+                val ghFallback = parseGitHubRepo(GITHUB_FALLBACK_REPO)
+                if (ghFallback != null) {
+                    return@runCatching fetchFromGitHub(ghFallback.first, ghFallback.second)
+                }
+                throw primaryResult.exceptionOrNull()!!
+            }
             val ghRepo = parseGitHubRepo(clean)
             if (ghRepo != null) {
                 return@runCatching fetchFromGitHub(ghRepo.first, ghRepo.second)
@@ -96,15 +117,44 @@ class RemoteApiClient(
         }
     }
 
+    private fun fetchFromGitee(owner: String, repo: String): AppVersionInfo {
+        for (branch in listOf("main", "master")) {
+            val rawUrl = "https://gitee.com/$owner/$repo/raw/$branch/version.json"
+            val rawReq = Request.Builder().url(rawUrl).get().build()
+            runCatching {
+                okHttpClient.newCall(rawReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string()
+                        if (!body.isNullOrBlank() && body.trimStart().startsWith("{")) {
+                            return json.decodeFromString<AppVersionInfo>(body)
+                        }
+                    }
+                }
+            }
+        }
+
+        val apiUrl = "https://gitee.com/api/v5/repos/$owner/$repo/releases/latest"
+        val apiReq = Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        okHttpClient.newCall(apiReq).execute().use { resp ->
+            if (!resp.isSuccessful) error("Gitee 检查更新失败: HTTP ${resp.code}")
+            val body = resp.body?.string() ?: error("Gitee 返回空响应")
+            val rel = json.decodeFromString<GitHubReleaseDto>(body)
+            return mapReleaseDto(rel, sourceLabel = "Gitee")
+        }
+    }
+
     private fun fetchFromGitHub(owner: String, repo: String): AppVersionInfo {
-        // Prefer version.json in Releases repo main branch if published; else parse GitHub Releases /latest
         val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/main/version.json"
         val rawReq = Request.Builder().url(rawUrl).get().build()
         runCatching {
             okHttpClient.newCall(rawReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string()
-                    if (!body.isNullOrBlank()) {
+                    if (!body.isNullOrBlank() && body.trimStart().startsWith("{")) {
                         return json.decodeFromString<AppVersionInfo>(body)
                     }
                 }
@@ -121,24 +171,28 @@ class RemoteApiClient(
             if (!resp.isSuccessful) error("GitHub 检查更新失败: HTTP ${resp.code}")
             val body = resp.body?.string() ?: error("GitHub 返回空响应")
             val rel = json.decodeFromString<GitHubReleaseDto>(body)
-            val apkAsset = rel.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-                ?: error("GitHub Release 未挂载 .apk 安装包")
-            val verName = rel.tag_name.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0.0" }
-            val codeFromBody = Regex("versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
-                .find(rel.body)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            val shaFromBody = Regex("sha256\\s*[:=]\\s*([a-fA-F0-9]{64})", RegexOption.IGNORE_CASE)
-                .find(rel.body)?.groupValues?.getOrNull(1).orEmpty()
-            val inferredCode = codeFromBody ?: inferVersionCode(verName)
-            return AppVersionInfo(
-                versionCode = inferredCode,
-                versionName = verName,
-                changelog = rel.body.ifBlank { rel.name },
-                apkUrl = apkAsset.browser_download_url,
-                sha256 = shaFromBody,
-                fileSizeBytes = apkAsset.size,
-                publishedAt = rel.published_at
-            )
+            return mapReleaseDto(rel, sourceLabel = "GitHub")
         }
+    }
+
+    private fun mapReleaseDto(rel: GitHubReleaseDto, sourceLabel: String): AppVersionInfo {
+        val apkAsset = rel.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+            ?: error("$sourceLabel Release 未挂载 .apk 安装包")
+        val verName = rel.tag_name.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0.0" }
+        val codeFromBody = Regex("versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(rel.body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val shaFromBody = Regex("sha256\\s*[:=]\\s*([a-fA-F0-9]{64})", RegexOption.IGNORE_CASE)
+            .find(rel.body)?.groupValues?.getOrNull(1).orEmpty()
+        val inferredCode = codeFromBody ?: inferVersionCode(verName)
+        return AppVersionInfo(
+            versionCode = inferredCode,
+            versionName = verName,
+            changelog = rel.body.ifBlank { rel.name },
+            apkUrl = apkAsset.browser_download_url,
+            sha256 = shaFromBody,
+            fileSizeBytes = apkAsset.size,
+            publishedAt = rel.published_at.ifBlank { rel.created_at }
+        )
     }
 
     private fun inferVersionCode(verName: String): Int {
@@ -149,6 +203,12 @@ class RemoteApiClient(
         return major * 100 + minor * 10 + patch
     }
 
+    private fun parseGiteeRepo(cleanUrl: String): Pair<String, String>? {
+        val regex = Regex("^https?://gitee\\.com/([^/]+)/([^/?#]+?)(?:\\.git)?(?:/.*)?$", RegexOption.IGNORE_CASE)
+        val m = regex.matchEntire(cleanUrl) ?: return null
+        return m.groupValues[1] to m.groupValues[2]
+    }
+
     private fun parseGitHubRepo(cleanUrl: String): Pair<String, String>? {
         val regex = Regex("^https?://github\\.com/([^/]+)/([^/?#]+?)(?:\\.git)?(?:/.*)?$", RegexOption.IGNORE_CASE)
         val m = regex.matchEntire(cleanUrl) ?: return null
@@ -157,47 +217,76 @@ class RemoteApiClient(
 
     suspend fun fetchNotices(baseUrl: String): Result<List<InAppNotice>> = withContext(Dispatchers.IO) {
         runCatching {
-            val clean = normalizeBaseUrl(baseUrl)
-            val ghRepo = parseGitHubRepo(clean)
-            if (ghRepo != null) {
-                val url = "https://raw.githubusercontent.com/${ghRepo.first}/${ghRepo.second}/main/notices.json"
-                val req = Request.Builder().url(url).get().build()
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.code == 404) return@runCatching emptyList()
-                    if (!resp.isSuccessful) error("拉取公告失败: HTTP ${resp.code}")
-                    val body = resp.body?.string() ?: return@runCatching emptyList()
-                    return@runCatching json.decodeFromString<NoticesResponseEnvelope>(body).notices
-                }
-            }
-            val req = Request.Builder().url("$clean/api/v1/notices").get().build()
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("拉取公告失败: HTTP ${resp.code}")
-                val body = resp.body?.string() ?: error("服务器返回空响应")
-                json.decodeFromString<NoticesResponseEnvelope>(body).notices
-            }
+            fetchRepoOrApiJson(
+                baseUrl = baseUrl,
+                repoFileName = "notices.json",
+                apiPath = "/api/v1/notices",
+                parseJson = { body -> json.decodeFromString<NoticesResponseEnvelope>(body).notices },
+                fallbackOnNotFound = { emptyList() }
+            )
         }
     }
 
     suspend fun fetchResourcePacks(baseUrl: String): Result<List<RemoteResourcePack>> = withContext(Dispatchers.IO) {
         runCatching {
-            val clean = normalizeBaseUrl(baseUrl)
-            val ghRepo = parseGitHubRepo(clean)
-            if (ghRepo != null) {
-                val url = "https://raw.githubusercontent.com/${ghRepo.first}/${ghRepo.second}/main/resources.json"
-                val req = Request.Builder().url(url).get().build()
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.code == 404) return@runCatching emptyList()
-                    if (!resp.isSuccessful) error("拉取远端素材包失败: HTTP ${resp.code}")
-                    val body = resp.body?.string() ?: return@runCatching emptyList()
-                    return@runCatching json.decodeFromString<ResourcesResponseEnvelope>(body).resources
+            fetchRepoOrApiJson(
+                baseUrl = baseUrl,
+                repoFileName = "resources.json",
+                apiPath = "/api/v1/resources",
+                parseJson = { body -> json.decodeFromString<ResourcesResponseEnvelope>(body).resources },
+                fallbackOnNotFound = { emptyList() }
+            )
+        }
+    }
+
+    private fun <T> fetchRepoOrApiJson(
+        baseUrl: String,
+        repoFileName: String,
+        apiPath: String,
+        parseJson: (String) -> T,
+        fallbackOnNotFound: () -> T
+    ): T {
+        val clean = normalizeBaseUrl(baseUrl)
+        val giteeRepo = parseGiteeRepo(clean)
+        if (giteeRepo != null) {
+            for (branch in listOf("main", "master")) {
+                val url = "https://gitee.com/${giteeRepo.first}/${giteeRepo.second}/raw/$branch/$repoFileName"
+                val parsed = runCatching {
+                    okHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                        if (!resp.isSuccessful) null
+                        else resp.body?.string()?.takeIf { it.trimStart().startsWith("{") }?.let(parseJson)
+                    }
+                }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            val gh = parseGitHubRepo(GITHUB_FALLBACK_REPO)
+            if (gh != null) {
+                val url = "https://raw.githubusercontent.com/${gh.first}/${gh.second}/main/$repoFileName"
+                okHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                    if (resp.code == 404) return fallbackOnNotFound()
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string() ?: return fallbackOnNotFound()
+                        return parseJson(body)
+                    }
                 }
             }
-            val req = Request.Builder().url("$clean/api/v1/resources").get().build()
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("拉取远端素材包失败: HTTP ${resp.code}")
-                val body = resp.body?.string() ?: error("服务器返回空响应")
-                json.decodeFromString<ResourcesResponseEnvelope>(body).resources
+            return fallbackOnNotFound()
+        }
+        val ghRepo = parseGitHubRepo(clean)
+        if (ghRepo != null) {
+            val url = "https://raw.githubusercontent.com/${ghRepo.first}/${ghRepo.second}/main/$repoFileName"
+            okHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (resp.code == 404) return fallbackOnNotFound()
+                if (!resp.isSuccessful) error("请求失败: HTTP ${resp.code}")
+                val body = resp.body?.string() ?: return fallbackOnNotFound()
+                return parseJson(body)
             }
+        }
+        val req = Request.Builder().url("$clean$apiPath").get().build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("请求失败: HTTP ${resp.code}")
+            val body = resp.body?.string() ?: error("服务器返回空响应")
+            return parseJson(body)
         }
     }
 
@@ -211,6 +300,12 @@ class RemoteApiClient(
             val req = Request.Builder().url(url).get().build()
             okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("下载失败: HTTP ${resp.code}")
+                val contentType = resp.header("Content-Type").orEmpty()
+                if (destFile.name.endsWith(".apk", ignoreCase = true) &&
+                    contentType.contains("text/html", ignoreCase = true)
+                ) {
+                    throw ExternalBrowserDownloadRequiredException(url)
+                }
                 val body = resp.body ?: error("下载内容为空")
                 val total = body.contentLength()
                 destFile.parentFile?.mkdirs()
@@ -221,9 +316,18 @@ class RemoteApiClient(
 
                 body.byteStream().use { input ->
                     FileOutputStream(destFile).use { output ->
+                        var firstChunk = true
                         while (true) {
                             val read = input.read(buf)
                             if (read <= 0) break
+                            if (firstChunk && destFile.name.endsWith(".apk", ignoreCase = true)) {
+                                firstChunk = false
+                                val isZipApk = read >= 2 && buf[0] == 'P'.code.toByte() && buf[1] == 'K'.code.toByte()
+                                if (!isZipApk) {
+                                    destFile.delete()
+                                    throw ExternalBrowserDownloadRequiredException(url)
+                                }
+                            }
                             output.write(buf, 0, read)
                             digest.update(buf, 0, read)
                             downloaded += read

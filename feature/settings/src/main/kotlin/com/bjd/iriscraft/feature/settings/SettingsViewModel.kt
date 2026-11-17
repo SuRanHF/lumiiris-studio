@@ -13,6 +13,7 @@ import com.bjd.iriscraft.core.model.RemoteResourcePack
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.bjd.iriscraft.core.network.AppPreferencesStore
+import com.bjd.iriscraft.core.network.ExternalBrowserDownloadRequiredException
 import com.bjd.iriscraft.core.network.RemoteApiClient
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.push.AliyunEmasPushAdapter
@@ -177,11 +178,22 @@ class SettingsViewModel(
                     }
                 },
                 onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            downloadProgress = null,
-                            updateStatusText = "下载更新失败：${err.message}"
-                        )
+                    if (err is ExternalBrowserDownloadRequiredException) {
+                        appContext.startActivity(updateManager.createBrowserDownloadIntent(err.targetUrl))
+                        _uiState.update {
+                            it.copy(
+                                availableUpdate = null,
+                                downloadProgress = null,
+                                updateStatusText = "已在浏览器打开 v${info.versionName} 下载页，请保存并安装"
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                downloadProgress = null,
+                                updateStatusText = "下载更新失败：${err.message}"
+                            )
+                        }
                     }
                 }
             )

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.bjd.iriscraft.core.model.AppVersionInfo
+import com.bjd.iriscraft.core.network.ExternalBrowserDownloadRequiredException
 import com.bjd.iriscraft.core.network.RemoteApiClient
 import java.io.File
 
@@ -44,6 +45,9 @@ class UpdateManager(
         info: AppVersionInfo,
         onProgress: (Float) -> Unit
     ): Result<File> {
+        if (isExternalSharePageUrl(info.apkUrl)) {
+            return Result.failure(ExternalBrowserDownloadRequiredException(info.apkUrl))
+        }
         val outFile = File(context.cacheDir, "updates/LumiIris-v${info.versionName}.apk")
         return apiClient.downloadFile(
             url = info.apkUrl,
@@ -52,6 +56,22 @@ class UpdateManager(
             onProgress = onProgress
         )
     }
+
+    fun isExternalSharePageUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("123pan.") ||
+            lower.contains("123865.") ||
+            lower.contains("123684.") ||
+            lower.contains("123912.") ||
+            lower.contains("pan.baidu.") ||
+            lower.contains("quark.cn") ||
+            lower.contains("lanzou")
+    }
+
+    fun createBrowserDownloadIntent(url: String): Intent =
+        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
     fun canInstallPackages(): Boolean = context.packageManager.canRequestPackageInstalls()
 
