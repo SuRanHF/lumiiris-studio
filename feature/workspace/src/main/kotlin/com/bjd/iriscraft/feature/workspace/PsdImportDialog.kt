@@ -4,19 +4,26 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -32,6 +39,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,10 +55,13 @@ fun PsdImportDialog(
     onDismiss: () -> Unit,
     onImportComposite: () -> Unit,
     onImportCustomLayers: (List<PsdLayerNode>) -> Unit,
-    onImportSplitBatch: (Set<String>) -> Unit
+    onImportSplitBatch: (Set<String>) -> Unit,
+    onImportColorVariants: (Set<String>) -> Unit = {}
 ) {
     val palette = LocalStudioPalette.current
     val doc = session.document
+    val colorVariants = session.colorVariants.variants
+    val hasColorVariants = colorVariants.size >= 2
 
     val splittableItems = remember(doc) {
         val groups = doc.layersTopToBottom.filter { it.node.isGroup && it.node.depth == 0 }.map { it.node }
@@ -59,8 +71,19 @@ fun PsdImportDialog(
         groups + standalone
     }
 
-    var modeIndex by remember(doc) {
-        mutableIntStateOf(if (splittableItems.size > 1) 2 else 0)
+    // Modes: 0=A合并, 1=B图层调控, 2=C批量拆出, 3=D多色层自动拆出 (only when detected >=2)
+    val tabOptions = remember(hasColorVariants) {
+        if (hasColorVariants) listOf(3, 0, 1, 2) else listOf(0, 1, 2)
+    }
+
+    var modeIndex by remember(doc, hasColorVariants) {
+        mutableIntStateOf(
+            when {
+                hasColorVariants -> 3
+                splittableItems.size > 1 -> 2
+                else -> 0
+            }
+        )
     }
     var editableLayers by remember(session) {
         mutableStateOf(doc.layersTopToBottom.map { it.node })
@@ -70,6 +93,10 @@ fun PsdImportDialog(
         mutableStateOf(splittableItems.filter { it.visible }.map { it.id }.toSet().ifEmpty {
             splittableItems.map { it.id }.toSet()
         })
+    }
+
+    var selectedColorIds by remember(colorVariants) {
+        mutableStateOf(colorVariants.map { it.layerId }.toSet())
     }
 
     AlertDialog(
@@ -87,13 +114,14 @@ fun PsdImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StudioSegmentedSelector(
-                    options = listOf(0, 1, 2),
+                    options = tabOptions,
                     selected = modeIndex,
                     labelOf = {
                         when (it) {
-                            0 -> "A·合并成品"
-                            1 -> "B·图层调控"
-                            else -> "C·批量拆出"
+                            3 -> "D·多色(${colorVariants.size})"
+                            0 -> "A·合并"
+                            1 -> "B·图层"
+                            else -> "C·拆组"
                         }
                     },
                     onSelect = { modeIndex = it }
@@ -105,6 +133,68 @@ fun PsdImportDialog(
                     label = "psdModeTab"
                 ) { tab ->
                     when (tab) {
+                        3 -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        buildString {
+                                            append("自动识别到 ${colorVariants.size} 款叠层配色")
+                                            session.colorVariants.parentGroupName?.let { append("（$it）") }
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.primary
+                                    )
+                                }
+                                Text(
+                                    "勾选需要导出的色号，每款均会自动保留共享的高光、瞳孔与眼白图层后合成导入：",
+                                    fontSize = 11.sp,
+                                    color = palette.textSecondary
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { selectedColorIds = colorVariants.map { it.layerId }.toSet() }) {
+                                        Text("全选", fontSize = 11.sp)
+                                    }
+                                    TextButton(onClick = { selectedColorIds = emptySet() }) {
+                                        Text("全不选", fontSize = 11.sp)
+                                    }
+                                }
+                                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+                                    items(colorVariants, key = { it.layerId }) { variant ->
+                                        val checked = variant.layerId in selectedColorIds
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedColorIds = if (checked) selectedColorIds - variant.layerId else selectedColorIds + variant.layerId
+                                                }
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = { on ->
+                                                    selectedColorIds = if (on) selectedColorIds + variant.layerId else selectedColorIds - variant.layerId
+                                                }
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(variant.swatchArgb))
+                                                    .border(1.dp, palette.divider, CircleShape)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(variant.name, fontSize = 13.sp, color = palette.textPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         0 -> {
                             Text(
                                 if (doc.hasMergedImage) {
@@ -194,12 +284,14 @@ fun PsdImportDialog(
         confirmButton = {
             StudioPrimaryButton(
                 text = when (modeIndex) {
+                    3 -> "一键拆出 (${selectedColorIds.size} 色)"
                     0 -> "导入成品图"
                     1 -> "合成导入"
                     else -> "批量拆出 (${selectedSplitIds.size})"
                 },
                 onClick = {
                     when (modeIndex) {
+                        3 -> onImportColorVariants(selectedColorIds)
                         0 -> onImportComposite()
                         1 -> onImportCustomLayers(editableLayers)
                         else -> onImportSplitBatch(selectedSplitIds)

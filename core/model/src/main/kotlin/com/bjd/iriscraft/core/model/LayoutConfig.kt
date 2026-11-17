@@ -34,10 +34,10 @@ enum class CutLineStyle(val displayName: String) {
 
 @Serializable
 data class MarginsMm(
-    val top: Float = 8f,
-    val bottom: Float = 14f,
-    val left: Float = 8f,
-    val right: Float = 8f
+    val top: Float = 6f,
+    val bottom: Float = 8f,
+    val left: Float = 6f,
+    val right: Float = 6f
 )
 
 @Serializable
@@ -119,8 +119,8 @@ data class LayoutConfig(
     val arrangementMode: ArrangementMode = ArrangementMode.HONEYCOMB,
     val unitMode: LayoutUnitMode = LayoutUnitMode.PAIR,
     val fillStrategy: FillStrategy = FillStrategy.AUTO_FILL_SINGLE,
-    val horizontalGapMm: Float = 3.0f,
-    val verticalGapMm: Float = 3.0f,
+    val horizontalGapMm: Float = 2.5f,
+    val verticalGapMm: Float = 2.5f,
     val pairInnerGapMm: Float = 1.5f,
     val pairRightEyeMirror: Boolean = false,
     val autoMultiPage: Boolean = true,

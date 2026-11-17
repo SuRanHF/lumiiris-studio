@@ -9,12 +9,14 @@ import com.bjd.iriscraft.core.model.PsdLayerNode
 import com.bjd.iriscraft.core.model.ShowcasePlan
 import com.bjd.iriscraft.core.psd.EyeAutoSplitPlan
 import com.bjd.iriscraft.core.psd.ParsedPsdDocument
+import com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis
 import java.io.File
 
 data class PsdImportSession(
     val sourceFileName: String,
     val localTempPsdFile: File,
-    val document: ParsedPsdDocument
+    val document: ParsedPsdDocument,
+    val colorVariants: PsdColorVariantsAnalysis = PsdColorVariantsAnalysis(emptyList())
 )
 
 data class DetectedEyeCandidate(

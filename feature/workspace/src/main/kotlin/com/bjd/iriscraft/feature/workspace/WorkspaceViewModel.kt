@@ -222,11 +222,17 @@ class WorkspaceViewModel(
                             } ?: error("无法读取 PSD 文件流")
                         }
                         val parsedMeta = psdDecoder.parseMetadata(tempPsd)
+                        val colorAnalysis = runCatching { psdDecoder.detectColorVariants(tempPsd, parsedMeta) }
+                            .getOrDefault(com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis(emptyList()))
                         _uiState.update {
                             it.copy(
                                 isBusy = false,
-                                psdSession = PsdImportSession(fileName, tempPsd, parsedMeta),
-                                statusMessage = null
+                                psdSession = PsdImportSession(fileName, tempPsd, parsedMeta, colorAnalysis),
+                                statusMessage = if (colorAnalysis.variants.size >= 2) {
+                                    "已自动识别出 ${colorAnalysis.variants.size} 款叠层配色"
+                                } else {
+                                    null
+                                }
                             )
                         }
                         return@launch
@@ -348,6 +354,115 @@ class WorkspaceViewModel(
 
     fun dismissPsdDialog() {
         _uiState.update { it.copy(psdSession = null) }
+    }
+
+    fun importPsdColorVariants(session: PsdImportSession, selectedVariantIds: Set<String>) {
+        val variants = session.colorVariants.variants.filter { it.layerId in selectedVariantIds }
+        if (variants.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "请至少勾选 1 个配色图层") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, psdSession = null, statusMessage = "正在按配色逐层流式合成 ${variants.size} 款瞳孔...") }
+            runCatching {
+                val allVariantIds = session.colorVariants.variants.map { it.layerId }.toSet()
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val layersSnapshot = session.document.layersTopToBottom.map { it.node }
+                val basePrefix = session.sourceFileName.substringBeforeLast('.').take(10)
+                var addedCount = 0
+
+                for (variant in variants) {
+                    val bmp = psdDecoder.composeColorVariant(
+                        psdFile = session.localTempPsdFile,
+                        doc = session.document,
+                        activeVariantId = variant.layerId,
+                        allVariantIds = allVariantIds,
+                        maxOutputDimension = 1600
+                    )
+                    // If the colorway artwork also contains 1 or 2 pairs on the canvas, extract clean primary pair automatically!
+                    val splitPlan = withContext(Dispatchers.IO) { psdDecoder.analyzeMultiEyeBitmap(bmp) }
+                    val pairGroups = splitPlan.dedupedPairGroups
+                    if (pairGroups.isNotEmpty() && splitPlan.regions.size >= 2) {
+                        for ((pIdx, pair) in pairGroups.withIndex()) {
+                            val bmpL = psdDecoder.cropRegionBitmap(bmp, splitPlan.regions[pair.first])
+                            val bmpR = psdDecoder.cropRegionBitmap(bmp, splitPlan.regions[pair.second])
+                            val id = "psdc_${UUID.randomUUID().toString().take(8)}"
+                            val fileL = File(assetDir, "${id}_l.png")
+                            val fileR = File(assetDir, "${id}_r.png")
+                            withContext(Dispatchers.IO) {
+                                ImageImportHelper.saveBitmapAsPng(bmpL, fileL)
+                                ImageImportHelper.saveBitmapAsPng(bmpR, fileR)
+                            }
+                            val lw = bmpL.width
+                            val lh = bmpL.height
+                            bmpL.recycle(); bmpR.recycle()
+
+                            val nextIdx = _uiState.value.assets.size + 1
+                            val suffix = if (pairGroups.size > 1) "_第${pIdx + 1}对" else ""
+                            addAssetAndRelayout(
+                                EyeAsset(
+                                    id = id,
+                                    name = "${variant.name.take(12)}$suffix",
+                                    code = "#%02d".format(nextIdx),
+                                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                    localBitmapPath = fileL.absolutePath,
+                                    pairedRightBitmapPath = fileR.absolutePath,
+                                    psdSourcePath = session.localTempPsdFile.absolutePath,
+                                    psdLayers = layersSnapshot,
+                                    originalWidthPx = lw,
+                                    originalHeightPx = lh
+                                )
+                            )
+                            addedCount++
+                        }
+                        bmp.recycle()
+                    } else {
+                        val id = "psdc_${UUID.randomUUID().toString().take(8)}"
+                        val outFile = File(assetDir, "$id.png")
+                        withContext(Dispatchers.IO) {
+                            ImageImportHelper.saveBitmapAsPng(bmp, outFile)
+                        }
+                        val w = bmp.width
+                        val h = bmp.height
+                        bmp.recycle()
+
+                        val nextIdx = _uiState.value.assets.size + 1
+                        addAssetAndRelayout(
+                            EyeAsset(
+                                id = id,
+                                name = "${basePrefix}_${variant.name.take(10)}",
+                                code = "#%02d".format(nextIdx),
+                                sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                localBitmapPath = outFile.absolutePath,
+                                psdSourcePath = session.localTempPsdFile.absolutePath,
+                                psdLayers = layersSnapshot,
+                                originalWidthPx = w,
+                                originalHeightPx = h
+                            )
+                        )
+                        addedCount++
+                    }
+                }
+                addedCount
+            }.onSuccess { addedCount ->
+                _uiState.update { state ->
+                    val cfg = state.config.copy(
+                        unitMode = LayoutUnitMode.PAIR,
+                        fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
+                    )
+                    val newPlan = printEngine.generatePlan(state.assets, cfg, state.selectedAssetId)
+                    state.copy(
+                        isBusy = false,
+                        config = cfg,
+                        plan = newPlan,
+                        layoutPulseNonce = state.layoutPulseNonce + 1,
+                        statusMessage = "已自动识别并合成 ${variants.size} 款配色（共导入 $addedCount 组）并铺满整页"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "多色拆解失败: ${err.message}") }
+            }
+        }
     }
 
     fun importPsdComposite(session: PsdImportSession) {

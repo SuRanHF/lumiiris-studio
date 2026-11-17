@@ -37,8 +37,41 @@ data class BitmapMultiEyeAnalysis(
  */
 class PsdAndroidDecoder(
     private val parser: PsdBinaryParser = PsdBinaryParser(),
-    private val autoSplitter: EyeAutoSplitAnalyzer = EyeAutoSplitAnalyzer()
+    private val autoSplitter: EyeAutoSplitAnalyzer = EyeAutoSplitAnalyzer(),
+    private val colorVariantAnalyzer: PsdColorVariantAnalyzer = PsdColorVariantAnalyzer(parser)
 ) {
+
+    suspend fun detectColorVariants(psdFile: File, doc: ParsedPsdDocument): PsdColorVariantsAnalysis =
+        withContext(Dispatchers.IO) {
+            colorVariantAnalyzer.analyze(psdFile, doc)
+        }
+
+    suspend fun composeColorVariant(
+        psdFile: File,
+        doc: ParsedPsdDocument,
+        activeVariantId: String,
+        allVariantIds: Set<String>,
+        maxOutputDimension: Int = 1600
+    ): Bitmap = withContext(Dispatchers.IO) {
+        val nodeMap = doc.layersTopToBottom.associate { it.node.id to it.node }
+        val activeAncestors = HashSet<String>()
+        var curParent = nodeMap[activeVariantId]?.parentGroupId
+        var guard = 0
+        while (curParent != null && guard < 32) {
+            activeAncestors.add(curParent)
+            curParent = nodeMap[curParent]?.parentGroupId
+            guard++
+        }
+        val overrideNodes = doc.layersTopToBottom.map { parsed ->
+            val n = parsed.node
+            when {
+                n.id in allVariantIds -> n.copy(visible = n.id == activeVariantId)
+                n.id in activeAncestors -> n.copy(visible = true)
+                else -> n
+            }
+        }
+        composeLayers(psdFile, doc, overrideNodes, maxOutputDimension)
+    }
 
     fun analyzeMultiEyeBitmap(source: Bitmap): EyeAutoSplitPlan {
         val srcW = source.width.coerceAtLeast(1)

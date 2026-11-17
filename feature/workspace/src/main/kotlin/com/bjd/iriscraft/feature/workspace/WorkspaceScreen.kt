@@ -479,7 +479,8 @@ fun WorkspaceScreen(
             onDismiss = viewModel::dismissPsdDialog,
             onImportComposite = { viewModel.importPsdComposite(session) },
             onImportCustomLayers = { nodes -> viewModel.importPsdCustomLayers(session, nodes) },
-            onImportSplitBatch = { ids -> viewModel.importPsdSplitBatch(session, ids) }
+            onImportSplitBatch = { ids -> viewModel.importPsdSplitBatch(session, ids) },
+            onImportColorVariants = { ids -> viewModel.importPsdColorVariants(session, ids) }
         )
     }
 

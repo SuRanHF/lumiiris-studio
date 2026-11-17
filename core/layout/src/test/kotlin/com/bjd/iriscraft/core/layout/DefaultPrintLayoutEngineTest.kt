@@ -124,4 +124,25 @@ class DefaultPrintLayoutEngineTest {
         // Paired L+R assets must not force synthetic mirroring over artist's right bitmap
         assertTrue(items.none { it.mirrorHorizontal })
     }
+
+    @Test
+    fun `grid and honeycomb pair fills center symmetrically and fill sheet height without wasted bottom gap`() {
+        val asset = sampleAsset(id = "s1", diameterMm = 16f)
+        for (mode in listOf(ArrangementMode.GRID, ArrangementMode.HONEYCOMB)) {
+            val cfg = LayoutConfig(
+                arrangementMode = mode,
+                unitMode = LayoutUnitMode.PAIR,
+                fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+            )
+            val plan = engine.generatePlan(listOf(asset), cfg)
+            val items = plan.pages.single().items
+            assertTrue("Mode $mode should fill A4 with >= 100 items, got ${items.size}", items.size >= 100)
+            val minLeft = items.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+            val maxRight = items.maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
+            val rightMargin = cfg.effectivePaperWidthMm - maxRight
+            assertEquals("Mode $mode left/right outer margins should match symmetrically", minLeft, rightMargin, 0.2f)
+            val maxBottom = items.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
+            assertTrue("Mode $mode should reach near bottom of A4 (>260mm), was $maxBottom", maxBottom > 260f)
+        }
+    }
 }

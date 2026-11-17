@@ -50,13 +50,17 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
 
         val scale = config.opticalCompensation.effectiveScale()
-        val labelExtraH = if (config.guides.labelEnabled) 3.4f else 0f
-        val calibrationReserve = if (config.guides.colorCalibrationBarEnabled) 8.5f else 0f
+        val labelExtraH = if (config.guides.labelEnabled) 3.2f else 0f
+        // Avoid double-subtracting margins.bottom and calibrationReserve so bottom rows pack right above the bar
+        val effectiveBottomMargin = max(
+            config.margins.bottom.coerceAtLeast(0f),
+            if (config.guides.colorCalibrationBarEnabled) 8.5f else 0f
+        )
 
         val minX = config.margins.left.coerceAtLeast(0f)
         val minY = config.margins.top.coerceAtLeast(0f)
         val maxX = (paperW - config.margins.right).coerceAtLeast(minX + 5f)
-        val maxY = (paperH - config.margins.bottom - calibrationReserve).coerceAtLeast(minY + 5f)
+        val maxY = (paperH - effectiveBottomMargin).coerceAtLeast(minY + 5f)
         val usableW = maxX - minX
         val usableH = maxY - minY
 
@@ -91,32 +95,97 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
     ): LayoutPlan {
         val printedW = (asset.targetWidthMm * scale).coerceAtLeast(2f)
         val printedH = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+        val items = layoutUniformSheet(
+            assets = listOf(asset),
+            printedW = printedW,
+            printedH = printedH,
+            config = config,
+            minX = minX,
+            minY = minY,
+            usableW = usableW,
+            usableH = usableH,
+            labelExtraH = labelExtraH
+        )
+        val page = LayoutPage(0, paperW, paperH, items)
+        return LayoutPlan(
+            pages = listOf(page),
+            statistics = computeStats(listOf(page), usableW, usableH, overflowCount = 0)
+        )
+    }
+
+    /**
+     * Shared centered, full-sheet Grid & Honeycomb packing routine used by both single-design
+     * fill and uniform-size multi-colorway/multi-pair cycling so pages pack symmetrically edge-to-edge.
+     */
+    private fun layoutUniformSheet(
+        assets: List<EyeAsset>,
+        printedW: Float,
+        printedH: Float,
+        config: LayoutConfig,
+        minX: Float,
+        minY: Float,
+        usableW: Float,
+        usableH: Float,
+        labelExtraH: Float
+    ): MutableList<PlacedEyeItem> {
         val isPair = config.unitMode == LayoutUnitMode.PAIR
         val unitW = if (isPair) printedW * 2f + config.pairInnerGapMm else printedW
         val stepX = unitW + config.horizontalGapMm
+        val items = mutableListOf<PlacedEyeItem>()
+
+        if (unitW > usableW + 0.01f || printedH + labelExtraH > usableH + 0.01f) {
+            return items
+        }
+
+        val cols = (((usableW + config.horizontalGapMm + 0.01f) / stepX).toInt()).coerceAtLeast(1)
+        val evenSpanW = (cols - 1) * stepX + unitW
+
+        val isHoneycomb = config.arrangementMode == ArrangementMode.HONEYCOMB
+        val stagger = if (isHoneycomb) stepX * 0.5f else 0f
+        val oddFitsAllCols = isHoneycomb && (evenSpanW + stagger <= usableW + 0.01f)
+        val oddCols = when {
+            !isHoneycomb -> cols
+            oddFitsAllCols -> cols
+            else -> (cols - 1).coerceAtLeast(1)
+        }
+
+        // Center columns symmetrically so neither left/right margin looks lopsided
+        val evenStartX: Float
+        val oddStartX: Float
+        if (!isHoneycomb) {
+            evenStartX = minX + (usableW - evenSpanW) * 0.5f
+            oddStartX = evenStartX
+        } else if (oddFitsAllCols) {
+            val envelopeW = evenSpanW + stagger
+            evenStartX = minX + (usableW - envelopeW) * 0.5f
+            oddStartX = evenStartX + stagger
+        } else {
+            evenStartX = minX + (usableW - evenSpanW) * 0.5f
+            oddStartX = if (oddCols < cols) evenStartX + stagger else evenStartX
+        }
 
         val rowStepY = computeRowStepY(
             printedW = printedW,
             printedH = printedH,
             unitW = unitW,
+            staggerX = stagger,
             isPair = isPair,
             config = config,
             labelExtraH = labelExtraH
         )
+        val rowSpanH = printedH + labelExtraH
+        val rows = 1 + ((usableH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
+        val usedTotalH = (rows - 1) * rowStepY + rowSpanH
+        val startY = minY + ((usableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
 
-        val items = mutableListOf<PlacedEyeItem>()
-        var y = minY
-        var rowIndex = 0
-        var counter = 1
-
-        while (y + printedH + labelExtraH <= maxY + 0.01f) {
-            val staggerOffset = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
-                stepX * 0.5f
-            } else {
-                0f
-            }
-            var x = minX + staggerOffset
-            while (x + unitW <= maxX + 0.01f) {
+        var counter = 0
+        for (rowIndex in 0 until rows) {
+            val y = startY + rowIndex * rowStepY
+            val isOddStaggered = isHoneycomb && rowIndex % 2 == 1
+            val rowCols = if (isOddStaggered) oddCols else cols
+            var x = if (isOddStaggered) oddStartX else evenStartX
+            for (c in 0 until rowCols) {
+                val asset = assets[counter % assets.size]
                 addUnitItems(
                     target = items,
                     asset = asset,
@@ -126,20 +195,13 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     printedW = printedW,
                     printedH = printedH,
                     config = config,
-                    serial = counter
+                    serial = counter + 1
                 )
                 counter++
                 x += stepX
             }
-            y += rowStepY
-            rowIndex++
         }
-
-        val page = LayoutPage(0, paperW, paperH, items)
-        return LayoutPlan(
-            pages = listOf(page),
-            statistics = computeStats(listOf(page), usableW, usableH, overflowCount = 0)
-        )
+        return items
     }
 
     /**
@@ -167,7 +229,6 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             Triple(asset, pw, ph) to uw
         }
 
-        val items = mutableListOf<PlacedEyeItem>()
         val firstW = specs[0].first.second
         val firstH = specs[0].first.third
         val uniformSize = specs.all {
@@ -175,47 +236,20 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 kotlin.math.abs(it.first.third - firstH) < 0.05f
         }
 
-        if (uniformSize) {
-            val unitW = specs[0].second
-            val stepX = unitW + config.horizontalGapMm
-            val rowStepY = computeRowStepY(
+        val items = if (uniformSize) {
+            layoutUniformSheet(
+                assets = assets,
                 printedW = firstW,
                 printedH = firstH,
-                unitW = unitW,
-                isPair = isPair,
                 config = config,
+                minX = minX,
+                minY = minY,
+                usableW = usableW,
+                usableH = usableH,
                 labelExtraH = labelExtraH
             )
-            var y = minY
-            var rowIndex = 0
-            var counter = 0
-            while (y + firstH + labelExtraH <= maxY + 0.01f) {
-                val stagger = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
-                    stepX * 0.5f
-                } else {
-                    0f
-                }
-                var x = minX + stagger
-                while (x + unitW <= maxX + 0.01f) {
-                    val asset = assets[counter % assets.size]
-                    addUnitItems(
-                        target = items,
-                        asset = asset,
-                        pageIndex = 0,
-                        x = x,
-                        y = y,
-                        printedW = firstW,
-                        printedH = firstH,
-                        config = config,
-                        serial = counter + 1
-                    )
-                    counter++
-                    x += stepX
-                }
-                y += rowStepY
-                rowIndex++
-            }
         } else {
+            val mixedItems = mutableListOf<PlacedEyeItem>()
             var cursorX = minX
             var cursorY = minY
             var rowMaxH = 0f
@@ -227,7 +261,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 val (asset, pw, ph) = triple
                 if (unitW > usableW + 0.01f || ph + labelExtraH > usableH + 0.01f) {
                     counter++
-                    if (counter >= assets.size && items.isEmpty()) break
+                    if (counter >= assets.size && mixedItems.isEmpty()) break
                     continue
                 }
                 if (cursorX + unitW > maxX + 0.01f) {
@@ -241,7 +275,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 }
                 if (cursorY + ph + labelExtraH > maxY + 0.01f) break
                 addUnitItems(
-                    target = items,
+                    target = mixedItems,
                     asset = asset,
                     pageIndex = 0,
                     x = cursorX,
@@ -255,6 +289,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 rowMaxH = max(rowMaxH, ph)
                 counter++
             }
+            mixedItems
         }
 
         val page = LayoutPage(0, paperW, paperH, items)
@@ -327,7 +362,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 // Advance to next row
                 val prev = lastUnitInRow
                 val rowAdvance = if (prev != null && prev.printedW == unit.printedW && prev.printedH == unit.printedH) {
-                    computeRowStepY(prev.printedW, prev.printedH, prev.unitW, isPair, config, labelExtraH)
+                    computeRowStepY(prev.printedW, prev.printedH, prev.unitW, (prev.unitW + config.horizontalGapMm) * 0.5f, isPair, config, labelExtraH)
                 } else {
                     rowMaxH + config.verticalGapMm + labelExtraH
                 }
@@ -405,6 +440,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         printedW: Float,
         printedH: Float,
         unitW: Float,
+        staggerX: Float,
         isPair: Boolean,
         config: LayoutConfig,
         labelExtraH: Float
@@ -420,7 +456,21 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val dyHex = sqrt(max(0f, minCenterDist * minCenterDist - halfStepX * halfStepX))
             return max(printedH * 0.72f + minGap, dyHex) + labelExtraH
         }
-        return printedH + config.verticalGapMm * 0.85f + labelExtraH
+        // Check safe diagonal circle clearance for staggered pair rows
+        val period = unitW + config.horizontalGapMm
+        val p = printedW + config.pairInnerGapMm
+        fun distMod(a: Float, b: Float): Float {
+            val raw = kotlin.math.abs(a - b) % period
+            return min(raw, period - raw)
+        }
+        val dxMin = min(
+            min(distMod(staggerX, 0f), distMod(staggerX, p)),
+            min(distMod(staggerX + p, 0f), distMod(staggerX + p, p))
+        )
+        val minGap = min(config.horizontalGapMm, config.verticalGapMm)
+        val reqDist = max(printedW, printedH) + minGap
+        val dySafe = if (dxMin < reqDist) sqrt(reqDist * reqDist - dxMin * dxMin) else 0f
+        return max(dySafe, printedH * 0.85f + minGap) + labelExtraH
     }
 
     private fun addUnitItems(
