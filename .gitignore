@@ -15,3 +15,7 @@ backups/
 server-reference/.venv/
 server-reference/__pycache__/
 server-reference/uploads/
+session-key.txt
+_lib/
+*.ps1
+使用说明.txt

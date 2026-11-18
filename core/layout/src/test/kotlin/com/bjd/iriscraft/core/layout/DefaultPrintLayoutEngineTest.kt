@@ -363,4 +363,55 @@ class DefaultPrintLayoutEngineTest {
         val bottomSpace = cfg.effectivePaperHeightMm - items.maxOf { it.centerYMm + it.printedHeightMm * 0.5f }
         assertEquals("Top and bottom page margins must match symmetrically", topSpace, bottomSpace, 0.25f)
     }
+
+    @Test
+    fun `auto fill with 394 slightly varied pair groups places all 788 eyes across multiple pages without zero-item failure`() {
+        val assets = (0 until 394).map { i ->
+            sampleAsset(id = "split_$i", diameterMm = 14f).copy(
+                code = "#%02d".format(i + 1),
+                psdGroupId = "split_pair_$i",
+                pairedRightBitmapPath = "/tmp/r_$i.png",
+                targetWidthMm = 12.1f + (i % 7) * 0.25f,
+                targetHeightMm = 14f
+            )
+        }
+        val cfgMulti = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            autoMultiPage = true
+        )
+        val plan = engine.generatePlan(assets, cfgMulti)
+        assertEquals(788, plan.statistics.totalActiveItems)
+        assertEquals(394, plan.statistics.totalPairs)
+        assertTrue("Expected multi-page spillover (>=5 pages), got ${plan.pages.size}", plan.pages.size >= 5)
+        assertEquals(0, plan.statistics.overflowCount)
+        assertTrue("Expected non-zero utilization, got ${plan.statistics.areaUtilizationPercent}", plan.statistics.areaUtilizationPercent > 20f)
+
+        val singlePagePlan = engine.generatePlan(assets, cfgMulti.copy(autoMultiPage = false))
+        assertEquals(1, singlePagePlan.pages.size)
+        assertTrue("Expected page 0 packed (>=80 items), got ${singlePagePlan.statistics.totalActiveItems}", singlePagePlan.statistics.totalActiveItems >= 80)
+        assertTrue("Expected overflow count > 0", singlePagePlan.statistics.overflowCount > 0)
+    }
+
+    @Test
+    fun `auto fill with 12 distinct pair groups on one page fills entire sheet without dropping groups`() {
+        val assets = (0 until 12).map { i ->
+            sampleAsset(id = "g_$i", diameterMm = 14f).copy(
+                code = "#%02d".format(i + 1),
+                psdGroupId = "split_pair_$i",
+                pairedRightBitmapPath = "/tmp/gr_$i.png",
+                targetWidthMm = 12.4f + (i % 6) * 0.28f,
+                targetHeightMm = 14f
+            )
+        }
+        val cfg = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+        )
+        val plan = engine.generatePlan(assets, cfg)
+        assertEquals(1, plan.pages.size)
+        assertTrue("Expected full A4 sheet (>=80 items), got ${plan.statistics.totalActiveItems}", plan.statistics.totalActiveItems >= 80)
+        val placedIds = plan.pages.single().items.map { it.assetId }.toSet()
+        assertEquals(assets.map { it.id }.toSet(), placedIds)
+    }
 }

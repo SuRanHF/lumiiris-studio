@@ -144,17 +144,32 @@ fun InteractiveSheetCanvas(
     val bitmapCache = remember { mutableStateMapOf<String, ImageBitmap>() }
     val assetsById = remember(assets) { assets.associateBy { it.id } }
 
-    LaunchedEffect(assets, config.colorMode) {
-        val activeKeys = HashSet<String>()
+    LaunchedEffect(page, assets, config.colorMode) {
+        val visibleAssetIds = page.items.asSequence()
+            .filter { !it.deleted }
+            .mapTo(HashSet()) { it.assetId }
+        val targetAssets = if (visibleAssetIds.isNotEmpty()) {
+            assets.filter { it.id in visibleAssetIds }
+        } else {
+            assets.take(24)
+        }
+        val activeKeys = HashSet<String>(assets.size * 2)
+        for (asset in assets) {
+            activeKeys += "${asset.id}_L_${asset.localBitmapPath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
+            asset.pairedRightBitmapPath?.let { rightPath ->
+                activeKeys += "${asset.id}_R_${rightPath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
+            }
+        }
+        val decodedBatch = LinkedHashMap<String, ImageBitmap>()
+
         withContext(Dispatchers.IO) {
-            for (asset in assets) {
+            for (asset in targetAssets) {
                 val sidePairs = buildList {
                     add("L" to asset.localBitmapPath)
                     asset.pairedRightBitmapPath?.let { add("R" to it) }
                 }
                 for ((sideTag, filePath) in sidePairs) {
                     val key = "${asset.id}_${sideTag}_${filePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
-                    activeKeys += key
                     if (!bitmapCache.containsKey(key)) {
                         val raw = BitmapFactory.decodeFile(filePath)
                         if (raw != null) {
@@ -167,14 +182,21 @@ fun InteractiveSheetCanvas(
                                 true
                             )
                             if (scaled != processed) processed.recycle()
-                            val imgBmp = scaled.asImageBitmap()
-                            withContext(Dispatchers.Main) {
-                                bitmapCache[key] = imgBmp
+                            decodedBatch[key] = scaled.asImageBitmap()
+                            if (decodedBatch.size >= 16) {
+                                val chunk = decodedBatch.toMap()
+                                decodedBatch.clear()
+                                withContext(Dispatchers.Main) {
+                                    bitmapCache.putAll(chunk)
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+        if (decodedBatch.isNotEmpty()) {
+            bitmapCache.putAll(decodedBatch)
         }
         val toRemove = bitmapCache.keys.filter { it !in activeKeys }
         toRemove.forEach { bitmapCache.remove(it) }
