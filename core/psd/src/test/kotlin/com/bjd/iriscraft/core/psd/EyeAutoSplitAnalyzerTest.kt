@@ -198,6 +198,69 @@ class EyeAutoSplitAnalyzerTest {
         assertTrue("Bottom of handle (305) must remain enclosed", plan.regions[0].cropTop + plan.regions[0].cropHeight >= 305)
     }
 
+    @Test
+    fun `detects dense multi-color sheet with 8 pairs deduplicating duplicates without merging pastel colors`() {
+        // 4 pairs across x 2 rows = 16 eyes on transparent/white sheet (2 duplicate pairs + 6 distinct colors incl. pastels)
+        val w = 1600
+        val h = 760
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        val pairSpecs = listOf(
+            0xFFB8DCF8.toInt(), // Row 0 Pair 0: Pale Ice Blue
+            0xFFB8F0D2.toInt(), // Row 0 Pair 1: Pale Mint Green (close luma to ice blue!)
+            0xFFE2B8F8.toInt(), // Row 0 Pair 2: Soft Pastel Lilac
+            0xFFE53935.toInt(), // Row 0 Pair 3: Crimson Red
+            0xFFB8DCF8.toInt(), // Row 1 Pair 4: Duplicate Pale Ice Blue
+            0xFF283593.toInt(), // Row 1 Pair 5: Deep Indigo
+            0xFFFFA726.toInt(), // Row 1 Pair 6: Sunset Amber
+            0xFFE53935.toInt()  // Row 1 Pair 7: Duplicate Crimson Red
+        )
+        val radius = 56
+        val yCenters = listOf(190, 560)
+        val pairStartsX = listOf(120, 480, 840, 1200)
+        for (row in 0..1) {
+            for (col in 0..3) {
+                val color = pairSpecs[row * 4 + col]
+                val lx = pairStartsX[col]
+                val rx = lx + 150
+                drawSyntheticEye(pixels, w, cx = lx, cy = yCenters[row], radius = radius, irisColor = color, highlightLeft = true)
+                drawSyntheticEye(pixels, w, cx = rx, cy = yCenters[row], radius = radius, irisColor = color, highlightLeft = false)
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.MULTI_EYE_GRID, plan.topology)
+        assertEquals(16, plan.regions.size)
+        assertEquals(8, plan.pairGroups.size)
+        // Must preserve ALL 6 distinct colors (must NOT falsely deduplicate pastel blue vs mint vs lilac)
+        // while cleanly deduplicating the 2 identical copies down from 8 pairs -> 6 deduped pairs!
+        assertEquals(6, plan.dedupedPairGroups.size)
+    }
+
+    @Test
+    fun `splits row of 6 shadow-bridged eyeballs recursively into 3 distinct pairs`() {
+        val w = 1080
+        val h = 240
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        val colors = listOf(0xFF1E88E5.toInt(), 0xFFD81B60.toInt(), 0xFF43A047.toInt())
+        val centersX = listOf(110, 270, 430, 590, 750, 910)
+        for (i in centersX.indices) {
+            drawSyntheticEye(pixels, w, cx = centersX[i], cy = 120, radius = 64, irisColor = colors[i / 2], highlightLeft = i % 2 == 0)
+        }
+        // Continuous faint shadow band connecting every eye in the row
+        for (y in 118..122) {
+            for (x in 168..852) {
+                if ((pixels[y * w + x] and 0xFFFFFF) == 0xFFFFFF) {
+                    pixels[y * w + x] = 0xFFD0D0D0.toInt()
+                }
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(6, plan.regions.size)
+        assertEquals(3, plan.pairGroups.size)
+        assertEquals(3, plan.dedupedPairGroups.size)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,

@@ -287,10 +287,11 @@ class WorkspaceViewModel(
     fun importFilesFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在解析素材...") }
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在识别与解析素材...") }
             val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
             var importedCount = 0
             val importedIds = mutableListOf<String>()
+            val pendingSplits = mutableListOf<PendingMultiEyeSplit>()
             var lastImportedAsset: EyeAsset? = null
             val targetInitMm = defaultImportVerticalMm()
 
@@ -329,26 +330,18 @@ class WorkspaceViewModel(
                 } else {
                     runCatching {
                         val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 4096)
-                        if (uris.size == 1) {
-                            val pendingSplit = tryPrepareMultiEyeSplit(
-                                bmp = bmp,
-                                assetDir = assetDir,
-                                sourceFileName = fileName,
-                                baseName = fileName.substringBeforeLast('.').take(18),
-                                sourceType = EyeSourceType.IMAGE,
-                                psdSourcePath = null,
-                                psdLayers = emptyList()
-                            )
-                            if (pendingSplit != null) {
-                                _uiState.update {
-                                    it.copy(
-                                        isBusy = false,
-                                        pendingMultiEyeSplit = pendingSplit,
-                                        statusMessage = pendingSplit.plan.summaryTitle
-                                    )
-                                }
-                                return@launch
-                            }
+                        val pendingSplit = tryPrepareMultiEyeSplit(
+                            bmp = bmp,
+                            assetDir = assetDir,
+                            sourceFileName = fileName,
+                            baseName = fileName.substringBeforeLast('.').take(18),
+                            sourceType = EyeSourceType.IMAGE,
+                            psdSourcePath = null,
+                            psdLayers = emptyList()
+                        )
+                        if (pendingSplit != null) {
+                            pendingSplits.add(pendingSplit)
+                            return@runCatching
                         }
 
                         val id = "eye_${UUID.randomUUID().toString().take(8)}"
@@ -381,14 +374,26 @@ class WorkspaceViewModel(
             }
 
             _uiState.update { state ->
-                val showQuickConfirm = importedIds.isNotEmpty() && lastImportedAsset != null
-                state.copy(
-                    isBusy = false,
-                    pendingQuickImportAsset = if (showQuickConfirm) lastImportedAsset else null,
-                    pendingQuickImportAssetIds = if (showQuickConfirm) importedIds.toList() else emptyList(),
-                    layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
-                    statusMessage = if (importedCount > 0) "已导入 $importedCount 个素材" else state.statusMessage
-                )
+                if (pendingSplits.isNotEmpty()) {
+                    val firstSplit = pendingSplits.first()
+                    state.copy(
+                        isBusy = false,
+                        pendingMultiEyeSplit = firstSplit,
+                        pendingMultiEyeSplitQueue = pendingSplits.drop(1),
+                        pendingSplitAccumulatedAssetIds = importedIds.toList(),
+                        layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
+                        statusMessage = firstSplit.plan.summaryTitle
+                    )
+                } else {
+                    val showQuickConfirm = importedIds.isNotEmpty() && lastImportedAsset != null
+                    state.copy(
+                        isBusy = false,
+                        pendingQuickImportAsset = if (showQuickConfirm) lastImportedAsset else null,
+                        pendingQuickImportAssetIds = if (showQuickConfirm) importedIds.toList() else emptyList(),
+                        layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
+                        statusMessage = if (importedCount > 0) "已导入 $importedCount 个素材" else state.statusMessage
+                    )
+                }
             }
         }
     }
@@ -1079,31 +1084,47 @@ class WorkspaceViewModel(
             }
             val fullFile = pending.unsplitFullFile
             if (fullFile == null) {
-                _uiState.update { it.copy(pendingMultiEyeSplit = null, statusMessage = "已取消拆分导入") }
+                _uiState.update { state ->
+                    advanceSplitQueueOrShowSizePicker(
+                        state = state,
+                        newPlan = state.plan,
+                        newCfg = state.config,
+                        newlyAddedAssets = emptyList(),
+                        statusMsg = "已跳过拆分导入"
+                    )
+                }
                 return@launch
             }
+            val measured = withContext(Dispatchers.IO) { ImageImportHelper.measureExistingFile(fullFile.absolutePath) }
             val nextIdx = _uiState.value.assets.size + 1
-            val asset = EyeAsset(
-                id = "raw_${UUID.randomUUID().toString().take(8)}",
-                name = pending.sourceFileName.substringBeforeLast('.').take(18),
-                code = "#%02d".format(nextIdx),
-                sourceType = pending.sourceType,
-                localBitmapPath = fullFile.absolutePath,
-                psdSourcePath = pending.psdSourcePath,
-                psdLayers = pending.psdLayers,
-                psdGroupId = pending.psdGroupId,
-                originalWidthPx = pending.unsplitWidthPx,
-                originalHeightPx = pending.unsplitHeightPx
+            val asset = EyeMetrics.applyCalibratedVerticalDiameter(
+                EyeAsset(
+                    id = "raw_${UUID.randomUUID().toString().take(8)}",
+                    name = pending.sourceFileName.substringBeforeLast('.').take(18),
+                    code = "#%02d".format(nextIdx),
+                    sourceType = pending.sourceType,
+                    localBitmapPath = fullFile.absolutePath,
+                    psdSourcePath = pending.psdSourcePath,
+                    psdLayers = pending.psdLayers,
+                    psdGroupId = pending.psdGroupId,
+                    originalWidthPx = measured?.widthPx ?: pending.unsplitWidthPx,
+                    originalHeightPx = measured?.heightPx ?: pending.unsplitHeightPx,
+                    verticalContentRatio = measured?.verticalContentRatio ?: 1.0f
+                ),
+                defaultImportVerticalMm()
             )
             addAssetAndRelayout(asset)
-            _uiState.update {
-                it.copy(
-                    pendingMultiEyeSplit = null,
-                    pendingQuickImportAsset = asset,
-                    layoutPulseNonce = it.layoutPulseNonce + 1,
-                    statusMessage = "已保留完整原图并铺满整页"
+            _uiState.update { state ->
+                val newPlan = printEngine.generatePlan(state.assets, state.config, asset.id)
+                advanceSplitQueueOrShowSizePicker(
+                    state = state,
+                    newPlan = newPlan,
+                    newCfg = state.config,
+                    newlyAddedAssets = listOf(asset),
+                    statusMsg = "已保留完整原图并铺满整页"
                 )
             }
+            flushProjectSaveNow()
         }
     }
 
@@ -1267,8 +1288,7 @@ class WorkspaceViewModel(
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(12)
             val splitDesignPrefix = "split_${UUID.randomUUID().toString().take(8)}"
-            var lastAdded: EyeAsset? = null
-            val addedIds = mutableListOf<String>()
+            val addedAssets = mutableListOf<EyeAsset>()
             val candByIdx = pending.candidates.associateBy { it.index }
             val targetInitMm = defaultImportVerticalMm()
 
@@ -1295,8 +1315,7 @@ class WorkspaceViewModel(
                     targetInitMm
                 )
                 addAssetAndRelayout(asset)
-                lastAdded = asset
-                addedIds.add(asset.id)
+                addedAssets.add(asset)
             }
 
             _uiState.update { state ->
@@ -1310,15 +1329,12 @@ class WorkspaceViewModel(
                     fillStrategy = fillStrat
                 )
                 val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
-                val showQuick = addedIds.isNotEmpty() && lastAdded != null
-                state.copy(
-                    config = newCfg,
-                    plan = newPlan,
-                    pendingMultiEyeSplit = null,
-                    pendingQuickImportAsset = if (showQuick) lastAdded else null,
-                    pendingQuickImportAssetIds = if (showQuick) addedIds.toList() else emptyList(),
-                    layoutPulseNonce = state.layoutPulseNonce + 1,
-                    statusMessage = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）"
+                advanceSplitQueueOrShowSizePicker(
+                    state = state,
+                    newPlan = newPlan,
+                    newCfg = newCfg,
+                    newlyAddedAssets = addedAssets,
+                    statusMsg = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）"
                 )
             }
             flushProjectSaveNow()
@@ -1339,8 +1355,7 @@ class WorkspaceViewModel(
             }
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(14)
-            var lastAdded: EyeAsset? = null
-            val addedIds = mutableListOf<String>()
+            val addedAssets = mutableListOf<EyeAsset>()
             val chosenSet = chosen.toSet()
             val chosenCandidates = pending.candidates.filter { it.index in chosenSet }
             val targetInitMm = defaultImportVerticalMm()
@@ -1365,8 +1380,7 @@ class WorkspaceViewModel(
                     targetInitMm
                 )
                 addAssetAndRelayout(asset)
-                lastAdded = asset
-                addedIds.add(asset.id)
+                addedAssets.add(asset)
             }
 
             // If user extracted 1 pair [L, R] intentionally as 2 items (e.g. asymmetric heterochromia), set SINGLE unit mode so L+R isn't doubled into 4;
@@ -1381,18 +1395,52 @@ class WorkspaceViewModel(
                 }
                 val newCfg = state.config.copy(unitMode = desiredUnitMode)
                 val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
-                val showQuick = addedIds.isNotEmpty() && lastAdded != null
-                state.copy(
-                    config = newCfg,
-                    plan = newPlan,
-                    pendingMultiEyeSplit = null,
-                    pendingQuickImportAsset = if (showQuick) lastAdded else null,
-                    pendingQuickImportAssetIds = if (showQuick) addedIds.toList() else emptyList(),
-                    layoutPulseNonce = state.layoutPulseNonce + 1,
-                    statusMessage = "已智能切分并提取 ${chosenCandidates.size} 颗纯净眼珠（${desiredUnitMode.displayName}）"
+                advanceSplitQueueOrShowSizePicker(
+                    state = state,
+                    newPlan = newPlan,
+                    newCfg = newCfg,
+                    newlyAddedAssets = addedAssets,
+                    statusMsg = "已智能切分并提取 ${chosenCandidates.size} 颗纯净眼珠（${desiredUnitMode.displayName}）"
                 )
             }
             flushProjectSaveNow()
+        }
+    }
+
+    private fun advanceSplitQueueOrShowSizePicker(
+        state: WorkspaceUiState,
+        newPlan: com.bjd.iriscraft.core.model.LayoutPlan,
+        newCfg: LayoutConfig,
+        newlyAddedAssets: List<EyeAsset>,
+        statusMsg: String
+    ): WorkspaceUiState {
+        val combinedIds = (state.pendingSplitAccumulatedAssetIds + newlyAddedAssets.map { it.id }).distinct()
+        val remainingSplits = state.pendingMultiEyeSplitQueue
+        return if (remainingSplits.isNotEmpty()) {
+            state.copy(
+                config = newCfg,
+                plan = newPlan,
+                pendingMultiEyeSplit = remainingSplits.first(),
+                pendingMultiEyeSplitQueue = remainingSplits.drop(1),
+                pendingSplitAccumulatedAssetIds = combinedIds,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "$statusMsg（还有 ${remainingSplits.size} 张多图待确认）"
+            )
+        } else {
+            val anchor = newlyAddedAssets.lastOrNull()
+                ?: state.assets.lastOrNull { it.id in combinedIds }
+            val showQuick = combinedIds.isNotEmpty() && anchor != null
+            state.copy(
+                config = newCfg,
+                plan = newPlan,
+                pendingMultiEyeSplit = null,
+                pendingMultiEyeSplitQueue = emptyList(),
+                pendingSplitAccumulatedAssetIds = emptyList(),
+                pendingQuickImportAsset = if (showQuick) anchor else null,
+                pendingQuickImportAssetIds = if (showQuick) combinedIds else emptyList(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = statusMsg
+            )
         }
     }
 

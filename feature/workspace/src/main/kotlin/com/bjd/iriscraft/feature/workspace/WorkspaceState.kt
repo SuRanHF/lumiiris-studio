@@ -73,6 +73,8 @@ data class WorkspaceUiState(
     val pendingQuickImportAsset: EyeAsset? = null,
     val pendingQuickImportAssetIds: List<String> = emptyList(),
     val pendingMultiEyeSplit: PendingMultiEyeSplit? = null,
+    val pendingMultiEyeSplitQueue: List<PendingMultiEyeSplit> = emptyList(),
+    val pendingSplitAccumulatedAssetIds: List<String> = emptyList(),
     val editingAssetForFission: EyeAsset? = null,
     val hasManualFillStrategyOverride: Boolean = false,
     val layoutPulseNonce: Int = 0,

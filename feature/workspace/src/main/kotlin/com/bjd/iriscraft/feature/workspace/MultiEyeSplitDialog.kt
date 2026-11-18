@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -100,6 +101,9 @@ fun MultiEyeSplitDialog(
             "导入已选 (${selectedSingles.size} 颗)"
     }
 
+    val dedupedSet = remember(dedupedPairs) { dedupedPairs.toSet() }
+    val duplicateCount = (allPairs.size - dedupedPairs.size).coerceAtLeast(0)
+
     AlertDialog(
         onDismissRequest = onDismissKeepUnsplit,
         title = {
@@ -123,6 +127,7 @@ fun MultiEyeSplitDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -156,11 +161,15 @@ fun MultiEyeSplitDialog(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    selectedPairIndices = allPairs.indices.filter { allPairs[it] in dedupedPairs }.toSet()
+                                    selectedPairIndices = allPairs.indices.filter { allPairs[it] in dedupedSet }.toSet()
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("推荐去重 (${dedupedPairs.size} 对)", fontSize = 11.sp, maxLines = 1)
+                                Text(
+                                    if (duplicateCount > 0) "自动去重 (${dedupedPairs.size} 对)" else "推荐去重 (${dedupedPairs.size} 对)",
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
@@ -179,7 +188,7 @@ fun MultiEyeSplitDialog(
                             val candR = split.candidates.getOrNull(rIdx)
                             if (candL != null && candR != null) {
                                 val checked = pairIdx in selectedPairIndices
-                                val isRecPair = (lIdx to rIdx) in dedupedPairs
+                                val isRecPair = (lIdx to rIdx) in dedupedSet
                                 val reqL = remember(candL.cropFile) {
                                     ImageRequest.Builder(context).data(candL.cropFile).size(128).build()
                                 }
@@ -242,7 +251,7 @@ fun MultiEyeSplitDialog(
                                                 when {
                                                     checked && isRecPair -> "已选中 · 保持左+右成对排版"
                                                     checked -> "已选中 · 两两成对导入"
-                                                    !isRecPair -> "未选（与第 1 对同款）· 点击可单独勾选"
+                                                    !isRecPair -> "未选（检测到与前面款式颜色重复，已去重）· 点击可勾选"
                                                     else -> "未选 · 点击勾选导入此对"
                                                 },
                                                 fontSize = 10.sp,
