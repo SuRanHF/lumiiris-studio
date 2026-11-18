@@ -7,8 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +15,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -56,7 +57,6 @@ import com.bjd.iriscraft.core.psd.EyeSheetTopology
  * Displays checkable Left+Right pair cards (选择哪几对导入) so users can freely choose any subset
  * of detected pairs (1st pair, 2nd pair, all pairs, etc.), with optional advanced single-eye/custom pairing.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiEyeSplitDialog(
     split: PendingMultiEyeSplit,
@@ -125,10 +125,7 @@ fun MultiEyeSplitDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -138,7 +135,7 @@ fun MultiEyeSplitDialog(
                     color = palette.textSecondary
                 )
 
-                // Checkable Left+Right Pair Cards (选择要导入哪几对)
+                // Checkable Left+Right Pair Cards (选择要导入哪几对), virtualized via LazyColumn for 100~400+ pair sheets
                 if (hasPairs) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -182,8 +179,16 @@ fun MultiEyeSplitDialog(
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        allPairs.forEachIndexed { pairIdx, (lIdx, rIdx) ->
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                    ) {
+                        itemsIndexed(
+                            items = allPairs,
+                            key = { pairIdx, _ -> pairIdx }
+                        ) { pairIdx, (lIdx, rIdx) ->
                             val candL = split.candidates.getOrNull(lIdx)
                             val candR = split.candidates.getOrNull(rIdx)
                             if (candL != null && candR != null) {
@@ -288,12 +293,18 @@ fun MultiEyeSplitDialog(
                             fontSize = 11.sp,
                             color = palette.textSecondary
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 58.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
                         ) {
-                            for (cand in split.candidates) {
+                            items(
+                                items = split.candidates,
+                                key = { it.index }
+                            ) { cand ->
                                 val isSelected = cand.index in selectedSingles
                                 val imageReq = remember(cand.cropFile) {
                                     ImageRequest.Builder(context)
@@ -323,8 +334,8 @@ fun MultiEyeSplitDialog(
                                                 contentDescription = "眼珠 #${cand.index + 1}",
                                                 contentScale = ContentScale.Fit,
                                                 modifier = Modifier
-                                                    .size(50.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(palette.surfaceElevated.copy(alpha = 0.5f))
                                             )
                                             if (isSelected) {
@@ -332,7 +343,7 @@ fun MultiEyeSplitDialog(
                                                     Icons.Rounded.CheckCircle,
                                                     contentDescription = "已选中",
                                                     tint = palette.primary,
-                                                    modifier = Modifier.size(15.dp)
+                                                    modifier = Modifier.size(14.dp)
                                                 )
                                             }
                                         }

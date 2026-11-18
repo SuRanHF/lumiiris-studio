@@ -3,6 +3,7 @@ package com.bjd.iriscraft.core.psd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 import kotlin.math.hypot
 
 class EyeAutoSplitAnalyzerTest {
@@ -259,6 +260,85 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(6, plan.regions.size)
         assertEquals(3, plan.pairGroups.size)
         assertEquals(3, plan.dedupedPairGroups.size)
+    }
+
+    @Test
+    fun `detects staggered ultra-dense collage sheet across offset blocks without merging or cross-pairing`() {
+        // Simulates a dense 724x1024 eye catalog with small ~22px eyes, 4px gaps, thin grey divider line,
+        // and two staggered vertical blocks whose Y rows are offset by 12px!
+        val w = 724
+        val h = 1024
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        val palette = listOf(
+            0xFFB8DCF8.toInt(), 0xFFB8F0D2.toInt(), 0xFFE2B8F8.toInt(), 0xFFE53935.toInt(),
+            0xFF283593.toInt(), 0xFFFFA726.toInt(), 0xFF00897B.toInt(), 0xFFD81B60.toInt(),
+            0xFF8E24AA.toInt(), 0xFF546E7A.toInt()
+        )
+        // Left staggered block: 4 pairs across x 8 rows = 64 eyes
+        for (row in 0 until 8) {
+            val cy = 32 + row * 28
+            for (pairCol in 0 until 4) {
+                val color = palette[(row * 4 + pairCol) % palette.size]
+                val lx = 26 + pairCol * 60
+                val rx = lx + 25 // only ~3px clear gap between eyeballs!
+                drawSyntheticEye(pixels, w, cx = lx, cy = cy, radius = 11, irisColor = color, highlightLeft = true)
+                drawSyntheticEye(pixels, w, cx = rx, cy = cy, radius = 11, irisColor = color, highlightLeft = false)
+            }
+        }
+        // Thin vertical grey divider line separating left block & right block
+        for (y in 20..260) {
+            pixels[y * w + 280] = 0xFFC8C8C8.toInt()
+        }
+        // Right staggered block: offset vertically by +13px! 6 pairs across x 8 rows = 96 eyes
+        for (row in 0 until 8) {
+            val cy = 45 + row * 28
+            for (pairCol in 0 until 6) {
+                val color = palette[(row * 6 + pairCol + 3) % palette.size]
+                val lx = 310 + pairCol * 64
+                val rx = lx + 25
+                drawSyntheticEye(pixels, w, cx = lx, cy = cy, radius = 11, irisColor = color, highlightLeft = true)
+                drawSyntheticEye(pixels, w, cx = rx, cy = cy, radius = 11, irisColor = color, highlightLeft = false)
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.MULTI_EYE_GRID, plan.topology)
+        assertEquals("Every tiny 22px eyeball across both staggered blocks must be separated cleanly", 160, plan.regions.size)
+        assertEquals("All 80 pairs must match without cross-block staggered errors", 80, plan.pairGroups.size)
+        for ((lIdx, rIdx) in plan.pairGroups) {
+            val l = plan.regions[lIdx]
+            val r = plan.regions[rIdx]
+            assertTrue("Paired eyes must share baseline (dy=${abs(l.centerY - r.centerY)})", abs(l.centerY - r.centerY) <= 3f)
+            assertTrue("Right eye must sit tightly to the right of left eye", r.centerX > l.centerX && r.centerX - l.centerX <= 32f)
+        }
+    }
+
+    @Test
+    fun `isolates transparent sheet pairs despite soft low-alpha feathered drop shadow`() {
+        val w = 640
+        val h = 360
+        val pixels = IntArray(w * h) { 0x00000000 }
+        // Paint subtle alpha=10 feathered ambient shadow linking closely spaced eyeballs
+        for (y in 40..280) {
+            for (x in 40..600) {
+                pixels[y * w + x] = 0x0A000000
+            }
+        }
+        val colors = listOf(0xFF1E88E5.toInt(), 0xFFD81B60.toInt(), 0xFF43A047.toInt(), 0xFF8E24AA.toInt())
+        for (idx in 0 until 4) {
+            val row = idx / 2
+            val col = idx % 2
+            val cy = 95 + row * 130
+            val lx = 110 + col * 280
+            val rx = lx + 115
+            drawSyntheticEye(pixels, w, cx = lx, cy = cy, radius = 44, irisColor = colors[idx], highlightLeft = true)
+            drawSyntheticEye(pixels, w, cx = rx, cy = cy, radius = 44, irisColor = colors[idx], highlightLeft = false)
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(8, plan.regions.size)
+        assertEquals(4, plan.pairGroups.size)
+        assertEquals(4, plan.dedupedPairGroups.size)
     }
 
     private fun drawSyntheticEye(

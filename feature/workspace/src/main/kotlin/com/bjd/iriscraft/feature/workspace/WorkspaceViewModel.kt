@@ -36,6 +36,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import com.bjd.iriscraft.core.image.ExistingArtworkMeasurement
 import com.bjd.iriscraft.core.image.ExportSaveHelper
 import com.bjd.iriscraft.core.model.EyeMetrics
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -43,6 +46,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -1248,30 +1253,35 @@ class WorkspaceViewModel(
                     bmp.recycle()
                 }
 
-                val addedIds = mutableListOf<String>()
-                var lastAddedBatch: EyeAsset? = null
+                val addedAssets = mutableListOf<EyeAsset>()
+                var idxOffset = 0
+                val baseSize = _uiState.value.assets.size
                 for (bucket in bucketsBySeq) {
                     for (rawAsset in bucket) {
-                        val nextIdx = _uiState.value.assets.size + 1
-                        val coded = rawAsset.copy(code = "#%02d".format(nextIdx))
-                        addAssetAndRelayout(coded)
-                        addedIds.add(coded.id)
-                        lastAddedBatch = coded
+                        val coded = rawAsset.copy(code = "#%02d".format(baseSize + (++idxOffset)))
+                        addedAssets.add(coded)
                     }
                 }
+                val addedIds = addedAssets.map { it.id }
+                val lastAddedBatch = addedAssets.lastOrNull()
 
                 _uiState.update { state ->
+                    val newAssets = state.assets + addedAssets
                     val newCfg = state.config.copy(
                         unitMode = LayoutUnitMode.PAIR,
                         fillStrategy = if (state.hasManualFillStrategyOverride) state.config.fillStrategy else FillStrategy.AUTO_FILL_SINGLE
                     )
-                    val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+                    val newPlan = printEngine.generatePlan(newAssets, newCfg, lastAddedBatch?.id ?: state.selectedAssetId)
+                    val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
                     state.copy(
                         isBusy = false,
+                        assets = newAssets,
+                        selectedAssetId = lastAddedBatch?.id ?: state.selectedAssetId,
                         config = newCfg,
                         plan = newPlan,
+                        showcasePlan = newShowcase,
                         pendingQuickImportAsset = lastAddedBatch,
-                        pendingQuickImportAssetIds = addedIds.toList(),
+                        pendingQuickImportAssetIds = addedIds,
                         layoutPulseNonce = state.layoutPulseNonce + 1,
                         statusMessage = "已从 ${batch.variants.size} 款颜色按所选 ${validPairs.size} 对批量提取并分块铺满"
                     )
@@ -1288,14 +1298,15 @@ class WorkspaceViewModel(
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(12)
             val splitDesignPrefix = "split_${UUID.randomUUID().toString().take(8)}"
-            val addedAssets = mutableListOf<EyeAsset>()
+            val addedAssets = ArrayList<EyeAsset>(validPairs.size)
             val candByIdx = pending.candidates.associateBy { it.index }
             val targetInitMm = defaultImportVerticalMm()
+            val baseSize = _uiState.value.assets.size
 
             validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                 val leftCand = candByIdx[lIdx] ?: return@forEachIndexed
                 val rightCand = candByIdx[rIdx] ?: return@forEachIndexed
-                val nextIdx = _uiState.value.assets.size + 1
+                val nextIdx = baseSize + addedAssets.size + 1
                 val pairLabel = if (validPairs.size > 1) "${baseName}·第${seq + 1}对" else "${baseName}·对眼"
                 val asset = EyeMetrics.applyCalibratedVerticalDiameter(
                     EyeAsset(
@@ -1314,11 +1325,11 @@ class WorkspaceViewModel(
                     ),
                     targetInitMm
                 )
-                addAssetAndRelayout(asset)
                 addedAssets.add(asset)
             }
 
             _uiState.update { state ->
+                val newAssets = state.assets + addedAssets
                 val fillStrat = if (state.hasManualFillStrategyOverride) {
                     state.config.fillStrategy
                 } else {
@@ -1328,9 +1339,11 @@ class WorkspaceViewModel(
                     unitMode = LayoutUnitMode.PAIR,
                     fillStrategy = fillStrat
                 )
-                val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+                val newAnchorId = addedAssets.lastOrNull()?.id ?: state.selectedAssetId
+                val newPlan = printEngine.generatePlan(newAssets, newCfg, newAnchorId)
+                val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
                 advanceSplitQueueOrShowSizePicker(
-                    state = state,
+                    state = state.copy(assets = newAssets, selectedAssetId = newAnchorId, showcasePlan = newShowcase),
                     newPlan = newPlan,
                     newCfg = newCfg,
                     newlyAddedAssets = addedAssets,
@@ -1355,13 +1368,14 @@ class WorkspaceViewModel(
             }
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(14)
-            val addedAssets = mutableListOf<EyeAsset>()
             val chosenSet = chosen.toSet()
             val chosenCandidates = pending.candidates.filter { it.index in chosenSet }
+            val addedAssets = ArrayList<EyeAsset>(chosenCandidates.size)
             val targetInitMm = defaultImportVerticalMm()
+            val baseSize = _uiState.value.assets.size
 
             chosenCandidates.forEachIndexed { _, cand ->
-                val nextIdx = _uiState.value.assets.size + 1
+                val nextIdx = baseSize + addedAssets.size + 1
                 val suffix = if (chosenCandidates.size > 1) "_#${cand.index + 1}" else ""
                 val asset = EyeMetrics.applyCalibratedVerticalDiameter(
                     EyeAsset(
@@ -1379,13 +1393,13 @@ class WorkspaceViewModel(
                     ),
                     targetInitMm
                 )
-                addAssetAndRelayout(asset)
                 addedAssets.add(asset)
             }
 
             // If user extracted 1 pair [L, R] intentionally as 2 items (e.g. asymmetric heterochromia), set SINGLE unit mode so L+R isn't doubled into 4;
             // if user collapsed to 1 clean rep or 2 distinct pair reps, prefer PAIR unit mode.
             _uiState.update { state ->
+                val newAssets = state.assets + addedAssets
                 val desiredUnitMode = when {
                     chosenCandidates.size == 1 && forcePairModeIfSingle -> LayoutUnitMode.PAIR
                     chosenCandidates.size == 2 && !forcePairModeIfSingle &&
@@ -1394,9 +1408,11 @@ class WorkspaceViewModel(
                     else -> state.config.unitMode
                 }
                 val newCfg = state.config.copy(unitMode = desiredUnitMode)
-                val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
+                val newAnchorId = addedAssets.lastOrNull()?.id ?: state.selectedAssetId
+                val newPlan = printEngine.generatePlan(newAssets, newCfg, newAnchorId)
+                val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
                 advanceSplitQueueOrShowSizePicker(
-                    state = state,
+                    state = state.copy(assets = newAssets, selectedAssetId = newAnchorId, showcasePlan = newShowcase),
                     newPlan = newPlan,
                     newCfg = newCfg,
                     newlyAddedAssets = addedAssets,
@@ -1454,9 +1470,8 @@ class WorkspaceViewModel(
         psdLayers: List<PsdLayerNode>,
         psdGroupId: String? = null
     ): PendingMultiEyeSplit? = withContext(Dispatchers.IO) {
-        val analysis = psdDecoder.extractMultiEyeCrops(bmp)
-        if (analysis.plan.regions.size < 2 || analysis.crops.size < 2) {
-            analysis.crops.forEach { it.recycle() }
+        val plan = psdDecoder.analyzeMultiEyeBitmap(bmp)
+        if (plan.regions.size < 2) {
             return@withContext null
         }
 
@@ -1465,21 +1480,32 @@ class WorkspaceViewModel(
         ImageImportHelper.saveBitmapAsPng(bmp, unsplitFile)
         val rawW = bmp.width
         val rawH = bmp.height
-        bmp.recycle()
 
-        val recSet = analysis.plan.recommendedIndices.toSet()
-        val pairSet = analysis.plan.pairRepresentativeIndices.toSet()
-        val candidates = analysis.crops.mapIndexed { idx, cropBmp ->
-            val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
-            trimAndSaveCandidate(
-                cropBmp = cropBmp,
-                cropFile = cropFile,
-                index = idx,
-                trimTransparent = true,
-                isRecommended = idx in recSet,
-                isPairRepresentative = idx in pairSet
-            )
+        val recSet = plan.recommendedIndices.toSet()
+        val pairSet = plan.pairRepresentativeIndices.toSet()
+        val cropMutex = Any()
+        val ioLimiter = Semaphore(4)
+        val candidates = coroutineScope {
+            plan.regions.mapIndexed { idx, reg ->
+                async(Dispatchers.IO) {
+                    ioLimiter.withPermit {
+                        val cropBmp = synchronized(cropMutex) {
+                            psdDecoder.cropRegionBitmap(bmp, reg)
+                        }
+                        val cropFile = File(assetDir, "split_${UUID.randomUUID().toString().take(8)}_$idx.png")
+                        trimAndSaveCandidate(
+                            cropBmp = cropBmp,
+                            cropFile = cropFile,
+                            index = idx,
+                            trimTransparent = true,
+                            isRecommended = idx in recSet,
+                            isPairRepresentative = idx in pairSet
+                        )
+                    }
+                }
+            }.awaitAll()
         }
+        bmp.recycle()
 
         PendingMultiEyeSplit(
             sourceFileName = sourceFileName,
@@ -1490,7 +1516,7 @@ class WorkspaceViewModel(
             psdSourcePath = psdSourcePath,
             psdLayers = psdLayers,
             psdGroupId = psdGroupId,
-            plan = analysis.plan,
+            plan = plan,
             candidates = candidates
         )
     }

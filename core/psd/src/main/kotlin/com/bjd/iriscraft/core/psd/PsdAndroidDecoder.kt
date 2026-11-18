@@ -184,7 +184,7 @@ class PsdAndroidDecoder(
     fun analyzeMultiEyeBitmap(source: Bitmap): EyeAutoSplitPlan {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
-        val maxAnalyzeDim = 800
+        val maxAnalyzeDim = 1800
         val scale = if (max(srcW, srcH) > maxAnalyzeDim) {
             maxAnalyzeDim.toFloat() / max(srcW, srcH).toFloat()
         } else {
@@ -195,7 +195,8 @@ class PsdAndroidDecoder(
         val proxyBmp = if (aw == srcW && ah == srcH && source.config == Bitmap.Config.ARGB_8888) {
             source
         } else {
-            Bitmap.createScaledBitmap(source, aw, ah, true)
+            // Preserve crisp thin gaps on dense >1800px sheets without bilinear halo smear
+            Bitmap.createScaledBitmap(source, aw, ah, false)
         }
         val pixels = IntArray(aw * ah)
         proxyBmp.getPixels(pixels, 0, aw, 0, 0, aw, ah)

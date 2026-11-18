@@ -71,7 +71,16 @@ class EyeAutoSplitAnalyzer {
         val patchPremulRgb: IntArray, // size = PATCH_SIZE * PATCH_SIZE * 3
         val bgR: Int,
         val bgG: Int,
-        val bgB: Int
+        val bgB: Int,
+        val meanR: Int,
+        val meanG: Int,
+        val meanB: Int
+    )
+
+    private data class SplitPassResult(
+        val components: List<ProxyComponent>,
+        val weldedOutlierCount: Int,
+        val rawRejectedLargeCount: Int
     )
 
     fun analyze(raster: DecodedRaster): EyeAutoSplitPlan {
@@ -82,60 +91,71 @@ class EyeAutoSplitAnalyzer {
             return singleOrEmptyPlan(srcW, srcH, emptyList())
         }
 
-        // Adaptive proxy resolution: keeps fine gaps cleanly separated even on dense 10~30+ pair sheets
-        val proxyMaxDim = if (max(srcW, srcH) > 1200) 896f else 512f
-        val scale = min(1f, proxyMaxDim / max(srcW, srcH).toFloat())
+        // Preserve 1:1 native pixels up to 1800px so tightly spaced 200~500 pair collage sheets never blur shut
+        val longest = max(srcW, srcH)
+        val scale = min(1f, PROXY_MAX_DIM / longest.toFloat())
         val pw = (srcW * scale).roundToInt().coerceAtLeast(1)
         val ph = (srcH * scale).roundToInt().coerceAtLeast(1)
         val proxyPixels = IntArray(pw * ph)
-        val proxyMaxAlpha = IntArray(pw * ph)
         var transparentCells = 0
 
-        for (py in 0 until ph) {
-            val sy0 = (py * srcH) / ph
-            val sy1 = (((py + 1) * srcH) / ph).coerceIn(sy0 + 1, srcH)
-            val cy = ((sy0 + sy1) / 2).coerceIn(0, srcH - 1)
-            val outOff = py * pw
-            for (px in 0 until pw) {
-                val sx0 = (px * srcW) / pw
-                val sx1 = (((px + 1) * srcW) / pw).coerceIn(sx0 + 1, srcW)
-                val cx = ((sx0 + sx1) / 2).coerceIn(0, srcW - 1)
-                var maxA = 0
-                var repArgb = pixels[cy * srcW + cx]
-                for (sy in sy0 until sy1) {
-                    val rowOff = sy * srcW
-                    for (sx in sx0 until sx1) {
-                        val argb = pixels[rowOff + sx]
-                        val a = (argb ushr 24) and 0xFF
-                        if (a > maxA) {
-                            maxA = a
-                            repArgb = argb
-                        }
-                    }
+        if (pw == srcW && ph == srcH) {
+            System.arraycopy(pixels, 0, proxyPixels, 0, pw * ph)
+            for (i in 0 until pw * ph) {
+                if (((proxyPixels[i] ushr 24) and 0xFF) < 20) transparentCells++
+            }
+        } else {
+            // Sharp subpixel center sampling avoids inflating faint shadows into narrow 2px gaps
+            for (py in 0 until ph) {
+                val sy = (((py + 0.5f) * srcH) / ph).toInt().coerceIn(0, srcH - 1)
+                val srcRow = sy * srcW
+                val outOff = py * pw
+                for (px in 0 until pw) {
+                    val sx = (((px + 0.5f) * srcW) / pw).toInt().coerceIn(0, srcW - 1)
+                    val argb = pixels[srcRow + sx]
+                    proxyPixels[outOff + px] = argb
+                    if (((argb ushr 24) and 0xFF) < 20) transparentCells++
                 }
-                proxyPixels[outOff + px] = repArgb
-                proxyMaxAlpha[outOff + px] = maxA
-                if (maxA < 16) transparentCells++
             }
         }
 
         val usesAlphaMask = transparentCells.toFloat() / (pw * ph).toFloat() > 0.12f
         val (bgR, bgG, bgB) = if (usesAlphaMask) Triple(255, 255, 255) else estimateBorderBgColor(proxyPixels, pw, ph)
-        val minProxyDim = max(4, (min(pw, ph) * 0.032f).roundToInt())
 
-        // Try standard clean threshold first; if opaque halos/drop-shadows welded sheet into 1 giant blob, tighten threshold
-        var activeFg = buildForegroundMask(pixels, srcW, srcH, proxyMaxAlpha, pw, ph, usesAlphaMask, bgR, bgG, bgB, diffThreshold = 10)
-        var filtered = detectAndSplitComponents(activeFg, pw, ph, minProxyDim)
+        fun runPass(alphaThreshold: Int, diffThreshold: Int): SplitPassResult {
+            val fg = buildForegroundMask(proxyPixels, pw, ph, usesAlphaMask, bgR, bgG, bgB, alphaThreshold, diffThreshold)
+            return detectAndSplitComponents(fg, pw, ph)
+        }
 
-        if (!usesAlphaMask && filtered.size <= 1) {
-            val tightFg = buildForegroundMask(pixels, srcW, srcH, proxyMaxAlpha, pw, ph, usesAlphaMask = false, bgR, bgG, bgB, diffThreshold = 24)
-            val tightFiltered = detectAndSplitComponents(tightFg, pw, ph, minProxyDim)
-            if (tightFiltered.size >= 2) {
-                activeFg = tightFg
-                filtered = tightFiltered
+        val bestPass = if (usesAlphaMask) {
+            val cleanAlpha = runPass(alphaThreshold = 18, diffThreshold = 0)
+            when {
+                cleanAlpha.components.isEmpty() -> runPass(alphaThreshold = 4, diffThreshold = 0)
+                cleanAlpha.components.size <= 1 || cleanAlpha.weldedOutlierCount > 0 || cleanAlpha.rawRejectedLargeCount > 0 -> {
+                    val tightAlpha = runPass(alphaThreshold = 48, diffThreshold = 0)
+                    pickBetterSplitPass(cleanAlpha, tightAlpha)
+                }
+                else -> cleanAlpha
+            }
+        } else {
+            val soft = runPass(alphaThreshold = 0, diffThreshold = 14)
+            val needsEscalation = soft.components.size <= 1 ||
+                soft.weldedOutlierCount > 0 ||
+                soft.rawRejectedLargeCount > 0
+            if (!needsEscalation) {
+                soft
+            } else {
+                val mid = runPass(alphaThreshold = 0, diffThreshold = 20)
+                var best = pickBetterSplitPass(soft, mid)
+                if (best.components.size <= 1 || best.weldedOutlierCount > 0 || best.rawRejectedLargeCount > 0) {
+                    val strict = runPass(alphaThreshold = 0, diffThreshold = 28)
+                    best = pickBetterSplitPass(best, strict)
+                }
+                best
             }
         }
 
+        val filtered = bestPass.components
         if (filtered.size <= 1) {
             val singleList = filtered.firstOrNull()?.let { comp ->
                 buildRegions(listOf(comp to (0 to 0)), srcW, srcH, pw, ph)
@@ -150,6 +170,18 @@ class EyeAutoSplitAnalyzer {
         // Compute normalized visual fingerprints on original high-res raster for similarity matching
         val fingerprints = regions.map { buildFingerprint(raster, it, usesAlphaMask, bgR, bgG, bgB) }
         return buildSplitPlan(srcW, srcH, regions, fingerprints)
+    }
+
+    private fun pickBetterSplitPass(base: SplitPassResult, tighter: SplitPassResult): SplitPassResult {
+        if (tighter.components.isEmpty()) return base
+        if (base.components.isEmpty()) return tighter
+        val baseScore = base.components.size - base.weldedOutlierCount * 4 - base.rawRejectedLargeCount * 6
+        val tightScore = tighter.components.size - tighter.weldedOutlierCount * 4 - tighter.rawRejectedLargeCount * 6
+        return when {
+            base.components.size <= 1 && tighter.components.size >= 2 -> tighter
+            tightScore > baseScore -> tighter
+            else -> base
+        }
     }
 
     fun extractCropRaster(source: DecodedRaster, region: DetectedEyeRegion): DecodedRaster {
@@ -224,52 +256,32 @@ class EyeAutoSplitAnalyzer {
     }
 
     private fun buildForegroundMask(
-        pixels: IntArray,
-        srcW: Int,
-        srcH: Int,
-        proxyMaxAlpha: IntArray,
+        proxyPixels: IntArray,
         pw: Int,
         ph: Int,
         usesAlphaMask: Boolean,
         bgR: Int,
         bgG: Int,
         bgB: Int,
+        alphaThreshold: Int,
         diffThreshold: Int
     ): BooleanArray {
-        val fg = BooleanArray(pw * ph)
-        for (py in 0 until ph) {
-            val outOff = py * pw
-            if (usesAlphaMask) {
-                for (px in 0 until pw) {
-                    fg[outOff + px] = proxyMaxAlpha[outOff + px] >= 2
-                }
-            } else {
-                val sy0 = (py * srcH) / ph
-                val sy1 = (((py + 1) * srcH) / ph).coerceIn(sy0 + 1, srcH)
-                for (px in 0 until pw) {
-                    if (proxyMaxAlpha[outOff + px] < 4) continue
-                    val sx0 = (px * srcW) / pw
-                    val sx1 = (((px + 1) * srcW) / pw).coerceIn(sx0 + 1, srcW)
-                    var hit = false
-                    outer@ for (sy in sy0 until sy1) {
-                        val rowOff = sy * srcW
-                        for (sx in sx0 until sx1) {
-                            val argb = pixels[rowOff + sx]
-                            val a = (argb ushr 24) and 0xFF
-                            if (a >= 4) {
-                                val r = (argb ushr 16) and 0xFF
-                                val g = (argb ushr 8) and 0xFF
-                                val b = argb and 0xFF
-                                val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
-                                if (maxDiff > diffThreshold) {
-                                    hit = true
-                                    break@outer
-                                }
-                            }
-                        }
-                    }
-                    fg[outOff + px] = hit
-                }
+        val total = pw * ph
+        val fg = BooleanArray(total)
+        if (usesAlphaMask) {
+            for (i in 0 until total) {
+                fg[i] = ((proxyPixels[i] ushr 24) and 0xFF) >= alphaThreshold
+            }
+        } else {
+            for (i in 0 until total) {
+                val argb = proxyPixels[i]
+                val a = (argb ushr 24) and 0xFF
+                if (a < 4) continue
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val maxDiff = max(abs(r - bgR), max(abs(g - bgG), abs(b - bgB)))
+                fg[i] = maxDiff > diffThreshold
             }
         }
         return fg
@@ -278,72 +290,80 @@ class EyeAutoSplitAnalyzer {
     private fun detectAndSplitComponents(
         fg: BooleanArray,
         pw: Int,
-        ph: Int,
-        minProxyDim: Int
-    ): List<ProxyComponent> {
-        // Separable 3x3 dilation (radius=1) bridges internal highlight sparkles
-        val dilH = BooleanArray(pw * ph)
-        for (y in 0 until ph) {
-            val rowOff = y * pw
-            for (x in 0 until pw) {
-                val left = if (x > 0) fg[rowOff + x - 1] else false
-                val mid = fg[rowOff + x]
-                val right = if (x + 1 < pw) fg[rowOff + x + 1] else false
-                dilH[rowOff + x] = left || mid || right
-            }
-        }
-        val connectedMask = BooleanArray(pw * ph)
-        for (y in 0 until ph) {
-            val rowOff = y * pw
-            val prevOff = if (y > 0) (y - 1) * pw else rowOff
-            val nextOff = if (y + 1 < ph) (y + 1) * pw else rowOff
-            for (x in 0 until pw) {
-                connectedMask[rowOff + x] = dilH[prevOff + x] || dilH[rowOff + x] || dilH[nextOff + x]
-            }
-        }
+        ph: Int
+    ): SplitPassResult {
+        // Direct 8-connected components keep crisp tight 2px gaps between pairs intact without outward dilation bloat
+        val rawComponents = extractConnectedComponents(fg, pw, ph)
+        if (rawComponents.isEmpty()) return SplitPassResult(emptyList(), 0, 0)
 
-        val rawComponents = extractConnectedComponents(connectedMask, fg, pw, ph)
-        if (rawComponents.isEmpty()) return emptyList()
-
-        val nonFrame = rawComponents.filterNot { comp ->
-            val fillRatio = comp.area.toFloat() / (comp.width * comp.height).toFloat()
-            comp.width > pw * 0.88f && comp.height > ph * 0.88f && fillRatio < 0.16f
+        val nonFrameOrLine = rawComponents.filterNot { comp ->
+            val w = comp.width
+            val h = comp.height
+            val fillRatio = comp.area.toFloat() / (w * h).toFloat()
+            val isOuterFrame = w > pw * 0.88f && h > ph * 0.88f && fillRatio < 0.16f
+            val isThinDividerLine = (w <= 3 && h > w * 4) || (h <= 3 && w > h * 4)
+            isOuterFrame || isThinDividerLine
         }
-        if (nonFrame.isEmpty()) return emptyList()
+        if (nonFrameOrLine.isEmpty()) return SplitPassResult(emptyList(), 0, 0)
 
-        // Recursively split touching eyeballs along projection valleys (handles both pairs & long rows)
-        val splitAdjusted = ArrayList<ProxyComponent>(nonFrame.size * 2)
-        for (comp in nonFrame) {
-            splitAdjusted.addAll(splitJoinedComponentsRecursively(comp, fg, pw, minProxyDim, depth = 0))
+        // Dynamic minimum dim from actual body distribution so ultra-dense 200~500 pair sheets are never deleted as noise
+        val roughAreas = nonFrameOrLine.filter { it.area >= 24 && it.width >= 5 && it.height >= 5 }.map { it.area }.sorted()
+        val roughMedDim = if (roughAreas.isNotEmpty()) {
+            val dims = nonFrameOrLine.filter { it.area >= 24 && it.width >= 5 && it.height >= 5 }
+                .map { min(it.width, it.height) }.sorted()
+            dims[dims.size / 2]
+        } else 8
+        val minSplitDim = max(5, (roughMedDim * 0.55f).roundToInt()).coerceAtMost(12)
+
+        // Recursively split touching chains & 2D grid clumps along projection valleys
+        val splitAdjusted = ArrayList<ProxyComponent>(nonFrameOrLine.size * 2)
+        for (comp in nonFrameOrLine) {
+            splitAdjusted.addAll(splitJoinedComponentsRecursively(comp, fg, pw, minSplitDim, depth = 0))
         }
 
         val plausibleCircular = splitAdjusted.filter { comp ->
             val w = comp.width.toFloat()
             val h = comp.height.toFloat()
             val aspect = max(w, h) / min(w, h).coerceAtLeast(1f)
-            comp.width >= minProxyDim && comp.height >= minProxyDim && aspect <= 3.5f
+            val fill = comp.area.toFloat() / (w * h)
+            comp.width >= 6 && comp.height >= 6 && comp.area >= 24 && aspect <= 3.5f && fill >= 0.22f
         }
-        if (plausibleCircular.isEmpty()) return emptyList()
+        val rawRejectedLargeCount = splitAdjusted.count { comp ->
+            val aspect = max(comp.width, comp.height).toFloat() / min(comp.width, comp.height).coerceAtLeast(1).toFloat()
+            comp.area >= 200 && aspect > 3.5f
+        }
+        if (plausibleCircular.isEmpty()) return SplitPassResult(emptyList(), 0, rawRejectedLargeCount)
 
+        val sortedAreas = plausibleCircular.map { it.area }.sorted()
+        val sortedDims = plausibleCircular.map { max(it.width, it.height) }.sorted()
+        val refPct = if (plausibleCircular.size >= 6) {
+            val medA = sortedAreas[sortedAreas.size / 2]
+            val p90A = sortedAreas[(sortedAreas.size * 0.90f).toInt().coerceIn(0, sortedAreas.lastIndex)]
+            // If extreme giant merged clusters still pull p90 far above median, anchor ref at p60 instead of p72
+            if (p90A > medA * 3) 0.60f else 0.72f
+        } else 0.72f
         val refArea = if (plausibleCircular.size >= 4) {
-            val sortedAreas = plausibleCircular.map { it.area }.sorted()
-            sortedAreas[(sortedAreas.size * 0.72f).toInt().coerceIn(0, sortedAreas.lastIndex)]
+            sortedAreas[(sortedAreas.size * refPct).toInt().coerceIn(0, sortedAreas.lastIndex)]
         } else {
             plausibleCircular.maxOf { it.area }
         }
         val refDim = if (plausibleCircular.size >= 4) {
-            val sortedDims = plausibleCircular.map { max(it.width, it.height) }.sorted()
-            sortedDims[(sortedDims.size * 0.72f).toInt().coerceIn(0, sortedDims.lastIndex)]
+            sortedDims[(sortedDims.size * refPct).toInt().coerceIn(0, sortedDims.lastIndex)]
         } else {
             plausibleCircular.maxOf { max(it.width, it.height) }
         }
 
         val primaries = plausibleCircular.filter {
-            it.area >= max(9, (refArea * 0.38f).roundToInt()) &&
-                max(it.width, it.height) >= max(4, (refDim * 0.52f).roundToInt())
+            it.area >= max(24, (refArea * 0.25f).roundToInt()) &&
+                max(it.width, it.height) >= max(6, (refDim * 0.45f).roundToInt())
         }.ifEmpty {
             listOf(plausibleCircular.maxBy { it.area })
         }
+
+        val weldedOutlierCount = if (primaries.size >= 4) {
+            val pMedArea = primaries.map { it.area }.sorted()[primaries.size / 2]
+            primaries.count { it.area > pMedArea * 2.8f }
+        } else 0
 
         // Attach detached satellite parts (e.g. eye handles / outer catchlights) to nearest primary eyeball
         val mergedPrimaries = primaries.toMutableList()
@@ -378,7 +398,7 @@ class EyeAutoSplitAnalyzer {
                 )
             }
         }
-        return mergedPrimaries
+        return SplitPassResult(mergedPrimaries, weldedOutlierCount, rawRejectedLargeCount)
     }
 
     private fun splitJoinedComponentsRecursively(
@@ -392,7 +412,8 @@ class EyeAutoSplitAnalyzer {
         val w = comp.width
         val h = comp.height
 
-        if (w > h * 1.62f && w >= minProxyDim * 2 + 4) {
+        fun trySplitX(valleyRatio: Float): List<ProxyComponent>? {
+            if (w < minProxyDim * 2 + 2) return null
             val colCounts = IntArray(w)
             var peak = 0
             for (dx in 0 until w) {
@@ -404,11 +425,10 @@ class EyeAutoSplitAnalyzer {
                 colCounts[dx] = c
                 if (c > peak) peak = c
             }
-            // Prefer central cut around ~2 units when near 2:1, or closest strong valley for multi-eye chains
-            val margin = (h * 0.55f).roundToInt().coerceIn(2, w / 3)
+            val margin = max(minProxyDim / 2, (w * 0.14f).roundToInt()).coerceIn(2, w / 3)
             var bestDx = -1
             var bestScore = Float.MAX_VALUE
-            val valleyThreshold = max(1, (peak * 0.24f).roundToInt())
+            val valleyThreshold = max(1, (peak * valleyRatio).roundToInt())
             for (dx in margin until (w - margin)) {
                 val cnt = colCounts[dx]
                 if (cnt <= valleyThreshold) {
@@ -420,16 +440,19 @@ class EyeAutoSplitAnalyzer {
                     }
                 }
             }
-            if (bestDx in 1 until (w - 1)) {
-                val splitX = comp.minX + bestDx
-                val left = tighterSubBounds(fg, pw, comp.minX, splitX - 1, comp.minY, comp.maxY)
-                val right = tighterSubBounds(fg, pw, splitX + 1, comp.maxX, comp.minY, comp.maxY)
-                if (left != null && right != null && isValidSplitHalves(left, right, horizontalSplit = true, minProxyDim = minProxyDim)) {
-                    return splitJoinedComponentsRecursively(left, fg, pw, minProxyDim, depth + 1) +
-                        splitJoinedComponentsRecursively(right, fg, pw, minProxyDim, depth + 1)
-                }
+            if (bestDx !in 1 until (w - 1)) return null
+            val splitX = comp.minX + bestDx
+            val left = tighterSubBounds(fg, pw, comp.minX, splitX - 1, comp.minY, comp.maxY)
+            val right = tighterSubBounds(fg, pw, splitX + 1, comp.maxX, comp.minY, comp.maxY)
+            if (left == null || right == null || !isValidSplitHalves(left, right, horizontalSplit = true, minProxyDim = minProxyDim)) {
+                return null
             }
-        } else if (h > w * 1.62f && h >= minProxyDim * 2 + 4) {
+            return splitJoinedComponentsRecursively(left, fg, pw, minProxyDim, depth + 1) +
+                splitJoinedComponentsRecursively(right, fg, pw, minProxyDim, depth + 1)
+        }
+
+        fun trySplitY(valleyRatio: Float): List<ProxyComponent>? {
+            if (h < minProxyDim * 2 + 2) return null
             val rowCounts = IntArray(h)
             var peak = 0
             for (dy in 0 until h) {
@@ -441,10 +464,10 @@ class EyeAutoSplitAnalyzer {
                 rowCounts[dy] = c
                 if (c > peak) peak = c
             }
-            val margin = (w * 0.55f).roundToInt().coerceIn(2, h / 3)
+            val margin = max(minProxyDim / 2, (h * 0.14f).roundToInt()).coerceIn(2, h / 3)
             var bestDy = -1
             var bestScore = Float.MAX_VALUE
-            val valleyThreshold = max(1, (peak * 0.24f).roundToInt())
+            val valleyThreshold = max(1, (peak * valleyRatio).roundToInt())
             for (dy in margin until (h - margin)) {
                 val cnt = rowCounts[dy]
                 if (cnt <= valleyThreshold) {
@@ -456,15 +479,25 @@ class EyeAutoSplitAnalyzer {
                     }
                 }
             }
-            if (bestDy in 1 until (h - 1)) {
-                val splitY = comp.minY + bestDy
-                val top = tighterSubBounds(fg, pw, comp.minX, comp.maxX, comp.minY, splitY - 1)
-                val bottom = tighterSubBounds(fg, pw, comp.minX, comp.maxX, splitY + 1, comp.maxY)
-                if (top != null && bottom != null && isValidSplitHalves(top, bottom, horizontalSplit = false, minProxyDim = minProxyDim)) {
-                    return splitJoinedComponentsRecursively(top, fg, pw, minProxyDim, depth + 1) +
-                        splitJoinedComponentsRecursively(bottom, fg, pw, minProxyDim, depth + 1)
-                }
+            if (bestDy !in 1 until (h - 1)) return null
+            val splitY = comp.minY + bestDy
+            val top = tighterSubBounds(fg, pw, comp.minX, comp.maxX, comp.minY, splitY - 1)
+            val bottom = tighterSubBounds(fg, pw, comp.minX, comp.maxX, splitY + 1, comp.maxY)
+            if (top == null || bottom == null || !isValidSplitHalves(top, bottom, horizontalSplit = false, minProxyDim = minProxyDim)) {
+                return null
             }
+            return splitJoinedComponentsRecursively(top, fg, pw, minProxyDim, depth + 1) +
+                splitJoinedComponentsRecursively(bottom, fg, pw, minProxyDim, depth + 1)
+        }
+
+        if (w > h * 1.62f) {
+            trySplitX(0.24f)?.let { return it }
+        } else if (h > w * 1.62f) {
+            trySplitY(0.24f)?.let { return it }
+        } else if (w >= minProxyDim * 2 + 6 && h >= minProxyDim * 2 + 6) {
+            // Also split 2x2 or 3x2 grid clumps that fused horizontally+vertically when deep zero/near-zero valleys exist
+            trySplitX(0.12f)?.let { return it }
+            trySplitY(0.12f)?.let { return it }
         }
         return listOf(comp)
     }
@@ -523,7 +556,6 @@ class EyeAutoSplitAnalyzer {
     }
 
     private fun extractConnectedComponents(
-        connectedMask: BooleanArray,
         fg: BooleanArray,
         pw: Int,
         ph: Int
@@ -532,8 +564,8 @@ class EyeAutoSplitAnalyzer {
         val queue = IntArray(pw * ph)
         val result = ArrayList<ProxyComponent>()
 
-        for (start in connectedMask.indices) {
-            if (!connectedMask[start] || visited[start]) continue
+        for (start in fg.indices) {
+            if (!fg[start] || visited[start]) continue
             var head = 0
             var tail = 0
             queue[tail++] = start
@@ -550,29 +582,25 @@ class EyeAutoSplitAnalyzer {
                 val x = idx % pw
                 val y = idx / pw
 
-                if (fg[idx]) {
-                    fgArea++
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
-                }
+                fgArea++
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
 
-                if (x > 0) {
-                    val n = idx - 1
-                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (x + 1 < pw) {
-                    val n = idx + 1
-                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (y > 0) {
-                    val n = idx - pw
-                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
-                }
-                if (y + 1 < ph) {
-                    val n = idx + pw
-                    if (connectedMask[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
+                val yStart = if (y > 0) y - 1 else 0
+                val yEnd = if (y + 1 < ph) y + 1 else ph - 1
+                val xStart = if (x > 0) x - 1 else 0
+                val xEnd = if (x + 1 < pw) x + 1 else pw - 1
+                for (ny in yStart..yEnd) {
+                    val rowOff = ny * pw
+                    for (nx in xStart..xEnd) {
+                        val n = rowOff + nx
+                        if (fg[n] && !visited[n]) {
+                            visited[n] = true
+                            queue[tail++] = n
+                        }
+                    }
                 }
             }
 
@@ -699,10 +727,9 @@ class EyeAutoSplitAnalyzer {
             val cx = center.first
             val cy = center.second
 
-            // Generous 12% safety margin for anti-aliased rims / protruding eye handles;
-            // only clamp extra outer padding against neighboring bounds — never clip inside [l..r, t..b]!
-            val padX = max((bw * 0.12f).roundToInt(), (sxScale * 2f).roundToInt().coerceAtLeast(6))
-            val padY = max((bh * 0.12f).roundToInt(), (syScale * 2f).roundToInt().coerceAtLeast(6))
+            // Crisp symmetric anti-alias cushion clamped cleanly between neighbors so opaque borders don't bloat small eyes
+            val padX = max((bw * 0.06f).roundToInt(), (sxScale * 1.5f).roundToInt()).coerceIn(2, 10)
+            val padY = max((bh * 0.06f).roundToInt(), (syScale * 1.5f).roundToInt()).coerceIn(2, 10)
             var cropL = (l - padX).coerceAtLeast(0)
             var cropT = (t - padY).coerceAtLeast(0)
             var cropR = (r + padX).coerceAtMost(srcW)
@@ -767,6 +794,9 @@ class EyeAutoSplitAnalyzer {
         val pixels = raster.argbPixels
 
         var k = 0
+        var sumR = 0L
+        var sumG = 0L
+        var sumB = 0L
         for (py in 0 until PATCH_SIZE) {
             val sy = (region.boundsTop + ((py + 0.5f) / PATCH_SIZE * bh)).toInt().coerceIn(0, raster.height - 1)
             val rowOff = sy * raster.width
@@ -778,13 +808,28 @@ class EyeAutoSplitAnalyzer {
                 val gg = (argb ushr 8) and 0xFF
                 val bb = argb and 0xFF
                 // Composite onto uniform background so transparent & matte PNGs compare uniformly
-                patch[k++] = (rr * a + bgR * (1f - a)).roundToInt().coerceIn(0, 255)
-                patch[k++] = (gg * a + bgG * (1f - a)).roundToInt().coerceIn(0, 255)
-                patch[k++] = (bb * a + bgB * (1f - a)).roundToInt().coerceIn(0, 255)
+                val pr = (rr * a + bgR * (1f - a)).roundToInt().coerceIn(0, 255)
+                val pg = (gg * a + bgG * (1f - a)).roundToInt().coerceIn(0, 255)
+                val pb = (bb * a + bgB * (1f - a)).roundToInt().coerceIn(0, 255)
+                patch[k++] = pr
+                patch[k++] = pg
+                patch[k++] = pb
+                sumR += pr
+                sumG += pg
+                sumB += pb
             }
         }
+        val count = PATCH_SIZE * PATCH_SIZE
         val effectiveBg = if (usesAlphaMask) Triple(255, 255, 255) else Triple(bgR, bgG, bgB)
-        return RegionFingerprint(patch, effectiveBg.first, effectiveBg.second, effectiveBg.third)
+        return RegionFingerprint(
+            patchPremulRgb = patch,
+            bgR = effectiveBg.first,
+            bgG = effectiveBg.second,
+            bgB = effectiveBg.third,
+            meanR = (sumR / count).toInt(),
+            meanG = (sumG / count).toInt(),
+            meanB = (sumB / count).toInt()
+        )
     }
 
     private data class MatchMetrics(
@@ -842,14 +887,20 @@ class EyeAutoSplitAnalyzer {
     }
 
     private fun isSameEyeDesign(fps: List<RegionFingerprint>, idxA: Int, idxB: Int): Boolean {
+        val a = fps[idxA]
+        val b = fps[idxB]
+        // Fast O(1) mean color reject speeds up 400+ pair deduplication cleanly without touching 24x24 patch
+        val meanDelta = max(abs(a.meanR - b.meanR), max(abs(a.meanG - b.meanG), abs(a.meanB - b.meanB)))
+        if (meanDelta > 34) return false
+
         fun passes(m: MatchMetrics): Boolean =
             m.meanSim >= SIMILARITY_THRESHOLD &&
                 m.strongDiffFraction <= MAX_STRONG_DIFF_FRACTION &&
                 m.chromaDiffFraction <= MAX_CHROMA_DIFF_FRACTION &&
                 m.meanChromaShift <= MAX_MEAN_CHROMA_SHIFT
 
-        if (passes(computeMatchScore(fps[idxA], fps[idxB], mirrorB = false))) return true
-        return passes(computeMatchScore(fps[idxA], fps[idxB], mirrorB = true))
+        if (passes(computeMatchScore(a, b, mirrorB = false))) return true
+        return passes(computeMatchScore(a, b, mirrorB = true))
     }
 
     private fun greedyDeduplicate(indices: List<Int>, fps: List<RegionFingerprint>): List<Int> {
@@ -992,46 +1043,145 @@ class EyeAutoSplitAnalyzer {
     }
 
     /**
-     * Pairs detected eye regions row-by-row left+right while gracefully handling odd counts
-     * or vertical column layouts on multi-pair PNG sheets.
+     * Pairs detected eye regions using reciprocal baseline horizontal chains + 1D DP cost minimization
+     * so staggered collage blocks and mismatched row offsets never cross-pair wrong rows or neighbors.
      */
     private fun buildSmartPairs(
         regions: List<DetectedEyeRegion>,
         fps: List<RegionFingerprint>
     ): List<Pair<Int, Int>> {
-        if (regions.size < 2) return emptyList()
-        val byRow = regions.groupBy { it.rowIndex }.toSortedMap().values.toList()
-        val allRowsSingle = byRow.all { it.size == 1 }
-        if (allRowsSingle) {
-            return (0 until regions.size - 1 step 2).map { regions[it].index to regions[it + 1].index }
-        }
+        val n = regions.size
+        if (n < 2) return emptyList()
 
-        val pairs = ArrayList<Pair<Int, Int>>()
-        for (row in byRow) {
-            if (row.size < 2) continue
-            if (row.size % 2 == 0) {
-                for (i in 0 until row.size step 2) {
-                    pairs.add(row[i].index to row[i + 1].index)
+        val ws = IntArray(n) { (regions[it].boundsRight - regions[it].boundsLeft).coerceAtLeast(1) }
+        val hs = IntArray(n) { (regions[it].boundsBottom - regions[it].boundsTop).coerceAtLeast(1) }
+        val rightOf = IntArray(n) { -1 }
+        val bestLeftScore = FloatArray(n) { Float.MAX_VALUE }
+        val bestLeftSrc = IntArray(n) { -1 }
+
+        for (i in 0 until n) {
+            val a = regions[i]
+            var bestJ = -1
+            var bestGap = Float.MAX_VALUE
+            for (j in 0 until n) {
+                if (i == j) continue
+                val b = regions[j]
+                val minW = min(ws[i], ws[j]).toFloat()
+                val maxW = max(ws[i], ws[j]).toFloat()
+                val minH = min(hs[i], hs[j]).toFloat()
+                val maxH = max(hs[i], hs[j]).toFloat()
+                if (b.centerX <= a.centerX + minW * 0.4f) continue
+                val dy = abs(b.centerY - a.centerY)
+                if (dy > minH * 0.36f) continue
+                if (minH / maxH < 0.72f) continue
+                val gap = (b.boundsLeft - a.boundsRight).toFloat()
+                if (gap < -minW * 0.25f || gap > maxW * 1.85f) continue
+                if (gap < bestGap) {
+                    bestGap = gap
+                    bestJ = j
                 }
-            } else {
-                // Odd row count: greedily pair closest symmetric/adjacent neighbors so 1 extra eye doesn't kill the whole row
-                var i = 0
-                while (i + 1 < row.size) {
-                    if (i + 2 == row.size) {
-                        val d01 = abs(row[i + 1].centerX - row[i].centerX)
-                        val d12 = abs(row[i + 2].centerX - row[i + 1].centerX)
-                        val same01 = isSameEyeDesign(fps, row[i].index, row[i + 1].index)
-                        val same12 = isSameEyeDesign(fps, row[i + 1].index, row[i + 2].index)
-                        if (!same01 && same12 || d12 < d01 * 0.7f) {
-                            pairs.add(row[i + 1].index to row[i + 2].index)
-                            break
-                        }
-                    }
-                    pairs.add(row[i].index to row[i + 1].index)
-                    i += 2
+            }
+            if (bestJ >= 0) {
+                val dy = abs(regions[bestJ].centerY - a.centerY)
+                val edgeScore = bestGap + dy * 2f
+                rightOf[i] = bestJ
+                if (edgeScore < bestLeftScore[bestJ]) {
+                    bestLeftScore[bestJ] = edgeScore
+                    bestLeftSrc[bestJ] = i
                 }
             }
         }
+
+        // Keep strictly reciprocal 1:1 links to isolate staggered blocks cleanly
+        val hasLeft = BooleanArray(n)
+        for (i in 0 until n) {
+            val j = rightOf[i]
+            if (j >= 0) {
+                if (bestLeftSrc[j] == i) {
+                    hasLeft[j] = true
+                } else {
+                    rightOf[i] = -1
+                }
+            }
+        }
+
+        val runs = ArrayList<List<Int>>()
+        for (i in 0 until n) {
+            if (!hasLeft[i]) {
+                val run = ArrayList<Int>()
+                var cur = i
+                run.add(cur)
+                while (rightOf[cur] >= 0) {
+                    cur = rightOf[cur]
+                    run.add(cur)
+                }
+                runs.add(run)
+            }
+        }
+
+        // Fallback for pure single-column vertical sheets where every horizontal run is length 1
+        if (runs.all { it.size == 1 }) {
+            return (0 until n - 1 step 2).map { regions[it].index to regions[it + 1].index }
+        }
+
+        val pairs = ArrayList<Pair<Int, Int>>(n / 2)
+        for (run in runs) {
+            if (run.size < 2) continue
+            if (run.size == 2) {
+                pairs.add(regions[run[0]].index to regions[run[1]].index)
+                continue
+            }
+            val kLen = run.size
+            val runGaps = FloatArray(kLen - 1) { k ->
+                (regions[run[k + 1]].boundsLeft - regions[run[k]].boundsRight).toFloat().coerceAtLeast(0f)
+            }
+            val sortedGaps = runGaps.sortedArray()
+            val medGap = sortedGaps[sortedGaps.size / 2]
+
+            val dp = FloatArray(kLen + 1)
+            val pick = IntArray(kLen + 1)
+            val unpairedPenalty = 160f
+
+            for (k in kLen - 1 downTo 0) {
+                var best = unpairedPenalty + dp[k + 1]
+                var ch = 0
+                if (k + 1 < kLen) {
+                    val u = regions[run[k]].index
+                    val v = regions[run[k + 1]].index
+                    val mDirect = computeMatchScore(fps[u], fps[v], mirrorB = false)
+                    val mMirror = computeMatchScore(fps[u], fps[v], mirrorB = true)
+                    val bestSim = max(mDirect.meanSim, mMirror.meanSim)
+                    val bestChroma = min(mDirect.meanChromaShift, mMirror.meanChromaShift)
+                    val visualDiff = (1f - bestSim) * 180f + bestChroma * 0.45f
+                    val dy = abs(regions[v].centerY - regions[u].centerY)
+                    val excessGap = max(0f, runGaps[k] - medGap)
+                    val pairCost = visualDiff + excessGap * 3.0f + dy * 4.0f
+                    val take = pairCost + dp[k + 2]
+                    if (take < best) {
+                        best = take
+                        ch = 1
+                    }
+                }
+                dp[k] = best
+                pick[k] = ch
+            }
+
+            var k = 0
+            while (k < kLen) {
+                if (pick[k] == 1) {
+                    pairs.add(regions[run[k]].index to regions[run[k + 1]].index)
+                    k += 2
+                } else {
+                    k += 1
+                }
+            }
+        }
+
+        // Order matched pairs naturally top-to-bottom, left-to-right
+        pairs.sortWith(compareBy(
+            { min(regions[it.first].centerY, regions[it.second].centerY) },
+            { min(regions[it.first].centerX, regions[it.second].centerX) }
+        ))
         return pairs
     }
 
@@ -1055,6 +1205,7 @@ class EyeAutoSplitAnalyzer {
     }
 
     companion object {
+        private const val PROXY_MAX_DIM = 1800f
         private const val PATCH_SIZE = 24
         private const val SIMILARITY_THRESHOLD = 0.91f
         private const val MAX_STRONG_DIFF_FRACTION = 0.11f
