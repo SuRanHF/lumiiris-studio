@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +46,7 @@ import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.bjd.iriscraft.feature.settings.SettingsScreen
 import com.bjd.iriscraft.feature.settings.SettingsViewModel
 import com.bjd.iriscraft.feature.showcase.ShowcaseScreen
+import com.bjd.iriscraft.feature.workspace.TryOnStudioScreen
 import com.bjd.iriscraft.feature.workspace.WorkspaceScreen
 import com.bjd.iriscraft.feature.workspace.WorkspaceViewModel
 import kotlinx.coroutines.delay
@@ -143,7 +145,7 @@ private fun MainShell(
     val badgeCount = unreadNotices.size + if (settingsState.availableUpdate != null) 1 else 0
 
     val style = LocalUiStyle.current
-    val tabOrder = remember { listOf("workspace", "showcase", "settings") }
+    val tabOrder = remember { listOf("workspace", "tryon", "showcase", "settings") }
     var previousTab by remember { mutableStateOf("workspace") }
     val forwardTransition = remember(currentTab, previousTab) {
         tabOrder.indexOf(currentTab) >= tabOrder.indexOf(previousTab)
@@ -174,6 +176,21 @@ private fun MainShell(
                             previousTab = currentTab
                             currentTab = "showcase"
                         },
+                        onNavigateToTryOn = {
+                            workspaceVm.prepareAssetForTryOn(workspaceState.selectedAssetId)
+                            previousTab = currentTab
+                            currentTab = "tryon"
+                        },
+                        bottomBarInsetPadding = bottomDockHeight,
+                        onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
+                    )
+                    "tryon" -> TryOnStudioScreen(
+                        state = workspaceState,
+                        viewModel = workspaceVm,
+                        onNavigateBackToWorkspace = {
+                            previousTab = currentTab
+                            currentTab = "workspace"
+                        },
                         bottomBarInsetPadding = bottomDockHeight,
                         onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )
@@ -200,6 +217,7 @@ private fun MainShell(
         StudioFloatingBottomBar(
             items = listOf(
                 FloatingNavItem("workspace", "排版工作台", Icons.Rounded.AutoAwesomeMosaic),
+                FloatingNavItem("tryon", "试戴室", Icons.Rounded.Visibility),
                 FloatingNavItem("showcase", "展示色卡", Icons.Rounded.GridView),
                 FloatingNavItem("settings", "风格与推送", Icons.Rounded.Tune, badgeCount = badgeCount)
             ),

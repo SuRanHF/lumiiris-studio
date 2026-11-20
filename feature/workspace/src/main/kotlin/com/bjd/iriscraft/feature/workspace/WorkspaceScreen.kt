@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -84,6 +85,7 @@ fun WorkspaceScreen(
     state: WorkspaceUiState,
     viewModel: WorkspaceViewModel,
     onNavigateToShowcase: () -> Unit,
+    onNavigateToTryOn: () -> Unit = {},
     bottomBarInsetPadding: PaddingValues,
     onCanvasInteractingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -122,6 +124,14 @@ fun WorkspaceScreen(
             title = "璃瞳 · LumiIris",
             subtitle = "${state.config.workMode.displayName} · ${state.plan.statistics.totalActiveItems}颗 / ${state.plan.statistics.pageCount}页",
             actions = {
+                IconButton(
+                    onClick = {
+                        viewModel.prepareAssetForTryOn(state.selectedAssetId)
+                        onNavigateToTryOn()
+                    }
+                ) {
+                    Icon(Icons.Rounded.Visibility, contentDescription = "2.5D 试戴", tint = palette.primary)
+                }
                 IconButton(onClick = launchImport) {
                     Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "导入图片或PSD", tint = palette.primary)
                 }

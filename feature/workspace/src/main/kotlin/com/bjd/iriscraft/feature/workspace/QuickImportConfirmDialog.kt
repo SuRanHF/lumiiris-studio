@@ -70,7 +70,7 @@ fun QuickImportConfirmDialog(
     ) -> Unit
 ) {
     val palette = LocalStudioPalette.current
-    var diameterMm by remember(asset) { mutableFloatStateOf(asset.nominalDiameterMm) }
+    var diameterMm by remember(asset) { mutableFloatStateOf(asset.nominalDiameterMm.coerceIn(3f, 100f)) }
     var irisRatio by remember(asset) { mutableFloatStateOf(asset.irisRatio) }
     var fillStrategy by remember(currentConfig) {
         mutableStateOf(currentConfig.fillStrategy)
@@ -127,7 +127,7 @@ fun QuickImportConfirmDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("BJD 眼柄常用尺寸（3~15mm，按实际上下高度）", fontSize = 12.sp, color = palette.textSecondary)
+                Text(BjdEyePresets.SECTION_LABEL, fontSize = 12.sp, color = palette.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -147,7 +147,7 @@ fun QuickImportConfirmDialog(
                     label = "微调实际高度",
                     valueText = "${"%.1f".format(diameterMm)} mm",
                     value = diameterMm,
-                    valueRange = 3f..28f,
+                    valueRange = 3f..100f,
                     onValueChange = { diameterMm = it }
                 )
                 Text(

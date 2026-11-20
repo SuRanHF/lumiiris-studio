@@ -97,6 +97,24 @@ class SettingsViewModel(
         }
     }
 
+    fun switchUpdateChannel(isTestChannel: Boolean) {
+        val targetUrl = if (isTestChannel) {
+            RemoteApiClient.GITEE_TEST_REPO
+        } else {
+            RemoteApiClient.GITEE_OFFICIAL_REPO
+        }
+        viewModelScope.launch {
+            prefsStore.setServerBaseUrl(targetUrl)
+            val label = if (isTestChannel) "测试版" else "正式版"
+            _uiState.update {
+                it.copy(
+                    pingStatusText = null,
+                    actionMessage = "已切换为${label}更新源：Gitee → GitHub → 天翼云盘"
+                )
+            }
+        }
+    }
+
     fun setAutoCheckUpdate(enabled: Boolean) {
         viewModelScope.launch { prefsStore.setAutoCheckUpdate(enabled) }
     }
@@ -108,13 +126,13 @@ class SettingsViewModel(
     fun testServerConnection(urlOverride: String? = null) {
         val url = urlOverride ?: _uiState.value.preferences.serverBaseUrl
         viewModelScope.launch {
-            _uiState.update { it.copy(pingStatusText = "正在测试连接...") }
-            apiClient.pingServer(url).fold(
-                onSuccess = { ms ->
+            _uiState.update { it.copy(pingStatusText = "正在测试连接（Gitee → GitHub）...") }
+            apiClient.pingServerWithDetail(url).fold(
+                onSuccess = { (ms, sourceLabel) ->
                     _uiState.update {
                         it.copy(
                             pingLatencyMs = ms,
-                            pingStatusText = "连接正常（延迟 ${ms}ms）"
+                            pingStatusText = "连接正常 · $sourceLabel（延迟 ${ms}ms）"
                         )
                     }
                 },
@@ -122,7 +140,7 @@ class SettingsViewModel(
                     _uiState.update {
                         it.copy(
                             pingLatencyMs = null,
-                            pingStatusText = "连接失败：${err.message}"
+                            pingStatusText = "连接失败：${err.message}（更新时将自动回退天翼云盘）"
                         )
                     }
                 }
@@ -134,7 +152,7 @@ class SettingsViewModel(
         val url = _uiState.value.preferences.serverBaseUrl
         viewModelScope.launch {
             if (!silentIfLatest) {
-                _uiState.update { it.copy(updateStatusText = "正在检查远端版本...") }
+                _uiState.update { it.copy(updateStatusText = "正在检查远端版本（Gitee → GitHub）...") }
             }
             when (val res = updateManager.checkForUpdate(url, appVersionCode)) {
                 is UpdateCheckResult.UpToDate -> {
@@ -156,10 +174,24 @@ class SettingsViewModel(
                 }
                 is UpdateCheckResult.Failed -> {
                     if (!silentIfLatest) {
-                        _uiState.update { it.copy(updateStatusText = res.message) }
+                        openCloudDriveFallback(reason = res.message)
                     }
                 }
             }
+        }
+    }
+
+    private fun openCloudDriveFallback(reason: String) {
+        val code = RemoteApiClient.DEFAULT_CLOUD_DRIVE_ACCESS_CODE
+        copyAccessCodeIfPresent(code)
+        runCatching {
+            appContext.startActivity(updateManager.createBrowserDownloadIntent(RemoteApiClient.DEFAULT_CLOUD_DRIVE_URL))
+        }
+        _uiState.update {
+            it.copy(
+                updateStatusText = "$reason；已自动复制访问码 $code 并跳转至天翼云盘",
+                actionMessage = "Gitee 与 GitHub 均检测失败，已跳转天翼云盘（访问码 $code 已复制）"
+            )
         }
     }
 
@@ -237,15 +269,16 @@ class SettingsViewModel(
                 },
                 onFailure = { err ->
                     if (err is ExternalBrowserDownloadRequiredException) {
-                        copyAccessCodeIfPresent(info.accessCode)
+                        val effectiveCode = info.accessCode.ifBlank { RemoteApiClient.DEFAULT_CLOUD_DRIVE_ACCESS_CODE }
+                        copyAccessCodeIfPresent(effectiveCode)
                         appContext.startActivity(updateManager.createBrowserDownloadIntent(err.targetUrl))
-                        val codeHint = if (info.accessCode.isNotBlank()) "（已复制访问码：${info.accessCode}）" else ""
+                        val codeHint = if (effectiveCode.isNotBlank()) "（已复制访问码：$effectiveCode）" else ""
                         _uiState.update {
                             it.copy(
                                 availableUpdate = null,
                                 downloadProgress = null,
                                 updateDialogError = null,
-                                updateStatusText = "已在浏览器打开 v${info.versionName} 网盘/下载页$codeHint"
+                                updateStatusText = "已在浏览器打开 v${info.versionName} 天翼云盘/下载页$codeHint"
                             )
                         }
                     } else {
@@ -253,7 +286,7 @@ class SettingsViewModel(
                         _uiState.update {
                             it.copy(
                                 downloadProgress = null,
-                                updateDialogError = "直连下载失败：$reason\n建议点击下方「在浏览器/网盘打开」完成下载。",
+                                updateDialogError = "直连下载失败：$reason\n建议点击下方「在天翼云盘/浏览器打开」完成下载。",
                                 updateStatusText = "下载更新失败：$reason"
                             )
                         }
@@ -265,11 +298,12 @@ class SettingsViewModel(
 
     fun openExternalUpdateDownload() {
         val info = _uiState.value.availableUpdate ?: return
-        val target = updateManager.preferredExternalUrl(info) ?: info.apkUrl
+        val target = updateManager.preferredExternalUrl(info)
         if (target.isBlank()) return
-        copyAccessCodeIfPresent(info.accessCode)
+        val effectiveCode = info.accessCode.ifBlank { RemoteApiClient.DEFAULT_CLOUD_DRIVE_ACCESS_CODE }
+        copyAccessCodeIfPresent(effectiveCode)
         appContext.startActivity(updateManager.createBrowserDownloadIntent(target))
-        val codeHint = if (info.accessCode.isNotBlank()) "（已自动复制访问码：${info.accessCode}）" else ""
+        val codeHint = if (effectiveCode.isNotBlank()) "（已自动复制访问码：$effectiveCode）" else ""
         _uiState.update {
             it.copy(
                 updateDialogError = null,

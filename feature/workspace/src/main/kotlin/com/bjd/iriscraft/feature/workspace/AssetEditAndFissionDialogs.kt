@@ -94,7 +94,7 @@ fun AssetDetailAndFissionDialog(
                         )
                     }
 
-                    Text("BJD 眼柄常用尺寸（3~15mm，按实际上下高度）", fontSize = 12.sp, color = palette.textSecondary)
+                    Text(BjdEyePresets.SECTION_LABEL, fontSize = 12.sp, color = palette.textSecondary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -132,7 +132,7 @@ fun AssetDetailAndFissionDialog(
                             label = "目标上下高度 (mm)",
                             valueText = "${"%.1f".format(edited.nominalDiameterMm)} mm (输出 ${"%.1f".format(edited.targetWidthMm)}×${"%.1f".format(edited.targetHeightMm)})",
                             value = edited.nominalDiameterMm,
-                            valueRange = 3f..32f,
+                            valueRange = 3f..100f,
                             onValueChange = { hMm ->
                                 edited = EyeMetrics.applyCalibratedVerticalDiameter(edited, hMm)
                             }
@@ -142,14 +142,14 @@ fun AssetDetailAndFissionDialog(
                             label = "目标宽度 (mm)",
                             valueText = "${"%.1f".format(edited.targetWidthMm)} mm",
                             value = edited.targetWidthMm,
-                            valueRange = 3f..32f,
+                            valueRange = 3f..100f,
                             onValueChange = { w -> edited = edited.copy(targetWidthMm = w) }
                         )
                         StudioSliderRow(
                             label = "目标高度 (mm)",
                             valueText = "${"%.1f".format(edited.targetHeightMm)} mm",
                             value = edited.targetHeightMm,
-                            valueRange = 3f..32f,
+                            valueRange = 3f..100f,
                             onValueChange = { h -> edited = edited.copy(targetHeightMm = h, nominalDiameterMm = h) }
                         )
                     }
@@ -294,7 +294,7 @@ fun BatchResizeAllEyesDialog(
     onDismiss: () -> Unit
 ) {
     val targetHeightState = androidx.compose.runtime.remember(initialHeightMm) {
-        androidx.compose.runtime.mutableFloatStateOf(initialHeightMm.coerceIn(3f, 28f))
+        androidx.compose.runtime.mutableFloatStateOf(initialHeightMm.coerceIn(3f, 100f))
     }
 
     AlertDialog(
@@ -314,7 +314,7 @@ fun BatchResizeAllEyesDialog(
                     color = LocalStudioPalette.current.textSecondary
                 )
                 Text(
-                    text = "BJD 眼柄常用尺寸（3~15mm，按实际上下高度）",
+                    text = BjdEyePresets.SECTION_LABEL,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = LocalStudioPalette.current.textPrimary
@@ -336,7 +336,7 @@ fun BatchResizeAllEyesDialog(
                     label = "目标上下高度",
                     valueText = "%.1f mm".format(targetHeightState.floatValue),
                     value = targetHeightState.floatValue,
-                    valueRange = 3f..28f,
+                    valueRange = 3f..100f,
                     onValueChange = { targetHeightState.floatValue = it }
                 )
             }

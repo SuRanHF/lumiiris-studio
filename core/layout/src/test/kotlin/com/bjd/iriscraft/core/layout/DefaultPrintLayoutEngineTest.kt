@@ -324,12 +324,36 @@ class DefaultPrintLayoutEngineTest {
         assertEquals(18.6667f, paddedCal.targetHeightMm, 0.02f)
         assertEquals(18.6667f, paddedCal.targetWidthMm, 0.02f)
         assertEquals(14f, paddedCal.targetHeightMm * paddedCal.verticalContentRatio, 0.02f)
+
+        val largeCal = EyeMetrics.applyCalibratedVerticalDiameter(wideRaw, 100f)
+        assertEquals(100f, largeCal.nominalDiameterMm, 0.01f)
+        assertEquals(100f, largeCal.targetHeightMm, 0.01f)
+        assertEquals(133.3333f, largeCal.targetWidthMm, 0.05f)
     }
 
     @Test
-    fun `bjd shank presets span 3mm to 15mm step 1 and config defaults optimize crisp output`() {
+    fun `bjd shank presets span 3mm to 18mm step 1 with base-size labels and config defaults optimize crisp output`() {
         val diameters = BjdEyePresets.all.map { it.diameterMm }
-        assertEquals((3..15).map { it.toFloat() }, diameters)
+        assertEquals((3..18).map { it.toFloat() }, diameters)
+        assertEquals("眼柄上下高度(眼底大小) 注意：仅供参考。", BjdEyePresets.SECTION_LABEL)
+
+        val byMm = BjdEyePresets.all.associateBy { it.diameterMm.toInt() }
+        assertEquals("3mm", byMm.getValue(3).label)
+        assertEquals("4mm", byMm.getValue(4).label)
+        assertEquals("5mm(8mm)", byMm.getValue(5).label)
+        assertEquals("6mm(10mm)", byMm.getValue(6).label)
+        assertEquals("7mm(12mm)", byMm.getValue(7).label)
+        assertEquals("8mm(14mm)", byMm.getValue(8).label)
+        assertEquals("9mm(16mm)", byMm.getValue(9).label)
+        assertEquals("10mm", byMm.getValue(10).label)
+        assertEquals("11mm", byMm.getValue(11).label)
+        assertEquals("12mm(18mm)", byMm.getValue(12).label)
+        assertEquals("13mm(20mm)", byMm.getValue(13).label)
+        assertEquals("14mm", byMm.getValue(14).label)
+        assertEquals("15mm(22mm)", byMm.getValue(15).label)
+        assertEquals("16mm", byMm.getValue(16).label)
+        assertEquals("17mm", byMm.getValue(17).label)
+        assertEquals("18mm", byMm.getValue(18).label)
 
         val defaultCfg = LayoutConfig()
         assertEquals(900, defaultCfg.dpi)

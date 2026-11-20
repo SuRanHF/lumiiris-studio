@@ -6,7 +6,9 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.model.SavedDollHeadProfile
 import com.bjd.iriscraft.core.model.ShowcasePlan
+import com.bjd.iriscraft.core.model.TryOnConfig
 import com.bjd.iriscraft.core.psd.DetectedColorVariantLayer
 import com.bjd.iriscraft.core.psd.EyeAutoSplitPlan
 import com.bjd.iriscraft.core.psd.ParsedPsdDocument
@@ -80,5 +82,8 @@ data class WorkspaceUiState(
     val layoutPulseNonce: Int = 0,
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
-    val lastExport: ExportResultFeedback? = null
+    val lastExport: ExportResultFeedback? = null,
+    val tryOnConfig: TryOnConfig = TryOnConfig(),
+    val savedDollHeads: List<SavedDollHeadProfile> = emptyList(),
+    val tryOnMaskVersion: Int = 0
 )

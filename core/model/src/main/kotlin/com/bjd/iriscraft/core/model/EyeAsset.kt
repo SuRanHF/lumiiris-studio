@@ -94,16 +94,16 @@ object EyeMetrics {
      * measured eye/dot pixels occupy [verticalHeightMm] top-to-bottom without squashing.
      */
     fun applyCalibratedVerticalDiameter(asset: EyeAsset, verticalHeightMm: Float): EyeAsset {
-        val safeMm = verticalHeightMm.coerceIn(3f, 80f)
+        val safeMm = verticalHeightMm.coerceIn(3f, 100f)
         val ratio = asset.verticalContentRatio.coerceIn(0.25f, 1.0f)
-        val canvasH = (safeMm / ratio).coerceIn(3f, 80f)
+        val canvasH = (safeMm / ratio).coerceIn(3f, 400f)
         val aspect = if (asset.originalWidthPx > 0 && asset.originalHeightPx > 0) {
             asset.originalWidthPx.toFloat() / asset.originalHeightPx.toFloat()
         } else {
             1f
         }
         val canvasW = if (asset.lockAspectRatio) {
-            (canvasH * aspect).coerceIn(3f, 80f)
+            (canvasH * aspect).coerceIn(3f, 400f)
         } else {
             asset.targetWidthMm
         }

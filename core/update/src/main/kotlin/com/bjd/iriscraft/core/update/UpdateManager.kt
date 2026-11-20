@@ -55,10 +55,10 @@ class UpdateManager(
         return file
     }
 
-    fun preferredExternalUrl(info: AppVersionInfo): String? =
+    fun preferredExternalUrl(info: AppVersionInfo): String =
         info.externalPageUrl.trim().takeIf { it.isNotEmpty() }
             ?: info.apkUrl.trim().takeIf { it.isNotEmpty() && isExternalSharePageUrl(it) }
-            ?: info.apkUrl.trim().takeIf { it.isNotEmpty() }
+            ?: RemoteApiClient.DEFAULT_CLOUD_DRIVE_URL
 
     fun preferredDirectApkUrls(info: AppVersionInfo): List<String> =
         listOf(info.apkUrl, info.fallbackApkUrl)
@@ -82,7 +82,7 @@ class UpdateManager(
 
         val candidates = preferredDirectApkUrls(info)
         if (candidates.isEmpty()) {
-            val shareUrl = preferredExternalUrl(info) ?: info.apkUrl
+            val shareUrl = preferredExternalUrl(info)
             return Result.failure(ExternalBrowserDownloadRequiredException(shareUrl))
         }
 
@@ -98,6 +98,10 @@ class UpdateManager(
             )
             if (attempt.isSuccess) return attempt
             lastError = attempt.exceptionOrNull()
+        }
+        val cloudFallbackUrl = preferredExternalUrl(info)
+        if (cloudFallbackUrl.isNotBlank()) {
+            return Result.failure(ExternalBrowserDownloadRequiredException(cloudFallbackUrl))
         }
         return Result.failure(lastError ?: IllegalStateException("下载地址暂不可用"))
     }

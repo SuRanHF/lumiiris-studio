@@ -2,10 +2,15 @@ package com.bjd.iriscraft.feature.workspace
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.RectF
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bjd.iriscraft.core.image.DollHeadAiDetector
+import com.bjd.iriscraft.core.image.DollHeadSocketAnalyzer
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.image.SheetExporter
@@ -22,6 +27,10 @@ import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.model.SavedDollHeadProfile
+import com.bjd.iriscraft.core.model.SocketCutoutToolMode
+import com.bjd.iriscraft.core.model.TryOnConfig
+import com.bjd.iriscraft.core.model.TryOnSubMode
 import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.psd.EyeSheetTopology
@@ -75,6 +84,7 @@ class WorkspaceViewModel(
     init {
         viewModelScope.launch {
             val presets = projectRepository.listPresets()
+            val dollHeads = projectRepository.listDollHeads()
             val existing = projectRepository.listProjects().firstOrNull()
             if (existing != null) {
                 val restoredPlan = if (existing.plan.pages.isEmpty() && existing.assets.isNotEmpty()) {
@@ -82,20 +92,30 @@ class WorkspaceViewModel(
                 } else {
                     existing.plan
                 }
+                val firstAsset = existing.assets.firstOrNull()
                 _uiState.update {
                     it.copy(
                         projectId = existing.id,
                         projectName = existing.name,
                         config = existing.config,
                         assets = existing.assets,
-                        selectedAssetId = existing.assets.firstOrNull()?.id,
+                        selectedAssetId = firstAsset?.id,
                         plan = restoredPlan,
                         showcasePlan = showcaseEngine.generateShowcase(existing.assets, existing.config),
-                        savedPresets = presets
+                        savedPresets = presets,
+                        savedDollHeads = dollHeads,
+                        tryOnConfig = if (firstAsset != null) {
+                            it.tryOnConfig.copy(
+                                previewDiameterMm = firstAsset.nominalDiameterMm,
+                                previewIrisRatio = firstAsset.irisRatio
+                            )
+                        } else {
+                            it.tryOnConfig
+                        }
                     )
                 }
             } else {
-                _uiState.update { it.copy(savedPresets = presets) }
+                _uiState.update { it.copy(savedPresets = presets, savedDollHeads = dollHeads) }
             }
             startAutoSaveObserver()
         }
@@ -1805,6 +1825,540 @@ class WorkspaceViewModel(
 
     fun clearExportFeedback() {
         _uiState.update { it.copy(lastExport = null) }
+    }
+
+    fun updateTryOnConfig(transform: (TryOnConfig) -> TryOnConfig) {
+        _uiState.update { state ->
+            state.copy(tryOnConfig = transform(state.tryOnConfig))
+        }
+    }
+
+    fun prepareAssetForTryOn(assetId: String?) {
+        _uiState.update { state ->
+            val target = state.assets.firstOrNull { it.id == assetId }
+                ?: state.assets.firstOrNull { it.id == state.selectedAssetId }
+                ?: state.assets.firstOrNull()
+            val refraction = if (state.config.opticalCompensation.enabled) {
+                state.config.opticalCompensation.magnificationFactor
+            } else {
+                state.tryOnConfig.domeRefractionFactor
+            }
+            if (target == null) {
+                state.copy(tryOnConfig = state.tryOnConfig.copy(domeRefractionFactor = refraction))
+            } else {
+                state.copy(
+                    selectedAssetId = target.id,
+                    tryOnConfig = state.tryOnConfig.copy(
+                        previewDiameterMm = target.nominalDiameterMm,
+                        previewIrisRatio = target.irisRatio,
+                        domeRefractionFactor = refraction
+                    )
+                )
+            }
+        }
+    }
+
+    fun applyTryOnParametersToWorkspace(applyToAll: Boolean) {
+        _uiState.update { state ->
+            val tryOn = state.tryOnConfig
+            val targetId = state.selectedAssetId ?: state.assets.firstOrNull()?.id
+            if (state.assets.isEmpty()) {
+                return@update state.copy(statusMessage = "请先在工作台导入至少 1 款眼珠素材")
+            }
+            val updatedAssets = state.assets.map { asset ->
+                if (applyToAll || asset.id == targetId) {
+                    EyeMetrics.applyCalibratedVerticalDiameter(
+                        asset.copy(irisRatio = tryOn.previewIrisRatio),
+                        tryOn.previewDiameterMm
+                    )
+                } else {
+                    asset
+                }
+            }
+            val newPlan = printEngine.generatePlan(updatedAssets, state.config, targetId)
+            val newShowcase = showcaseEngine.generateShowcase(updatedAssets, state.config)
+            val scopeLabel = if (applyToAll) "全部 ${updatedAssets.size} 款" else "当前眼珠"
+            state.copy(
+                assets = updatedAssets,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已将试戴参数（眼径 ${"%.1f".format(tryOn.previewDiameterMm)}mm · 虹膜 ${(tryOn.previewIrisRatio * 100).toInt()}%）同步至${scopeLabel}"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun importDollHeadPhoto(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在裁切正脸并进行高清精抠（多轮边缘精修 + 亚像素柔边）...") }
+            runCatching {
+                val headDir = projectRepository.getDollHeadDir()
+                val fileName = resolveFileName(uri).substringBeforeLast('.').ifBlank { "娃头" }.take(14)
+                val id = "head_${UUID.randomUUID().toString().take(8)}"
+                val photoFile = File(headDir, "$id.png")
+                val rawBmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 2048)
+
+                val fullRes = DollHeadAiDetector.detectCropAndCutoutDollHead(
+                    rawHeadBitmap = rawBmp,
+                    expandRatio = 0.0f,
+                    featherRatio = 0.04f
+                )
+                withContext(Dispatchers.IO) {
+                    ImageImportHelper.saveBitmapAsPng(fullRes.croppedHeadBitmap, photoFile)
+                    if (fullRes.croppedHeadBitmap !== rawBmp && !fullRes.croppedHeadBitmap.isRecycled) {
+                        fullRes.croppedHeadBitmap.recycle()
+                    }
+                    if (!rawBmp.isRecycled) rawBmp.recycle()
+                }
+
+                val maskFilePath: String?
+                val dispBmp = fullRes.displayMaskBitmap
+                if (dispBmp != null) {
+                    val maskFile = File(headDir, "mask_$id.png")
+                    withContext(Dispatchers.IO) {
+                        ImageImportHelper.saveBitmapAsPng(dispBmp, maskFile)
+                        if (!dispBmp.isRecycled) dispBmp.recycle()
+                    }
+                    maskFilePath = maskFile.absolutePath
+                } else {
+                    maskFilePath = null
+                }
+
+                val baseMaskFilePath: String?
+                val baseBmp = fullRes.baseExactMaskBitmap
+                if (baseBmp != null) {
+                    val baseMaskFile = File(headDir, "base_mask_$id.png")
+                    withContext(Dispatchers.IO) {
+                        ImageImportHelper.saveBitmapAsPng(baseBmp, baseMaskFile)
+                        if (!baseBmp.isRecycled) baseBmp.recycle()
+                    }
+                    baseMaskFilePath = baseMaskFile.absolutePath
+                } else {
+                    baseMaskFilePath = null
+                }
+
+                val preset = _uiState.value.tryOnConfig.builtinHeadPreset
+                val profile = SavedDollHeadProfile(
+                    id = id,
+                    name = fileName,
+                    photoPath = photoFile.absolutePath,
+                    brushMaskPath = maskFilePath,
+                    baseAiMaskPath = baseMaskFilePath,
+                    useAnchorBoxes = false,
+                    hasDetectedLeftSocket = fullRes.leftSocket != null,
+                    hasDetectedRightSocket = fullRes.rightSocket != null,
+                    leftSocket = fullRes.leftSocket ?: preset.leftBox,
+                    rightSocket = fullRes.rightSocket ?: preset.rightBox,
+                    leftEyeContour = fullRes.leftContour,
+                    rightEyeContour = fullRes.rightContour,
+                    socketExpandRatio = 0.0f,
+                    socketFeatherRatio = 0.04f,
+                    autoDetectMethod = fullRes.method,
+                    referenceInterpupillaryMm = preset.interpupillaryMm
+                )
+                val nextProfiles = listOf(profile) + _uiState.value.savedDollHeads
+                projectRepository.saveDollHeads(nextProfiles)
+                Triple(nextProfiles, profile, fullRes.wasAutoCropped)
+            }.onSuccess { (nextProfiles, created, wasCropped) ->
+                val detectedAny = created.hasDetectedLeftSocket || created.hasDetectedRightSocket
+                val methodLabel = when (created.autoDetectMethod) {
+                    "AI_EXACT" -> "AI 像素级眼眶贴合"
+                    "CV_EXACT" -> "视觉像素级眼眶贴合"
+                    "AI_CONTOUR" -> "AI 人脸眼廓识别"
+                    "CV_SYMMETRY" -> "对称轮廓视觉识别"
+                    else -> ""
+                }
+                val cropPrefix = if (wasCropped) "已自动裁切放大正面娃头 · " else ""
+                _uiState.update { state ->
+                    state.copy(
+                        isBusy = false,
+                        savedDollHeads = nextProfiles,
+                        tryOnMaskVersion = state.tryOnMaskVersion + 1,
+                        tryOnConfig = state.tryOnConfig.copy(
+                            subMode = TryOnSubMode.DOLL_HEAD_TRY_ON,
+                            activeCustomHeadId = created.id,
+                            cutoutToolMode = if (detectedAny) SocketCutoutToolMode.ADJUST_EYES else SocketCutoutToolMode.SMART_BRUSH,
+                            gazeX = 0f,
+                            gazeY = 0f,
+                            eyeScaleMultiplier = 1f,
+                            leftEyeOffsetX = 0f,
+                            leftEyeOffsetY = 0f,
+                            rightEyeOffsetX = 0f,
+                            rightEyeOffsetY = 0f,
+                            leftEyeScale = 1f,
+                            rightEyeScale = 1f
+                        ),
+                        statusMessage = if (detectedAny) {
+                            "✨ ${cropPrefix}已通过${methodLabel}精准抠出「${created.name}」眼眶并嵌入头内"
+                        } else {
+                            "${cropPrefix}已导入「${created.name}」（未检测到正面双眼），请用「涂抹自动识别」轻涂眼眶松手自动抠出"
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "导入娃头照片失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun runAiAutoDetectOnActiveHead() {
+        val activeId = _uiState.value.tryOnConfig.activeCustomHeadId ?: return
+        val profile = _uiState.value.savedDollHeads.firstOrNull { it.id == activeId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在裁切正脸并进行高清精抠（多轮边缘精修 + 亚像素柔边）...") }
+            runCatching {
+                val headBmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(profile.photoPath) }
+                    ?: error("无法读取已保存的娃头照片")
+                val fullRes = DollHeadAiDetector.detectCropAndCutoutDollHead(
+                    rawHeadBitmap = headBmp,
+                    expandRatio = 0.0f,
+                    featherRatio = 0.04f
+                )
+                withContext(Dispatchers.IO) {
+                    if (fullRes.wasAutoCropped) {
+                        ImageImportHelper.saveBitmapAsPng(fullRes.croppedHeadBitmap, File(profile.photoPath))
+                    }
+                    if (fullRes.croppedHeadBitmap !== headBmp && !fullRes.croppedHeadBitmap.isRecycled) {
+                        fullRes.croppedHeadBitmap.recycle()
+                    }
+                    if (!headBmp.isRecycled) headBmp.recycle()
+                }
+
+                val dispBmp = fullRes.displayMaskBitmap
+                if (dispBmp == null) {
+                    return@runCatching Triple<List<SavedDollHeadProfile>?, String, Boolean>(null, "", fullRes.wasAutoCropped)
+                }
+
+                val headDir = projectRepository.getDollHeadDir()
+                val maskFile = File(headDir, "mask_$activeId.png")
+                withContext(Dispatchers.IO) {
+                    ImageImportHelper.saveBitmapAsPng(dispBmp, maskFile)
+                    if (!dispBmp.isRecycled) dispBmp.recycle()
+                }
+
+                val baseMaskFilePath: String?
+                val baseBmp = fullRes.baseExactMaskBitmap
+                if (baseBmp != null) {
+                    val baseMaskFile = File(headDir, "base_mask_$activeId.png")
+                    withContext(Dispatchers.IO) {
+                        ImageImportHelper.saveBitmapAsPng(baseBmp, baseMaskFile)
+                        if (!baseBmp.isRecycled) baseBmp.recycle()
+                    }
+                    baseMaskFilePath = baseMaskFile.absolutePath
+                } else {
+                    baseMaskFilePath = null
+                }
+
+                val updated = _uiState.value.savedDollHeads.map { p ->
+                    if (p.id == activeId) {
+                        p.copy(
+                            brushMaskPath = maskFile.absolutePath,
+                            baseAiMaskPath = baseMaskFilePath,
+                            useAnchorBoxes = false,
+                            hasDetectedLeftSocket = fullRes.leftSocket != null,
+                            hasDetectedRightSocket = fullRes.rightSocket != null,
+                            leftSocket = fullRes.leftSocket ?: p.leftSocket,
+                            rightSocket = fullRes.rightSocket ?: p.rightSocket,
+                            leftEyeContour = fullRes.leftContour,
+                            rightEyeContour = fullRes.rightContour,
+                            socketExpandRatio = 0.0f,
+                            socketFeatherRatio = 0.04f,
+                            autoDetectMethod = fullRes.method
+                        )
+                    } else {
+                        p
+                    }
+                }
+                projectRepository.saveDollHeads(updated)
+                Triple<List<SavedDollHeadProfile>?, String, Boolean>(updated, fullRes.method, fullRes.wasAutoCropped)
+            }.onSuccess { (updated, method, wasCropped) ->
+                if (updated == null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            isBusy = false,
+                            tryOnMaskVersion = state.tryOnMaskVersion + (if (wasCropped) 1 else 0),
+                            tryOnConfig = state.tryOnConfig.copy(cutoutToolMode = SocketCutoutToolMode.SMART_BRUSH),
+                            statusMessage = "未检测到标准正面双眼，请使用「涂抹自动识别」在眼眶轻涂一笔自动抠出"
+                        )
+                    }
+                } else {
+                    val methodLabel = when (method) {
+                        "AI_EXACT" -> "AI 像素级眼眶贴合"
+                        "CV_EXACT" -> "视觉像素级眼眶贴合"
+                        "AI_CONTOUR" -> "AI 人脸眼廓识别"
+                        else -> "对称轮廓视觉识别"
+                    }
+                    val cropPrefix = if (wasCropped) "已自动放大正面娃头 · " else ""
+                    _uiState.update { state ->
+                        state.copy(
+                            isBusy = false,
+                            savedDollHeads = updated,
+                            tryOnMaskVersion = state.tryOnMaskVersion + 1,
+                            tryOnConfig = state.tryOnConfig.copy(cutoutToolMode = SocketCutoutToolMode.ADJUST_EYES),
+                            statusMessage = "✨ ${cropPrefix}已通过${methodLabel}重新抠出双眼眼眶，眼珠已嵌入娃头内"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "AI 自动识别失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun updateActiveDollHeadContourAdjust(
+        expandRatio: Float,
+        featherRatio: Float,
+        newMaskBmp: Bitmap?,
+        detected: DollHeadSocketAnalyzer.DetectedMaskSockets?
+    ) {
+        val activeId = _uiState.value.tryOnConfig.activeCustomHeadId ?: return
+        val maskSnapshot = newMaskBmp?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
+        var nextList: List<SavedDollHeadProfile>? = null
+        _uiState.update { state ->
+            val updated = state.savedDollHeads.map { p ->
+                if (p.id == activeId) {
+                    p.copy(
+                        socketExpandRatio = expandRatio,
+                        socketFeatherRatio = featherRatio,
+                        hasDetectedLeftSocket = detected?.left != null || p.hasDetectedLeftSocket,
+                        hasDetectedRightSocket = detected?.right != null || p.hasDetectedRightSocket,
+                        leftSocket = detected?.left ?: p.leftSocket,
+                        rightSocket = detected?.right ?: p.rightSocket
+                    )
+                } else {
+                    p
+                }
+            }
+            nextList = updated
+            state.copy(savedDollHeads = updated)
+        }
+        nextList?.let { list ->
+            viewModelScope.launch {
+                if (maskSnapshot != null) {
+                    val headDir = projectRepository.getDollHeadDir()
+                    val maskFile = File(headDir, "mask_$activeId.png")
+                    withContext(Dispatchers.IO) {
+                        ImageImportHelper.saveBitmapAsPng(maskSnapshot, maskFile)
+                        maskSnapshot.recycle()
+                    }
+                    val synced = list.map { p ->
+                        if (p.id == activeId) p.copy(brushMaskPath = maskFile.absolutePath) else p
+                    }
+                    projectRepository.saveDollHeads(synced)
+                } else {
+                    projectRepository.saveDollHeads(list)
+                }
+            }
+        }
+    }
+
+    fun updateActiveDollHeadProfile(transform: (SavedDollHeadProfile) -> SavedDollHeadProfile) {
+        val activeId = _uiState.value.tryOnConfig.activeCustomHeadId ?: return
+        var nextList: List<SavedDollHeadProfile>? = null
+        _uiState.update { state ->
+            val updated = state.savedDollHeads.map { if (it.id == activeId) transform(it) else it }
+            nextList = updated
+            state.copy(savedDollHeads = updated)
+        }
+        nextList?.let { list ->
+            viewModelScope.launch { projectRepository.saveDollHeads(list) }
+        }
+    }
+
+    fun saveDollHeadBrushMask(headId: String, maskBmp: Bitmap) {
+        val detected = DollHeadSocketAnalyzer.detectEyeSocketsFromBitmap(maskBmp)
+        saveDollHeadMaskAndSockets(headId, maskBmp, detected)
+    }
+
+    fun saveDollHeadMaskAndSockets(
+        headId: String,
+        maskBmp: Bitmap,
+        detected: DollHeadSocketAnalyzer.DetectedMaskSockets
+    ) {
+        val snapshotCopy = maskBmp.copy(Bitmap.Config.ARGB_8888, false)
+        viewModelScope.launch {
+            runCatching {
+                val headDir = projectRepository.getDollHeadDir()
+                val maskFile = File(headDir, "mask_$headId.png")
+                withContext(Dispatchers.IO) {
+                    ImageImportHelper.saveBitmapAsPng(snapshotCopy, maskFile)
+                    snapshotCopy.recycle()
+                }
+                val updated = _uiState.value.savedDollHeads.map { p ->
+                    if (p.id == headId) {
+                        p.copy(
+                            brushMaskPath = maskFile.absolutePath,
+                            useAnchorBoxes = false,
+                            hasDetectedLeftSocket = detected.left != null,
+                            hasDetectedRightSocket = detected.right != null,
+                            leftSocket = detected.left ?: p.leftSocket,
+                            rightSocket = detected.right ?: p.rightSocket
+                        )
+                    } else {
+                        p
+                    }
+                }
+                projectRepository.saveDollHeads(updated)
+                updated
+            }.onSuccess { updated ->
+                _uiState.update { it.copy(savedDollHeads = updated) }
+            }
+        }
+    }
+
+    fun clearDollHeadBrushMask(headId: String) {
+        viewModelScope.launch {
+            runCatching {
+                val preset = _uiState.value.tryOnConfig.builtinHeadPreset
+                val updated = _uiState.value.savedDollHeads.map { p ->
+                    if (p.id == headId) {
+                        p.brushMaskPath?.let { File(it).delete() }
+                        p.baseAiMaskPath?.let { File(it).delete() }
+                        p.copy(
+                            brushMaskPath = null,
+                            baseAiMaskPath = null,
+                            useAnchorBoxes = false,
+                            hasDetectedLeftSocket = false,
+                            hasDetectedRightSocket = false,
+                            leftEyeContour = emptyList(),
+                            rightEyeContour = emptyList(),
+                            socketExpandRatio = 0.0f,
+                            socketFeatherRatio = 0.04f,
+                            autoDetectMethod = "",
+                            leftSocket = preset.leftBox,
+                            rightSocket = preset.rightBox
+                        )
+                    } else p
+                }
+                projectRepository.saveDollHeads(updated)
+                updated
+            }.onSuccess { updated ->
+                _uiState.update { state ->
+                    state.copy(
+                        savedDollHeads = updated,
+                        tryOnMaskVersion = state.tryOnMaskVersion + 1,
+                        tryOnConfig = state.tryOnConfig.copy(cutoutToolMode = SocketCutoutToolMode.SMART_BRUSH),
+                        statusMessage = "已清空娃头眼眶遮罩，可点「✨ AI 一键自动抠眼眶」或手动涂抹"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteSavedDollHead(headId: String) {
+        viewModelScope.launch {
+            val target = _uiState.value.savedDollHeads.firstOrNull { it.id == headId } ?: return@launch
+            withContext(Dispatchers.IO) {
+                File(target.photoPath).delete()
+                target.brushMaskPath?.let { File(it).delete() }
+                target.baseAiMaskPath?.let { File(it).delete() }
+            }
+            val next = _uiState.value.savedDollHeads.filterNot { it.id == headId }
+            projectRepository.saveDollHeads(next)
+            _uiState.update { state ->
+                val nextActive = if (state.tryOnConfig.activeCustomHeadId == headId) null else state.tryOnConfig.activeCustomHeadId
+                state.copy(
+                    savedDollHeads = next,
+                    tryOnConfig = state.tryOnConfig.copy(activeCustomHeadId = nextActive),
+                    statusMessage = "已删除保存的娃头模板「${target.name}」"
+                )
+            }
+        }
+    }
+
+    fun exportTryOnPreviewPng(isDarkSurface: Boolean = false) {
+        val state = _uiState.value
+        val tryOn = state.tryOnConfig
+        val activeAsset = state.assets.firstOrNull { it.id == state.selectedAssetId } ?: state.assets.firstOrNull()
+        val activeProfile = state.savedDollHeads.firstOrNull { it.id == tryOn.activeCustomHeadId }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成 2.5D 高清试戴效果图...") }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val leftBmp = activeAsset?.let { a ->
+                        BitmapFactory.decodeFile(a.localBitmapPath)?.let { raw ->
+                            val processed = EyeBitmapProcessor.processAssetBitmap(
+                                raw,
+                                a.copy(circularCrop = false),
+                                appContext,
+                                state.config.colorMode
+                            )
+                            if (processed !== raw) raw.recycle()
+                            val prepared = DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed)
+                            if (prepared !== processed) processed.recycle()
+                            prepared
+                        }
+                    }
+                    val rightBmp = activeAsset?.pairedRightBitmapPath?.let { rPath ->
+                        BitmapFactory.decodeFile(rPath)?.let { raw ->
+                            val processed = EyeBitmapProcessor.processAssetBitmap(
+                                raw,
+                                activeAsset.copy(circularCrop = false),
+                                appContext,
+                                state.config.colorMode
+                            )
+                            if (processed !== raw) raw.recycle()
+                            val prepared = DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed)
+                            if (prepared !== processed) processed.recycle()
+                            prepared
+                        }
+                    }
+                    val headBmp = activeProfile?.photoPath?.let { BitmapFactory.decodeFile(it) }
+                    val maskBmp = activeProfile?.brushMaskPath?.let { BitmapFactory.decodeFile(it) }
+
+                    val outW = 2000
+                    val outH = 1500
+                    val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(outBmp)
+                    val bounds = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
+                    if (tryOn.subMode == TryOnSubMode.BASE_AND_STEM) {
+                        TryOnStudioRenderer.drawBaseAndStemAssemblyCanvas(
+                            canvas = canvas,
+                            bounds = bounds,
+                            config = tryOn,
+                            leftEyeBitmap = leftBmp,
+                            rightEyeBitmap = rightBmp,
+                            isDarkSurface = isDarkSurface
+                        )
+                    } else {
+                        TryOnStudioRenderer.drawDollHeadTryOnCanvas(
+                            canvas = canvas,
+                            bounds = bounds,
+                            config = tryOn,
+                            activeProfile = activeProfile,
+                            customHeadBitmap = headBmp,
+                            customBrushMaskBitmap = maskBmp,
+                            leftEyeBitmap = leftBmp,
+                            rightEyeBitmap = rightBmp,
+                            showInteractiveGuides = false,
+                            isDarkSurface = isDarkSurface
+                        )
+                    }
+
+                    val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                    val file = File(outDir, "LumiIris_TryOn_${System.currentTimeMillis()}.png")
+                    ImageImportHelper.saveBitmapAsPng(outBmp, file)
+
+                    outBmp.recycle()
+                    leftBmp?.recycle()
+                    rightBmp?.recycle()
+                    headBmp?.recycle()
+                    maskBmp?.recycle()
+                    file
+                }
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = ExportResultFeedback("2.5D 试戴高清效果图已就绪", file, "image/png"),
+                        statusMessage = "已生成 2.5D 试戴效果图（点击弹窗可存入系统相册或分享）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "试戴效果图导出失败: ${err.message}") }
+            }
+        }
     }
 
     private fun addAssetAndRelayout(newAsset: EyeAsset) {

@@ -27,5 +27,6 @@ dependencies {
     implementation(project(":core:model"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mlkit.face.detection)
     testImplementation(libs.junit)
 }

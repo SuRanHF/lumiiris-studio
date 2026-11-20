@@ -48,12 +48,27 @@ data class BjdEyeStandardPreset(
     val diameterMm: Float,
     val label: String,
     val scaleHint: String,
-    val defaultIrisRatio: Float
+    val defaultIrisRatio: Float,
+    val baseDiameterMm: Float? = null
 )
 
 object BjdEyePresets {
-    val all: List<BjdEyeStandardPreset> = (3..15).map { mm ->
-        val label = "${mm}mm"
+    const val SECTION_LABEL = "眼柄上下高度(眼底大小) 注意：仅供参考。"
+
+    private val shankToBaseDiameterMap: Map<Int, Int> = mapOf(
+        5 to 8,
+        6 to 10,
+        7 to 12,
+        8 to 14,
+        9 to 16,
+        12 to 18,
+        13 to 20,
+        15 to 22
+    )
+
+    val all: List<BjdEyeStandardPreset> = (3..18).map { mm ->
+        val baseMm = shankToBaseDiameterMap[mm]
+        val label = if (baseMm != null) "${mm}mm(${baseMm}mm)" else "${mm}mm"
         val hint = when (mm) {
             in 3..5 -> "超微眼柄 / 12分精细"
             in 6..9 -> "OB11 / GSC / 8分眼柄"
@@ -66,6 +81,12 @@ object BjdEyePresets {
             mm <= 13 -> 0.52f
             else -> 0.50f
         }
-        BjdEyeStandardPreset(mm.toFloat(), label, hint, irisRatio)
+        BjdEyeStandardPreset(
+            diameterMm = mm.toFloat(),
+            label = label,
+            scaleHint = hint,
+            defaultIrisRatio = irisRatio,
+            baseDiameterMm = baseMm?.toFloat()
+        )
     }
 }

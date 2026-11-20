@@ -3,6 +3,7 @@ package com.bjd.iriscraft.core.project
 import android.content.Context
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
+import com.bjd.iriscraft.core.model.SavedDollHeadProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -63,5 +64,19 @@ class ProjectRepository(private val context: Context) {
 
     suspend fun deletePreset(templateId: String): Boolean = withContext(Dispatchers.IO) {
         File(presetsDir, "$templateId.json").delete()
+    }
+
+    fun getDollHeadDir(): File = File(context.filesDir, "doll_heads").apply { mkdirs() }
+
+    suspend fun listDollHeads(): List<SavedDollHeadProfile> = withContext(Dispatchers.IO) {
+        val file = File(getDollHeadDir(), "profiles.json")
+        if (!file.exists()) return@withContext emptyList()
+        runCatching { json.decodeFromString<List<SavedDollHeadProfile>>(file.readText()) }
+            .getOrDefault(emptyList())
+    }
+
+    suspend fun saveDollHeads(profiles: List<SavedDollHeadProfile>) = withContext(Dispatchers.IO) {
+        val file = File(getDollHeadDir(), "profiles.json")
+        file.writeText(json.encodeToString(profiles))
     }
 }

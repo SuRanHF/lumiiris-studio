@@ -45,6 +45,7 @@ import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
+import com.bjd.iriscraft.core.network.RemoteApiClient
 
 @Composable
 fun SettingsScreen(
@@ -243,12 +244,13 @@ fun SettingsScreen(
 
             // 3. Hidden Creator Developer Mode (Server URLs, Connectivity & Push SDK Debugging)
             AnimatedVisibility(visible = developerModeUnlocked) {
+                val isTestChannel = RemoteApiClient.isTestChannelUrl(state.preferences.serverBaseUrl)
                 StudioCard(title = "创作者开发者模式（内部调试入口）") {
                     OutlinedTextField(
                         value = serverInput,
                         onValueChange = { serverInput = it },
                         label = { Text("Gitee / GitHub / version.json 更新源地址") },
-                        placeholder = { Text("https://gitee.com/wanoujj/lumiiris-releases") },
+                        placeholder = { Text(RemoteApiClient.GITEE_OFFICIAL_REPO) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -264,6 +266,33 @@ fun SettingsScreen(
                             text = "连通性测试",
                             secondary = true,
                             onClick = { viewModel.testServerConnection(serverInput) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "更新通道切换（当前：${if (isTestChannel) "测试版" else "正式版"} · Gitee → GitHub → 天翼云盘）",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "正式版更新",
+                            secondary = isTestChannel,
+                            onClick = {
+                                serverInput = RemoteApiClient.GITEE_OFFICIAL_REPO
+                                viewModel.switchUpdateChannel(isTestChannel = false)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "测试版(测试)",
+                            secondary = !isTestChannel,
+                            onClick = {
+                                serverInput = RemoteApiClient.GITEE_TEST_REPO
+                                viewModel.switchUpdateChannel(isTestChannel = true)
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -351,7 +380,7 @@ fun SettingsScreen(
             info.apkUrl.contains("pan.baidu.", ignoreCase = true) ||
             info.apkUrl.contains("quark.cn", ignoreCase = true)
         val hasDirectFallback = info.fallbackApkUrl.isNotBlank() || !isNetdiskPrimary
-        val hasExternalOption = info.externalPageUrl.isNotBlank() || isNetdiskPrimary
+        val effectiveCode = info.accessCode.ifBlank { RemoteApiClient.DEFAULT_CLOUD_DRIVE_ACCESS_CODE }
 
         AlertDialog(
             onDismissRequest = viewModel::dismissUpdateDialog,
@@ -359,9 +388,9 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(info.changelog.ifBlank { "包含性能优化与功能更新。" }, fontSize = 13.sp)
-                    if (info.accessCode.isNotBlank()) {
+                    if (effectiveCode.isNotBlank()) {
                         Text(
-                            text = "网盘访问码：${info.accessCode}（点击网盘下载将自动复制）",
+                            text = "网盘访问码：$effectiveCode（点击网盘下载将自动复制）",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.primary
@@ -379,12 +408,12 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    if (hasExternalOption && state.downloadProgress == null && !isNetdiskPrimary) {
+                    if (state.downloadProgress == null && !isNetdiskPrimary) {
                         StudioPrimaryButton(
-                            text = if (info.accessCode.isNotBlank()) {
-                                "在网盘/浏览器打开（访问码 ${info.accessCode}）"
+                            text = if (effectiveCode.isNotBlank()) {
+                                "在天翼云盘打开（访问码 $effectiveCode）"
                             } else {
-                                "在网盘/浏览器打开下载"
+                                "在天翼云盘/浏览器打开下载"
                             },
                             secondary = true,
                             onClick = viewModel::openExternalUpdateDownload,
