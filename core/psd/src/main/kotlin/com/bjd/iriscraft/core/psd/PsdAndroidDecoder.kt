@@ -2,14 +2,11 @@ package com.bjd.iriscraft.core.psd
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
 import com.bjd.iriscraft.core.model.PsdLayerNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -373,7 +370,9 @@ class PsdAndroidDecoder(
     }
 
     /**
-     * Mode B: Streams one layer at a time from [psdFile] according to visibility & opacity overrides.
+     * Mode B: Streams one layer at a time from [psdFile] using the pure-Kotlin
+     * [PsdBlendCompositor] (27 blend modes, Pass-Through/Isolated groups, Clipping Masks,
+     * Layer Masks, Fill/Adjustment layers, and Layer Styles).
      */
     suspend fun composeLayers(
         psdFile: File,
@@ -381,45 +380,27 @@ class PsdAndroidDecoder(
         layerNodes: List<PsdLayerNode>,
         maxOutputDimension: Int = 1600
     ): Bitmap = withContext(Dispatchers.IO) {
-        val docMax = max(doc.header.width, doc.header.height).coerceAtLeast(1)
+        val docW = doc.header.width.coerceAtLeast(1)
+        val docH = doc.header.height.coerceAtLeast(1)
+        val docMax = max(docW, docH)
         val scale = if (docMax > maxOutputDimension) maxOutputDimension.toFloat() / docMax.toFloat() else 1f
-        val outW = (doc.header.width * scale).toInt().coerceAtLeast(1)
-        val outH = (doc.header.height * scale).toInt().coerceAtLeast(1)
-        val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(outBitmap)
+        val outW = (docW * scale).toInt().coerceAtLeast(1)
+        val outH = (docH * scale).toInt().coerceAtLeast(1)
 
-        val nodeById = layerNodes.associateBy { it.id }
-        val hiddenGroupIds = layerNodes.filter { it.isGroup && !it.visible }.map { it.id }.toSet()
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        for (parsedLayer in doc.layersTopToBottom.asReversed()) {
-            val stateNode = nodeById[parsedLayer.node.id] ?: parsedLayer.node
-            if (stateNode.isGroup || !stateNode.visible) continue
-            if (stateNode.parentGroupId != null && stateNode.parentGroupId in hiddenGroupIds) continue
-
-            val layerW = (stateNode.boundsRight - stateNode.boundsLeft).coerceAtLeast(0)
-            val layerH = (stateNode.boundsBottom - stateNode.boundsTop).coerceAtLeast(0)
-            if (layerW <= 0 || layerH <= 0) continue
-
-            val targetLayerMax = max((layerW * scale).toInt(), (layerH * scale).toInt()).coerceIn(64, maxOutputDimension)
-            val raster = parser.decodeLayerRaster(psdFile, doc, parsedLayer, targetLayerMax) ?: continue
-            val layerBitmap = toBitmap(raster)
-
-            paint.alpha = (stateNode.opacity.coerceIn(0f, 1f) * 255f).toInt()
-            paint.xfermode = mapBlendMode(stateNode.blendKey)
-
-            val dstRect = Rect(
-                (stateNode.boundsLeft * scale).roundToInt(),
-                (stateNode.boundsTop * scale).roundToInt(),
-                (stateNode.boundsRight * scale).roundToInt(),
-                (stateNode.boundsBottom * scale).roundToInt()
+        val pixels = parser.openPixelSession(psdFile, doc).use { session ->
+            PsdBlendCompositor.composeRegion(
+                doc = doc,
+                effectiveNodes = layerNodes,
+                pixelSource = session.asCompositorSource(),
+                roiLeft = 0,
+                roiTop = 0,
+                roiRight = docW,
+                roiBottom = docH,
+                outW = outW,
+                outH = outH
             )
-            if (dstRect.width() > 0 && dstRect.height() > 0) {
-                canvas.drawBitmap(layerBitmap, null, dstRect, paint)
-            }
-            layerBitmap.recycle()
         }
-        outBitmap
+        Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
     }
 
     /**
@@ -437,36 +418,93 @@ class PsdAndroidDecoder(
         val topLevelGroups = doc.layersTopToBottom.filter { it.node.isGroup && it.node.depth == 0 }
         val results = mutableListOf<SplitEyeGroupResult>()
 
-        if (topLevelGroups.isNotEmpty()) {
-            for (group in topLevelGroups) {
-                val gid = group.node.id
-                if (gid in bgIds) continue
-                if (selectedGroupOrLayerIds != null && gid !in selectedGroupOrLayerIds) continue
-                val children = doc.layersTopToBottom.filter {
-                    !it.node.isGroup &&
-                        it.node.id !in bgIds &&
-                        isDescendantOf(it.node, gid, doc.layersTopToBottom) &&
-                        it.channelSlices.isNotEmpty()
-                }
-                if (children.isEmpty()) continue
-                val cropped = renderAndCropTightStreaming(psdFile, doc, children, maxItemDimension) ?: continue
-                val (cx, cy, bh) = computeBoundsCenter(children)
-                results += SplitEyeGroupResult(gid, group.node.name, cropped, cx, cy, bh)
-            }
-        }
+        parser.openPixelSession(psdFile, doc).use { session ->
+            val compositorSource = session.asCompositorSource()
 
-        val standaloneRasters = doc.layersTopToBottom.filter {
-            !it.node.isGroup &&
-                it.node.parentGroupId == null &&
-                it.node.id !in bgIds &&
-                it.channelSlices.isNotEmpty()
-        }
-        for (layer in standaloneRasters) {
-            val lid = layer.node.id
-            if (selectedGroupOrLayerIds != null && lid !in selectedGroupOrLayerIds) continue
-            val cropped = renderAndCropTightStreaming(psdFile, doc, listOf(layer), maxItemDimension) ?: continue
-            val (cx, cy, bh) = computeBoundsCenter(listOf(layer))
-            results += SplitEyeGroupResult(lid, layer.node.name, cropped, cx, cy, bh)
+            if (topLevelGroups.isNotEmpty()) {
+                for (group in topLevelGroups) {
+                    val gid = group.node.id
+                    if (gid in bgIds) continue
+                    if (selectedGroupOrLayerIds != null && gid !in selectedGroupOrLayerIds) continue
+
+                    val descendants = doc.layersTopToBottom.filter {
+                        !it.node.isGroup &&
+                            it.node.id !in bgIds &&
+                            isDescendantOf(it.node, gid, doc.layersTopToBottom)
+                    }
+                    val visibleBounded = descendants.filter {
+                        it.node.visible && it.channelSlices.any { s -> s.channelId >= -1 } &&
+                            it.node.boundsRight > it.node.boundsLeft && it.node.boundsBottom > it.node.boundsTop
+                    }
+                    if (visibleBounded.isEmpty()) continue
+
+                    val activeIds = doc.layersTopToBottom
+                        .filter {
+                            it.node.id == gid ||
+                                (it.node.id !in bgIds && isDescendantOf(it.node, gid, doc.layersTopToBottom))
+                        }
+                        .map { it.node.id }
+                        .toSet()
+
+                    val effectiveNodes = doc.layersTopToBottom.map { parsed ->
+                        val n = parsed.node
+                        when {
+                            n.id == gid -> n.copy(visible = true)
+                            n.id in activeIds -> n
+                            else -> n.copy(visible = false)
+                        }
+                    }
+
+                    val cropped = renderSubsetCroppedTight(
+                        doc = doc,
+                        compositorSource = compositorSource,
+                        boundedLayers = visibleBounded,
+                        effectiveNodes = effectiveNodes,
+                        maxItemDimension = maxItemDimension
+                    ) ?: continue
+                    val (cx, cy, bh) = computeBoundsCenter(visibleBounded)
+                    results += SplitEyeGroupResult(gid, group.node.name, cropped, cx, cy, bh)
+                }
+            }
+
+            val standaloneRasters = doc.layersTopToBottom.filter {
+                !it.node.isGroup &&
+                    it.node.parentGroupId == null &&
+                    !it.extras.clipping &&
+                    it.node.id !in bgIds &&
+                    it.channelSlices.any { s -> s.channelId >= -1 }
+            }
+            for (layer in standaloneRasters) {
+                val lid = layer.node.id
+                if (selectedGroupOrLayerIds != null && lid !in selectedGroupOrLayerIds) continue
+                if (!layer.node.visible) continue
+                // Include contiguous clipping layers immediately above this base layer (earlier in top-to-bottom list)
+                val baseIdx = doc.layersTopToBottom.indexOfFirst { it.node.id == lid }
+                val clippedAboveIds = HashSet<String>()
+                var k = baseIdx - 1
+                while (k >= 0) {
+                    val above = doc.layersTopToBottom[k]
+                    if (above.node.parentGroupId == null && above.extras.clipping && above.node.id !in bgIds) {
+                        clippedAboveIds += above.node.id
+                        k--
+                    } else {
+                        break
+                    }
+                }
+                val effectiveNodes = doc.layersTopToBottom.map { parsed ->
+                    val n = parsed.node
+                    if (n.id == lid || n.id in clippedAboveIds) n else n.copy(visible = false)
+                }
+                val cropped = renderSubsetCroppedTight(
+                    doc = doc,
+                    compositorSource = compositorSource,
+                    boundedLayers = listOf(layer),
+                    effectiveNodes = effectiveNodes,
+                    maxItemDimension = maxItemDimension
+                ) ?: continue
+                val (cx, cy, bh) = computeBoundsCenter(listOf(layer))
+                results += SplitEyeGroupResult(lid, layer.node.name, cropped, cx, cy, bh)
+            }
         }
 
         results
@@ -504,10 +542,11 @@ class PsdAndroidDecoder(
         return false
     }
 
-    private fun renderAndCropTightStreaming(
-        psdFile: File,
+    private fun renderSubsetCroppedTight(
         doc: ParsedPsdDocument,
-        layersTopToBottom: List<ParsedPsdLayer>,
+        compositorSource: PsdLayerPixelSource,
+        boundedLayers: List<ParsedPsdLayer>,
+        effectiveNodes: List<PsdLayerNode>,
         maxItemDimension: Int
     ): Bitmap? {
         var minL = Int.MAX_VALUE
@@ -515,56 +554,48 @@ class PsdAndroidDecoder(
         var maxR = Int.MIN_VALUE
         var maxB = Int.MIN_VALUE
 
-        for (l in layersTopToBottom) {
-            if (!l.node.visible || l.channelSlices.isEmpty()) continue
+        for (l in boundedLayers) {
+            if (!l.node.visible) continue
             if (l.node.boundsRight <= l.node.boundsLeft || l.node.boundsBottom <= l.node.boundsTop) continue
-            minL = min(minL, l.node.boundsLeft)
-            minT = min(minT, l.node.boundsTop)
-            maxR = max(maxR, l.node.boundsRight)
-            maxB = max(maxB, l.node.boundsBottom)
+            val fxPad = computeEffectMargin(l.extras.effects)
+            minL = min(minL, l.node.boundsLeft - fxPad)
+            minT = min(minT, l.node.boundsTop - fxPad)
+            maxR = max(maxR, l.node.boundsRight + fxPad)
+            maxB = max(maxB, l.node.boundsBottom + fxPad)
         }
         if (minL >= maxR || minT >= maxB) return null
 
-        val rawW = maxR - minL
-        val rawH = maxB - minT
+        val roiL = minL.coerceIn(0, doc.header.width - 1)
+        val roiT = minT.coerceIn(0, doc.header.height - 1)
+        val roiR = maxR.coerceIn(roiL + 1, doc.header.width)
+        val roiB = maxB.coerceIn(roiT + 1, doc.header.height)
+
+        val rawW = roiR - roiL
+        val rawH = roiB - roiT
         val scale = if (max(rawW, rawH) > maxItemDimension) maxItemDimension.toFloat() / max(rawW, rawH).toFloat() else 1f
         val outW = (rawW * scale).roundToInt().coerceIn(1, maxItemDimension)
         val outH = (rawH * scale).roundToInt().coerceIn(1, maxItemDimension)
 
-        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        for (l in layersTopToBottom.asReversed()) {
-            if (!l.node.visible || l.channelSlices.isEmpty()) continue
-            val lw = l.node.boundsRight - l.node.boundsLeft
-            val lh = l.node.boundsBottom - l.node.boundsTop
-            if (lw <= 0 || lh <= 0) continue
-
-            val layerMax = max((lw * scale).toInt(), (lh * scale).toInt()).coerceIn(64, maxItemDimension)
-            val raster = parser.decodeLayerRaster(psdFile, doc, l, layerMax) ?: continue
-            val lb = toBitmap(raster)
-
-            paint.alpha = (l.node.opacity.coerceIn(0f, 1f) * 255f).toInt()
-            paint.xfermode = mapBlendMode(l.node.blendKey)
-            val dst = Rect(
-                ((l.node.boundsLeft - minL) * scale).roundToInt(),
-                ((l.node.boundsTop - minT) * scale).roundToInt(),
-                ((l.node.boundsRight - minL) * scale).roundToInt(),
-                ((l.node.boundsBottom - minT) * scale).roundToInt()
-            )
-            canvas.drawBitmap(lb, null, dst, paint)
-            lb.recycle()
-        }
-        return bmp
+        val pixels = PsdBlendCompositor.composeRegion(
+            doc = doc,
+            effectiveNodes = effectiveNodes,
+            pixelSource = compositorSource,
+            roiLeft = roiL,
+            roiTop = roiT,
+            roiRight = roiR,
+            roiBottom = roiB,
+            outW = outW,
+            outH = outH
+        )
+        return Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
     }
 
-    private fun mapBlendMode(key: String): PorterDuffXfermode? = when (key) {
-        "mul " -> PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-        "scrn" -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-        "over" -> PorterDuffXfermode(PorterDuff.Mode.OVERLAY)
-        "dark" -> PorterDuffXfermode(PorterDuff.Mode.DARKEN)
-        "lite" -> PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
-        else -> null
+    private fun computeEffectMargin(fx: PsdLayerEffects?): Int {
+        if (fx == null || !fx.masterEnabled) return 0
+        var pad = 0
+        fx.dropShadow?.let { pad = max(pad, ceil(it.distancePx + it.sizePx).toInt()) }
+        fx.outerGlow?.let { pad = max(pad, ceil(it.sizePx).toInt()) }
+        fx.stroke?.let { if (it.position != "InsF") pad = max(pad, ceil(it.sizePx).toInt()) }
+        return pad.coerceAtMost(256)
     }
 }

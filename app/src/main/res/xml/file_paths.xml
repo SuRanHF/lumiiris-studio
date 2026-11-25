@@ -2,6 +2,8 @@
 <paths>
     <cache-path name="exports" path="exports/" />
     <cache-path name="updates" path="updates/" />
+    <cache-path name="logs_cache" path="logs/" />
+    <files-path name="logs" path="logs/" />
     <files-path name="projects" path="projects/" />
     <files-path name="remote_overlays" path="remote_overlays/" />
 </paths>

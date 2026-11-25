@@ -72,6 +72,8 @@ import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
+import com.bjd.iriscraft.core.image.ImageImportHelper
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.LayoutConfig
@@ -171,17 +173,25 @@ fun InteractiveSheetCanvas(
                 for ((sideTag, filePath) in sidePairs) {
                     val key = "${asset.id}_${sideTag}_${filePath}_${asset.colorAdjustment}_${asset.whiteBgRemoval}_${asset.circularCrop}_${asset.overlay}_${config.colorMode}"
                     if (!bitmapCache.containsKey(key)) {
-                        val raw = BitmapFactory.decodeFile(filePath)
+                        val raw = runCatching {
+                            ImageImportHelper.decodeFileBounded(filePath, maxDimension = 1024)
+                        }.onFailure { err ->
+                            AppRuntimeDiagnostics.logWarning("CANVAS_PREVIEW", "缩略图解码失败: ${err.message}")
+                        }.getOrNull()
                         if (raw != null) {
                             val processed = EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
                             raw.recycle()
-                            val scaled = Bitmap.createScaledBitmap(
-                                processed,
-                                processed.width.coerceAtMost(1280),
-                                processed.height.coerceAtMost(1280),
-                                true
-                            )
-                            if (scaled != processed) processed.recycle()
+                            val longest = max(processed.width, processed.height).coerceAtLeast(1)
+                            val scaled = if (longest > 1024) {
+                                val r = 1024f / longest.toFloat()
+                                val sw = (processed.width * r).roundToInt().coerceAtLeast(1)
+                                val sh = (processed.height * r).roundToInt().coerceAtLeast(1)
+                                Bitmap.createScaledBitmap(processed, sw, sh, true).also {
+                                    if (it !== processed) processed.recycle()
+                                }
+                            } else {
+                                processed
+                            }
                             decodedBatch[key] = scaled.asImageBitmap()
                             if (decodedBatch.size >= 16) {
                                 val chunk = decodedBatch.toMap()

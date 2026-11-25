@@ -1,16 +1,26 @@
 package com.bjd.iriscraft
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.GridView
@@ -119,8 +129,16 @@ private fun MainShell(
 ) {
     val workspaceState by workspaceVm.uiState.collectAsStateWithLifecycle()
     val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var currentTab by remember { mutableStateOf("workspace") }
+    var showStartupCrashDialog by remember {
+        mutableStateOf(
+            AppRuntimeDiagnostics.getSnapshot().let {
+                it.hasCrashRecord || it.hasUncleanExitDuringExport
+            }
+        )
+    }
 
     LaunchedEffect(currentTab) {
         glassSuspension.isSuspended = true
@@ -226,10 +244,85 @@ private fun MainShell(
                 if (next != currentTab) {
                     previousTab = currentTab
                     currentTab = next
-                    if (next == "settings") settingsVm.refreshSavedProjects()
+                    if (next == "settings") {
+                        settingsVm.refreshSavedProjects()
+                        settingsVm.refreshDiagnostics()
+                    }
                 }
             },
             modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+
+    // Startup Crash / Interrupted Export Recovery Dialog
+    if (showStartupCrashDialog) {
+        val diag = settingsState.diagnosticsSnapshot
+        AlertDialog(
+            onDismissRequest = { showStartupCrashDialog = false },
+            title = { Text("上次运行异常中止原因", color = Color(0xFFDC2626)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = diag.headlineReason,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "排查建议：${diag.headlineSuggestion}",
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "可立即导出纯文本错误日志（.txt，不含任何软件图片），直接发群或开发者定位。",
+                        fontSize = 11.sp
+                    )
+                    StudioPrimaryButton(
+                        text = "分享 / 发送纯文本崩溃日志 (.txt)",
+                        secondary = true,
+                        onClick = {
+                            runCatching {
+                                val file = settingsVm.prepareErrorLogTextFile()
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "发送纯文本崩溃日志"))
+                            }.onFailure { err ->
+                                settingsVm.reportLogShareFailure(err)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    StudioPrimaryButton(
+                        text = "保存崩溃日志到下载目录 (.txt)",
+                        secondary = true,
+                        onClick = {
+                            settingsVm.saveErrorLogToDownloads()
+                            showStartupCrashDialog = false
+                            previousTab = currentTab
+                            currentTab = "settings"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                StudioPrimaryButton(
+                    text = "忽略并已知晓",
+                    onClick = {
+                        settingsVm.clearErrorLogRecords()
+                        showStartupCrashDialog = false
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showStartupCrashDialog = false }) { Text("稍后在设置查看") }
+            }
         )
     }
 

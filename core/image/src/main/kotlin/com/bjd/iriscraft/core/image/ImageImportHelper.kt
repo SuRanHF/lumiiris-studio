@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -158,7 +160,7 @@ object ImageImportHelper {
     suspend fun measureExistingFile(filePath: String): ExistingArtworkMeasurement? = withContext(Dispatchers.IO) {
         val file = File(filePath)
         if (!file.exists()) return@withContext null
-        val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext null
+        val bmp = decodeFileBounded(file.absolutePath, maxDimension = 1800) ?: return@withContext null
         val measured = measureAndTrimArtwork(bmp, trimTransparent = false)
         val res = ExistingArtworkMeasurement(
             widthPx = bmp.width.coerceAtLeast(1),
@@ -170,10 +172,49 @@ object ImageImportHelper {
         res
     }
 
+    /**
+     * Decodes a local image file with automatic [BitmapFactory.Options.inSampleSize] downsampling
+     * so ultra-high-megapixel camera photos cannot trigger OOM.
+     */
+    fun decodeFileBounded(filePath: String, maxDimension: Int = 1800): Bitmap? {
+        if (filePath.isBlank()) return null
+        val file = File(filePath)
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) {
+            return BitmapFactory.decodeFile(file.absolutePath)
+        }
+        var sample = 1
+        while (max(w / (sample * 2), h / (sample * 2)) >= maxDimension.coerceAtLeast(256)) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
     suspend fun saveBitmapAsPng(bitmap: Bitmap, destFile: File): File = withContext(Dispatchers.IO) {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            throw IllegalStateException("源位图已释放或尺寸无效，无法写入 PNG")
+        }
         destFile.parentFile?.mkdirs()
-        FileOutputStream(destFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        val ok = FileOutputStream(destFile).use { fos ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos).also {
+                fos.flush()
+            }
+        }
+        if (!ok || !destFile.exists() || destFile.length() <= 0L) {
+            if (destFile.exists()) destFile.delete()
+            AppRuntimeDiagnostics.logError(
+                "PNG_WRITE",
+                "saveBitmapAsPng 写入失败: target=${destFile.name}, ok=$ok, len=${destFile.length()}"
+            )
+            throw IOException("系统 PNG 编码写入失败，请检查剩余存储空间是否充足")
         }
         destFile
     }

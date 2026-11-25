@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,6 +114,41 @@ fun ShowcaseScreen(
             }
         )
 
+        AnimatedVisibility(visible = !state.statusMessage.isNullOrBlank()) {
+            val msg = state.statusMessage.orEmpty()
+            if (msg.isNotBlank()) {
+                val isError = msg.contains("失败")
+                val isDowngrade = !isError && (msg.contains("降档") || msg.contains("已降至"))
+                val fg = when {
+                    isError -> Color(0xFFDC2626)
+                    isDowngrade -> Color(0xFFB45309)
+                    else -> palette.primary
+                }
+                val bg = when {
+                    isError -> Color(0xFFDC2626).copy(alpha = 0.13f)
+                    isDowngrade -> Color(0xFFD97706).copy(alpha = 0.15f)
+                    else -> palette.primary.copy(alpha = 0.12f)
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(msg, color = fg, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = viewModel::clearStatusMessage, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -167,6 +207,7 @@ fun ShowcaseScreen(
 
     ExportCompleteDialogHost(
         lastExport = state.lastExport,
+        exportErrorMessage = state.exportErrorMessage,
         viewModel = viewModel
     )
 }

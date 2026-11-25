@@ -1,9 +1,14 @@
 package com.bjd.iriscraft.feature.settings
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,12 +61,19 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
+    val context = LocalContext.current
     var serverInput by remember(state.preferences.serverBaseUrl) {
         mutableStateOf(state.preferences.serverBaseUrl)
     }
     var developerModeUnlocked by rememberSaveable { mutableStateOf(false) }
     var versionTapCount by remember { mutableIntStateOf(0) }
     var devUnlockHint by remember { mutableStateOf<String?>(null) }
+
+    val saveErrorLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) viewModel.saveErrorLogToCustomUri(uri)
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -242,7 +254,108 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Hidden Creator Developer Mode (Server URLs, Connectivity & Push SDK Debugging)
+            // 3. Pure-Text Runtime Diagnostics & Error Log Export (NO images/graphics)
+            StudioCard(title = "运行诊断与错误日志导出（纯文本 · 无图形）") {
+                val diag = state.diagnosticsSnapshot
+                val hasIssue = diag.hasCrashRecord || diag.hasUncleanExitDuringExport || diag.hasExportFailure
+                Surface(
+                    color = if (hasIssue) Color(0xFFDC2626).copy(alpha = 0.11f) else palette.primary.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                diag.hasCrashRecord -> "检测到异常崩溃记录：${diag.headlineReason}"
+                                diag.hasUncleanExitDuringExport -> "检测到上次导出异常中断：${diag.headlineReason}"
+                                diag.hasExportFailure -> "检测到近期导出失败：${diag.headlineReason}"
+                                else -> "${diag.headlineReason}（已记录 ${diag.eventCount} 条纯文本事件）"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasIssue) Color(0xFFDC2626) else palette.textPrimary
+                        )
+                        Text(
+                            text = "建议：${diag.headlineSuggestion}",
+                            fontSize = 11.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "只导出纯文本运行轨迹、内存状态与崩溃/失败报错原因（.txt），绝不包含任何软件图片、画布或素材图形数据。",
+                    fontSize = 11.sp,
+                    color = palette.textSecondary
+                )
+                Spacer(Modifier.height(8.dp))
+                StudioPrimaryButton(
+                    text = "导出并分享纯文本错误日志 (.txt)",
+                    onClick = {
+                        runCatching {
+                            val file = viewModel.prepareErrorLogTextFile()
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "发送纯文本错误日志"))
+                        }.onFailure { err ->
+                            viewModel.reportLogShareFailure(err)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudioPrimaryButton(
+                        text = "自选目录保存 (.txt)",
+                        secondary = true,
+                        onClick = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                            runCatching {
+                                saveErrorLogLauncher.launch("LumiIris_ErrorLog_$stamp.txt")
+                            }.onFailure { err ->
+                                viewModel.reportLogShareFailure(err)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioPrimaryButton(
+                        text = "存入下载目录 (.txt)",
+                        secondary = true,
+                        onClick = viewModel::saveErrorLogToDownloads,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudioPrimaryButton(
+                        text = "复制纯文本日志",
+                        secondary = true,
+                        onClick = viewModel::copyErrorLogToClipboard,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasIssue) {
+                        StudioPrimaryButton(
+                            text = "清空报错记录",
+                            secondary = true,
+                            onClick = viewModel::clearErrorLogRecords,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 4. Hidden Creator Developer Mode (Server URLs, Connectivity & Push SDK Debugging)
             AnimatedVisibility(visible = developerModeUnlocked) {
                 val isTestChannel = RemoteApiClient.isTestChannelUrl(state.preferences.serverBaseUrl)
                 StudioCard(title = "创作者开发者模式（内部调试入口）") {

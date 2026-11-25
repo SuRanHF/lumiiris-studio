@@ -100,6 +100,7 @@ import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.image.DollHeadSocketAnalyzer
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
+import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.model.BuiltinHeadPreset
 import com.bjd.iriscraft.core.model.CatchlightStyle
 import com.bjd.iriscraft.core.model.EyeAdjustTarget
@@ -188,7 +189,7 @@ fun TryOnStudioScreen(
             return@LaunchedEffect
         }
         val (lBmp, rBmp) = withContext(Dispatchers.IO) {
-            val l = BitmapFactory.decodeFile(activeAsset.localBitmapPath)?.let { raw ->
+            val l = ImageImportHelper.decodeFileBounded(activeAsset.localBitmapPath, maxDimension = 1280)?.let { raw ->
                 val processed = EyeBitmapProcessor.processAssetBitmap(
                     raw,
                     activeAsset.copy(circularCrop = false),
@@ -201,7 +202,7 @@ fun TryOnStudioScreen(
                 }
             }
             val r = activeAsset.pairedRightBitmapPath?.let { path ->
-                BitmapFactory.decodeFile(path)?.let { raw ->
+                ImageImportHelper.decodeFileBounded(path, maxDimension = 1280)?.let { raw ->
                     val processed = EyeBitmapProcessor.processAssetBitmap(
                         raw,
                         activeAsset.copy(circularCrop = false),
@@ -255,7 +256,7 @@ fun TryOnStudioScreen(
         val decodedHead = if (path.isNullOrBlank()) {
             null
         } else {
-            withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }
+            withContext(Dispatchers.IO) { ImageImportHelper.decodeFileBounded(path, maxDimension = 1600) }
         }
         customHeadBmp = decodedHead
 
@@ -920,6 +921,7 @@ fun TryOnStudioScreen(
 
     ExportCompleteDialogHost(
         lastExport = state.lastExport,
+        exportErrorMessage = state.exportErrorMessage,
         viewModel = viewModel
     )
 }

@@ -183,49 +183,57 @@ object EyeBitmapProcessor {
         context: Context? = null,
         colorMode: OutputColorMode = OutputColorMode.RGB
     ): Bitmap {
-        val working = if (asset.whiteBgRemoval.enabled) {
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) {
+            error("眼珠源图已释放或尺寸无效（${source.width}×${source.height}）")
+        }
+        val removedBg = if (asset.whiteBgRemoval.enabled) {
             removeWhiteBackground(source, asset.whiteBgRemoval)
         } else {
-            source.copy(Bitmap.Config.ARGB_8888, true)
+            null
         }
+        val working = removedBg ?: source
+        try {
+            val w = working.width
+            val h = working.height
+            val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
 
-        val w = working.width
-        val h = working.height
-        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-
-        if (asset.circularCrop) {
-            val path = Path().apply {
-                addOval(0f, 0f, w.toFloat(), h.toFloat(), Path.Direction.CW)
+            if (asset.circularCrop) {
+                val path = Path().apply {
+                    addOval(0f, 0f, w.toFloat(), h.toFloat(), Path.Direction.CW)
+                }
+                canvas.clipPath(path)
             }
-            canvas.clipPath(path)
-        }
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if (!asset.colorAdjustment.isIdentity) {
-            paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(asset.colorAdjustment))
-        }
-        canvas.drawBitmap(working, 0f, 0f, paint)
-        working.recycle()
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            if (!asset.colorAdjustment.isIdentity) {
+                paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(asset.colorAdjustment))
+            }
+            canvas.drawBitmap(working, 0f, 0f, paint)
 
-        val overlayId = asset.overlay.overlayId
-        if (!overlayId.isNullOrBlank()) {
-            HighlightOverlayProvider.drawOverlay(
-                canvas = canvas,
-                overlayId = overlayId,
-                opacity = asset.overlay.opacity,
-                cx = w * 0.5f,
-                cy = h * 0.5f,
-                radius = min(w, h) * 0.5f,
-                context = context
-            )
-        }
+            val overlayId = asset.overlay.overlayId
+            if (!overlayId.isNullOrBlank()) {
+                HighlightOverlayProvider.drawOverlay(
+                    canvas = canvas,
+                    overlayId = overlayId,
+                    opacity = asset.overlay.opacity,
+                    cx = w * 0.5f,
+                    cy = h * 0.5f,
+                    radius = min(w, h) * 0.5f,
+                    context = context
+                )
+            }
 
-        if (colorMode == OutputColorMode.CMYK) {
-            applyCmykSoftProofInPlace(output)
-        }
+            if (colorMode == OutputColorMode.CMYK) {
+                applyCmykSoftProofInPlace(output)
+            }
 
-        return output
+            return output
+        } finally {
+            if (removedBg != null && removedBg !== source && !removedBg.isRecycled) {
+                removedBg.recycle()
+            }
+        }
     }
 
     /**

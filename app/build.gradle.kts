@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumiiris.studio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 26
-        versionName = "2.0.0"
+        versionCode = 29
+        versionName = "2.0.9"
     }
 
     buildTypes {

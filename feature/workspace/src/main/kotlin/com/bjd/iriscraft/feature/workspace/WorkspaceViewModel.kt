@@ -1,5 +1,8 @@
 package com.bjd.iriscraft.feature.workspace
 
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -18,6 +21,7 @@ import com.bjd.iriscraft.core.layout.DefaultPrintLayoutEngine
 import com.bjd.iriscraft.core.layout.DefaultShowcaseLayoutEngine
 import com.bjd.iriscraft.core.layout.PrintLayoutEngine
 import com.bjd.iriscraft.core.layout.ShowcaseLayoutEngine
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeSourceType
 import com.bjd.iriscraft.core.model.FillStrategy
@@ -350,6 +354,7 @@ class WorkspaceViewModel(
                         }
                         return@launch
                     }.onFailure { err ->
+                        AppRuntimeDiagnostics.logError("PSD_OPEN", "PSD 解析失败: $fileName", err)
                         _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 解析失败: ${err.message}") }
                     }
                 } else {
@@ -393,6 +398,7 @@ class WorkspaceViewModel(
                         importedIds.add(newAsset.id)
                         importedCount++
                     }.onFailure { err ->
+                        AppRuntimeDiagnostics.logError("IMG_IMPORT", "图片导入失败: $fileName", err)
                         _uiState.update { it.copy(statusMessage = "图片导入失败: ${err.message}") }
                     }
                 }
@@ -952,6 +958,7 @@ class WorkspaceViewModel(
                     }
                 }
             }.onFailure { err ->
+                AppRuntimeDiagnostics.logError("PSD_COMPOSE", "PSD 图层合成失败", err)
                 _uiState.update { it.copy(isBusy = false, statusMessage = "图层合成失败: ${err.message}") }
             }
         }
@@ -1064,6 +1071,7 @@ class WorkspaceViewModel(
                     flushProjectSaveNow()
                 }
             }.onFailure { err ->
+                AppRuntimeDiagnostics.logError("PSD_SPLIT", "PSD 拆分失败", err)
                 _uiState.update { it.copy(isBusy = false, statusMessage = "PSD 拆分失败: ${err.message}") }
             }
         }
@@ -1577,9 +1585,25 @@ class WorkspaceViewModel(
 
     fun exportCurrentPrintPng() {
         val state = _uiState.value
-        val page = state.plan.pages.getOrNull(state.currentPageIndex) ?: return
+        val page = state.plan.pages.getOrNull(state.currentPageIndex)
+        if (page == null) {
+            val msg = "当前没有可导出的排版页，请先导入眼珠并排布"
+            AppRuntimeDiagnostics.logWarning("EXPORT_PNG", msg)
+            _uiState.update { it.copy(exportErrorMessage = msg, statusMessage = msg) }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在渲染高分辨率 PNG（${state.config.dpi} DPI · ${state.config.colorMode.displayName}）...") }
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在渲染高分辨率 PNG（${state.config.dpi} DPI · ${state.config.colorMode.displayName}）..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_PRINT_PNG",
+                "page=${page.pageIndex + 1}/${state.plan.pages.size}, size=${page.widthMm}x${page.heightMm}mm, dpi=${state.config.dpi}, color=${state.config.colorMode.name}, activeItems=${page.items.count { !it.deleted }}, assets=${state.assets.size}"
+            )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
                 val file = File(outDir, "LumiIris_P${page.pageIndex + 1}_${System.currentTimeMillis()}.png")
@@ -1590,24 +1614,72 @@ class WorkspaceViewModel(
                     config = state.config,
                     outputFile = file
                 )
-            }.onSuccess { file ->
+            }.onSuccess { res ->
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_PRINT_PNG",
+                    "dpi=${res.requestedDpi}->${res.actualDpi}, px=${res.widthPx}x${res.heightPx}, bytes=${res.file.length()}, downgraded=${res.wasDowngraded}"
+                )
+                val title = if (res.wasDowngraded) {
+                    "高清打印 PNG 已就绪（已降至 ${res.actualDpi} DPI）"
+                } else {
+                    "高清打印 PNG 已就绪 (${res.actualDpi} DPI)"
+                }
+                val downgradeNote = if (res.wasDowngraded) {
+                    "原设定 ${res.requestedDpi} DPI 因${res.downgradeReason ?: "设备可用内存限制"}，已自动降档至 ${res.actualDpi} DPI 导出（${res.widthPx}×${res.heightPx}px）。如需更极限分辨率可清理后台后重试或改用「导出 PDF」。"
+                } else {
+                    null
+                }
+                val bannerMsg = if (res.wasDowngraded) {
+                    "已自动降档至 ${res.actualDpi} DPI 完成 PNG 导出（原设定 ${res.requestedDpi} DPI · ${res.widthPx}×${res.heightPx}px）"
+                } else {
+                    "已生成超清 PNG（${res.actualDpi} DPI · ${res.widthPx}×${res.heightPx}px，点击弹窗选择保存位置或存入相册）"
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("高清打印 PNG 已就绪 (${state.config.dpi} DPI)", file, "image/png"),
-                        statusMessage = "已生成超清 PNG（点击弹窗选择保存位置或存入相册）"
+                        exportErrorMessage = null,
+                        lastExport = ExportResultFeedback(title, res.file, "image/png", note = downgradeNote),
+                        statusMessage = bannerMsg
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "PNG 导出失败: ${err.message}") }
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出打印 PNG",
+                    detail = "dpi=${state.config.dpi}, paper=${page.widthMm}x${page.heightMm}mm, items=${page.items.count { !it.deleted }}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "PNG 导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "PNG 导出失败：$reason"
+                    )
+                }
             }
         }
     }
 
     fun exportAllPagesPdf() {
         val state = _uiState.value
+        if (state.plan.pages.isEmpty()) {
+            val msg = "当前没有可导出的排版页，请先导入眼珠素材"
+            AppRuntimeDiagnostics.logWarning("EXPORT_PDF", msg)
+            _uiState.update { it.copy(exportErrorMessage = msg, statusMessage = msg) }
+            return
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成精确毫米 PDF（${state.config.colorMode.displayName}）...") }
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在生成精确毫米 PDF（${state.config.colorMode.displayName}）..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_PRINT_PDF",
+                "pages=${state.plan.pages.size}, paper=${state.config.effectivePaperWidthMm}x${state.config.effectivePaperHeightMm}mm, dpi=${state.config.dpi}, assets=${state.assets.size}"
+            )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
                 val file = File(outDir, "LumiIris_PrintSheet_${System.currentTimeMillis()}.pdf")
@@ -1619,15 +1691,32 @@ class WorkspaceViewModel(
                     outputFile = file
                 )
             }.onSuccess { file ->
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_PRINT_PDF",
+                    "pages=${state.plan.pages.size}, bytes=${file.length()}"
+                )
                 _uiState.update {
                     it.copy(
                         isBusy = false,
+                        exportErrorMessage = null,
                         lastExport = ExportResultFeedback("精确尺寸 PDF 已就绪 (${state.plan.pages.size} 页)", file, "application/pdf"),
                         statusMessage = "已生成精确尺寸 PDF（可自定义本地路径或存入下载目录）"
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "PDF 导出失败: ${err.message}") }
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出精确尺寸 PDF",
+                    detail = "pages=${state.plan.pages.size}, dpi=${state.config.dpi}, assets=${state.assets.size}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "PDF 导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "PDF 导出失败：$reason"
+                    )
+                }
             }
         }
     }
@@ -1636,7 +1725,18 @@ class WorkspaceViewModel(
         val state = _uiState.value
         val freshPlan = showcaseEngine.generateShowcase(state.assets, state.config)
         viewModelScope.launch {
-            _uiState.update { it.copy(showcasePlan = freshPlan, isBusy = true, statusMessage = "正在渲染超清色卡展示图...") }
+            _uiState.update {
+                it.copy(
+                    showcasePlan = freshPlan,
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在渲染超清色卡展示图..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_SHOWCASE_PNG",
+                "size=${freshPlan.widthPx}x${freshPlan.heightPx}, cards=${freshPlan.cards.size}, style=${state.config.showcaseConfig.templateStyle.name}"
+            )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
                 val file = File(outDir, "LumiIris_Showcase_${System.currentTimeMillis()}.png")
@@ -1647,23 +1747,50 @@ class WorkspaceViewModel(
                     config = state.config,
                     outputFile = file
                 )
-            }.onSuccess { file ->
+            }.onSuccess { res ->
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_SHOWCASE_PNG",
+                    "req=${res.requestedWidthPx}x${res.requestedHeightPx}, actual=${res.actualWidthPx}x${res.actualHeightPx}, bytes=${res.file.length()}"
+                )
+                val downgradeNote = if (res.wasScaledDown) {
+                    "原计划尺寸 ${res.requestedWidthPx}×${res.requestedHeightPx}px 因${res.downgradeReason ?: "设备内存限制"}，已自动降档至 ${res.actualWidthPx}×${res.actualHeightPx}px 导出。"
+                } else {
+                    null
+                }
+                val title = if (res.wasScaledDown) {
+                    "展示色卡图已就绪（已降档至 ${res.actualWidthPx}×${res.actualHeightPx}px）"
+                } else {
+                    "展示色卡图已就绪 (${res.actualWidthPx}px)"
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("展示色卡图已就绪 (${freshPlan.widthPx}px)", file, "image/png"),
-                        statusMessage = "色卡图已生成，请选择保存到本地文件夹或相册"
+                        exportErrorMessage = null,
+                        lastExport = ExportResultFeedback(title, res.file, "image/png", note = downgradeNote),
+                        statusMessage = downgradeNote ?: "色卡图已生成，请选择保存到本地文件夹或相册"
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "展示图导出失败: ${err.message}") }
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出展示色卡图",
+                    detail = "req=${freshPlan.widthPx}x${freshPlan.heightPx}, cards=${freshPlan.cards.size}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "展示图导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "展示图导出失败：$reason"
+                    )
+                }
             }
         }
     }
 
     fun saveExportToSystemLibrary(feedback: ExportResultFeedback) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+            _uiState.update { it.copy(isBusy = true, exportErrorMessage = null) }
             ExportSaveHelper.saveToSystemLibrary(
                 context = appContext,
                 sourceFile = feedback.file,
@@ -1674,14 +1801,17 @@ class WorkspaceViewModel(
                     it.copy(
                         isBusy = false,
                         lastExport = null,
+                        exportErrorMessage = null,
                         statusMessage = "已保存到 $savedLocation"
                     )
                 }
             }.onFailure { err ->
+                val reason = formatExportFailureReason(err)
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        statusMessage = "保存到系统目录失败: ${err.message}"
+                        exportErrorMessage = "保存到系统目录失败：$reason",
+                        statusMessage = "保存到系统目录失败：$reason"
                     )
                 }
             }
@@ -1690,7 +1820,7 @@ class WorkspaceViewModel(
 
     fun saveExportToCustomUri(feedback: ExportResultFeedback, targetUri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
+            _uiState.update { it.copy(isBusy = true, exportErrorMessage = null) }
             ExportSaveHelper.writeToUri(
                 context = appContext,
                 sourceFile = feedback.file,
@@ -1700,19 +1830,90 @@ class WorkspaceViewModel(
                     it.copy(
                         isBusy = false,
                         lastExport = null,
+                        exportErrorMessage = null,
                         statusMessage = "已导出到本地选定位置：${feedback.file.name}"
                     )
                 }
             }.onFailure { err ->
+                val reason = formatExportFailureReason(err)
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        statusMessage = "导出至所选路径失败: ${err.message}"
+                        exportErrorMessage = "导出至所选路径失败：$reason",
+                        statusMessage = "导出至所选路径失败：$reason"
                     )
                 }
             }
         }
     }
+
+    fun reportShareFailure(err: Throwable) {
+        val diag = AppRuntimeDiagnostics.recordExportFailure(
+            stage = "调用系统分享",
+            detail = "intent=ACTION_SEND",
+            throwable = err
+        )
+        val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+        _uiState.update {
+            it.copy(
+                exportErrorMessage = "调起分享失败：$reason\n\n建议：${diag.suggestion}",
+                statusMessage = "调起分享失败：$reason"
+            )
+        }
+    }
+
+    fun prepareErrorLogTextFile(): File {
+        val logDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+        return AppRuntimeDiagnostics.exportReportToTextFile(
+            outputDir = logDir,
+            extraMemorySummary = buildSystemMemorySummary()
+        )
+    }
+
+    fun copyErrorLogToClipboard() {
+        val report = AppRuntimeDiagnostics.buildPlainTextReport(extraMemorySummary = buildSystemMemorySummary())
+        runCatching {
+            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("璃瞳运行与错误诊断日志", report))
+        }.onSuccess {
+            _uiState.update {
+                it.copy(statusMessage = "已复制纯文本运行/错误日志到剪贴板（不含任何图片数据）")
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(statusMessage = "复制日志失败：${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun saveErrorLogToDownloads() {
+        viewModelScope.launch {
+            runCatching {
+                val txtFile = withContext(Dispatchers.IO) { prepareErrorLogTextFile() }
+                ExportSaveHelper.saveToSystemLibrary(
+                    context = appContext,
+                    sourceFile = txtFile,
+                    mimeType = "text/plain",
+                    displayName = txtFile.name
+                ).getOrThrow()
+            }.onSuccess { savedLoc ->
+                _uiState.update {
+                    it.copy(statusMessage = "已保存纯文本错误日志到 $savedLoc（不含任何图片数据）")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusMessage = "保存错误日志失败：${formatExportFailureReason(err)}")
+                }
+            }
+        }
+    }
+
+    private fun buildSystemMemorySummary(): String? = runCatching {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching null
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        "avail=${mi.availMem / (1024L * 1024L)}MB / total=${mi.totalMem / (1024L * 1024L)}MB, lowMemory=${mi.lowMemory}"
+    }.getOrNull()
 
     fun setCustomWatermarkImage(uri: Uri) {
         viewModelScope.launch {
@@ -1825,6 +2026,47 @@ class WorkspaceViewModel(
 
     fun clearExportFeedback() {
         _uiState.update { it.copy(lastExport = null) }
+    }
+
+    fun clearExportError() {
+        _uiState.update { it.copy(exportErrorMessage = null) }
+    }
+
+    private fun formatExportFailureReason(err: Throwable): String {
+        val root = generateSequence(err) { it.cause }.lastOrNull() ?: err
+        val directMsg = err.message?.trim().takeIf { !it.isNullOrEmpty() }
+        val rootMsg = root.message?.trim().takeIf { !it.isNullOrEmpty() }
+        return when {
+            err is OutOfMemoryError || root is OutOfMemoryError -> {
+                val detail = rootMsg ?: directMsg
+                if (detail != null) "设备内存不足 ($detail)，请降低 DPI 或改用「导出 PDF」"
+                else "设备可用内存不足 (OutOfMemoryError)，请降低 DPI 或改用「导出 PDF」"
+            }
+            err is NullPointerException || root is NullPointerException -> {
+                val loc = root.stackTrace.firstOrNull()?.let {
+                    "${it.fileName ?: it.className.substringAfterLast('.')}:${it.lineNumber}"
+                }
+                val msg = directMsg ?: rootMsg
+                when {
+                    msg != null -> "图像处理空指针 ($msg)"
+                    loc != null -> "底层位图分配或读取返回空值 (NullPointerException @ $loc)"
+                    else -> "底层位图分配或读取返回空值 (NullPointerException)"
+                }
+            }
+            err is java.io.FileNotFoundException || root is java.io.FileNotFoundException -> {
+                val msg = rootMsg ?: directMsg ?: "缓存源文件已被系统清理或不存在"
+                "文件未找到 ($msg)"
+            }
+            err is java.io.IOException || root is java.io.IOException -> {
+                val msg = directMsg ?: rootMsg ?: err::class.java.simpleName
+                "文件读写失败 ($msg)"
+            }
+            else -> {
+                val typeName = err::class.java.simpleName.ifBlank { "Exception" }
+                val msg = directMsg ?: rootMsg
+                if (msg != null) "$msg ($typeName)" else "未知系统异常 ($typeName)"
+            }
+        }
     }
 
     fun updateTryOnConfig(transform: (TryOnConfig) -> TryOnConfig) {
@@ -2273,90 +2515,137 @@ class WorkspaceViewModel(
         val activeAsset = state.assets.firstOrNull { it.id == state.selectedAssetId } ?: state.assets.firstOrNull()
         val activeProfile = state.savedDollHeads.firstOrNull { it.id == tryOn.activeCustomHeadId }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "正在生成 2.5D 高清试戴效果图...") }
+            _uiState.update { it.copy(isBusy = true, exportErrorMessage = null, statusMessage = "正在生成 2.5D 高清试戴效果图...") }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_TRYON_PNG",
+                "subMode=${tryOn.subMode.name}, hasAsset=${activeAsset != null}, hasProfile=${activeProfile != null}"
+            )
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val leftBmp = activeAsset?.let { a ->
-                        BitmapFactory.decodeFile(a.localBitmapPath)?.let { raw ->
-                            val processed = EyeBitmapProcessor.processAssetBitmap(
-                                raw,
-                                a.copy(circularCrop = false),
-                                appContext,
-                                state.config.colorMode
-                            )
-                            if (processed !== raw) raw.recycle()
-                            val prepared = DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed)
-                            if (prepared !== processed) processed.recycle()
-                            prepared
+                    var leftBmp: Bitmap? = null
+                    var rightBmp: Bitmap? = null
+                    var headBmp: Bitmap? = null
+                    var maskBmp: Bitmap? = null
+                    try {
+                        leftBmp = activeAsset?.let { a ->
+                            ImageImportHelper.decodeFileBounded(a.localBitmapPath, maxDimension = 1400)?.let { raw ->
+                                val processed = EyeBitmapProcessor.processAssetBitmap(
+                                    raw,
+                                    a.copy(circularCrop = false),
+                                    appContext,
+                                    state.config.colorMode
+                                )
+                                if (processed !== raw) raw.recycle()
+                                DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed).also {
+                                    if (it !== processed) processed.recycle()
+                                }
+                            }
                         }
-                    }
-                    val rightBmp = activeAsset?.pairedRightBitmapPath?.let { rPath ->
-                        BitmapFactory.decodeFile(rPath)?.let { raw ->
-                            val processed = EyeBitmapProcessor.processAssetBitmap(
-                                raw,
-                                activeAsset.copy(circularCrop = false),
-                                appContext,
-                                state.config.colorMode
-                            )
-                            if (processed !== raw) raw.recycle()
-                            val prepared = DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed)
-                            if (prepared !== processed) processed.recycle()
-                            prepared
+                        rightBmp = activeAsset?.pairedRightBitmapPath?.let { rPath ->
+                            ImageImportHelper.decodeFileBounded(rPath, maxDimension = 1400)?.let { raw ->
+                                val processed = EyeBitmapProcessor.processAssetBitmap(
+                                    raw,
+                                    activeAsset.copy(circularCrop = false),
+                                    appContext,
+                                    state.config.colorMode
+                                )
+                                if (processed !== raw) raw.recycle()
+                                DollHeadSocketAnalyzer.prepareOriginalTryOnEyeBitmap(processed).also {
+                                    if (it !== processed) processed.recycle()
+                                }
+                            }
                         }
+                        headBmp = activeProfile?.photoPath?.let { ImageImportHelper.decodeFileBounded(it, maxDimension = 1600) }
+                        maskBmp = activeProfile?.brushMaskPath?.let { ImageImportHelper.decodeFileBounded(it, maxDimension = 1280) }
+
+                        val resolutions = listOf(2000 to 1500, 1440 to 1080, 1024 to 768)
+                        var exported: File? = null
+                        var actualSize = 2000 to 1500
+                        var lastMemErr: Throwable? = null
+
+                        for ((outW, outH) in resolutions) {
+                            var outBmp: Bitmap? = null
+                            try {
+                                outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                                val canvas = Canvas(outBmp)
+                                val bounds = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
+                                if (tryOn.subMode == TryOnSubMode.BASE_AND_STEM) {
+                                    TryOnStudioRenderer.drawBaseAndStemAssemblyCanvas(
+                                        canvas = canvas,
+                                        bounds = bounds,
+                                        config = tryOn,
+                                        leftEyeBitmap = leftBmp,
+                                        rightEyeBitmap = rightBmp,
+                                        isDarkSurface = isDarkSurface
+                                    )
+                                } else {
+                                    TryOnStudioRenderer.drawDollHeadTryOnCanvas(
+                                        canvas = canvas,
+                                        bounds = bounds,
+                                        config = tryOn,
+                                        activeProfile = activeProfile,
+                                        customHeadBitmap = headBmp,
+                                        customBrushMaskBitmap = maskBmp,
+                                        leftEyeBitmap = leftBmp,
+                                        rightEyeBitmap = rightBmp,
+                                        showInteractiveGuides = false,
+                                        isDarkSurface = isDarkSurface
+                                    )
+                                }
+                                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                                val target = File(outDir, "LumiIris_TryOn_${System.currentTimeMillis()}.png")
+                                ImageImportHelper.saveBitmapAsPng(outBmp, target)
+                                exported = target
+                                actualSize = outW to outH
+                                break
+                            } catch (t: Throwable) {
+                                val isMem = t is OutOfMemoryError || (t.message?.contains("allocate", ignoreCase = true) == true)
+                                if (!isMem) throw t
+                                lastMemErr = t
+                                System.gc()
+                            } finally {
+                                if (outBmp != null && !outBmp.isRecycled) outBmp.recycle()
+                            }
+                        }
+                        val finalFile = exported ?: throw (lastMemErr ?: IllegalStateException("试戴效果图生成失败"))
+                        finalFile to actualSize
+                    } finally {
+                        leftBmp?.let { if (!it.isRecycled) it.recycle() }
+                        rightBmp?.let { if (!it.isRecycled) it.recycle() }
+                        headBmp?.let { if (!it.isRecycled) it.recycle() }
+                        maskBmp?.let { if (!it.isRecycled) it.recycle() }
                     }
-                    val headBmp = activeProfile?.photoPath?.let { BitmapFactory.decodeFile(it) }
-                    val maskBmp = activeProfile?.brushMaskPath?.let { BitmapFactory.decodeFile(it) }
-
-                    val outW = 2000
-                    val outH = 1500
-                    val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(outBmp)
-                    val bounds = RectF(0f, 0f, outW.toFloat(), outH.toFloat())
-                    if (tryOn.subMode == TryOnSubMode.BASE_AND_STEM) {
-                        TryOnStudioRenderer.drawBaseAndStemAssemblyCanvas(
-                            canvas = canvas,
-                            bounds = bounds,
-                            config = tryOn,
-                            leftEyeBitmap = leftBmp,
-                            rightEyeBitmap = rightBmp,
-                            isDarkSurface = isDarkSurface
-                        )
-                    } else {
-                        TryOnStudioRenderer.drawDollHeadTryOnCanvas(
-                            canvas = canvas,
-                            bounds = bounds,
-                            config = tryOn,
-                            activeProfile = activeProfile,
-                            customHeadBitmap = headBmp,
-                            customBrushMaskBitmap = maskBmp,
-                            leftEyeBitmap = leftBmp,
-                            rightEyeBitmap = rightBmp,
-                            showInteractiveGuides = false,
-                            isDarkSurface = isDarkSurface
-                        )
-                    }
-
-                    val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                    val file = File(outDir, "LumiIris_TryOn_${System.currentTimeMillis()}.png")
-                    ImageImportHelper.saveBitmapAsPng(outBmp, file)
-
-                    outBmp.recycle()
-                    leftBmp?.recycle()
-                    rightBmp?.recycle()
-                    headBmp?.recycle()
-                    maskBmp?.recycle()
-                    file
                 }
-            }.onSuccess { file ->
+            }.onSuccess { (file, sizePair) ->
+                val (wPx, hPx) = sizePair
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_TRYON_PNG",
+                    "size=${wPx}x${hPx}, bytes=${file.length()}"
+                )
+                val downgraded = wPx < 2000
+                val note = if (downgraded) "因设备可用内存受限，已自动降至 ${wPx}×${hPx}px 完成导出。" else null
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        lastExport = ExportResultFeedback("2.5D 试戴高清效果图已就绪", file, "image/png"),
-                        statusMessage = "已生成 2.5D 试戴效果图（点击弹窗可存入系统相册或分享）"
+                        exportErrorMessage = null,
+                        lastExport = ExportResultFeedback("2.5D 试戴高清效果图已就绪 (${wPx}×${hPx})", file, "image/png", note = note),
+                        statusMessage = note ?: "已生成 2.5D 试戴效果图（点击弹窗可存入系统相册或分享）"
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "试戴效果图导出失败: ${err.message}") }
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出 2.5D 试戴效果图",
+                    detail = "subMode=${tryOn.subMode.name}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "试戴效果图导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "试戴效果图导出失败：$reason"
+                    )
+                }
             }
         }
     }

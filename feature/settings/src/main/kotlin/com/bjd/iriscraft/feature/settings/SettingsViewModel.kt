@@ -1,12 +1,19 @@
 package com.bjd.iriscraft.feature.settings
 
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bjd.iriscraft.core.model.AppPreferencesModel
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.AppVersionInfo
+import com.bjd.iriscraft.core.model.DiagnosticsSnapshot
 import com.bjd.iriscraft.core.model.InAppNotice
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.PushChannelType
@@ -24,12 +31,15 @@ import com.bjd.iriscraft.core.push.SystemNotificationHelper
 import com.bjd.iriscraft.core.push.SystemPushProvider
 import com.bjd.iriscraft.core.update.UpdateCheckResult
 import com.bjd.iriscraft.core.update.UpdateManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class SettingsUiState(
     val preferences: AppPreferencesModel = AppPreferencesModel(),
@@ -48,6 +58,7 @@ data class SettingsUiState(
     val savedProjects: List<IrisProject> = emptyList(),
     val pushProviderName: String = "阿里云移动推送 (EMAS) 预留通道",
     val pushConfigured: Boolean = false,
+    val diagnosticsSnapshot: DiagnosticsSnapshot = AppRuntimeDiagnostics.getSnapshot(),
     val actionMessage: String? = null
 )
 
@@ -393,4 +404,127 @@ class SettingsViewModel(
     fun clearMessage() {
         _uiState.update { it.copy(actionMessage = null) }
     }
+
+    fun refreshDiagnostics() {
+        _uiState.update { it.copy(diagnosticsSnapshot = AppRuntimeDiagnostics.getSnapshot()) }
+    }
+
+    fun prepareErrorLogTextFile(): File {
+        val logDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+        return AppRuntimeDiagnostics.exportReportToTextFile(
+            outputDir = logDir,
+            extraMemorySummary = buildSystemMemorySummary()
+        )
+    }
+
+    fun saveErrorLogToCustomUri(targetUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val txtFile = prepareErrorLogTextFile()
+                    val resolver = appContext.contentResolver
+                    val stream = resolver.openOutputStream(targetUri, "wt")
+                        ?: resolver.openOutputStream(targetUri, "w")
+                        ?: resolver.openOutputStream(targetUri)
+                        ?: error("无法打开目标日志保存路径")
+                    stream.use { out ->
+                        txtFile.inputStream().use { input -> input.copyTo(out) }
+                        out.flush()
+                    }
+                    txtFile.name
+                }
+            }.onSuccess { fileName ->
+                refreshDiagnostics()
+                _uiState.update {
+                    it.copy(actionMessage = "已导出纯文本运行日志：$fileName（不含任何软件图形）")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(actionMessage = "日志导出失败：${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    fun saveErrorLogToDownloads() {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val txtFile = prepareErrorLogTextFile()
+                    val resolver = appContext.contentResolver
+                    val relPath = "${Environment.DIRECTORY_DOWNLOADS}/LumiIris"
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, txtFile.name)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    val uri = resolver.insert(collection, values)
+                        ?: error("系统下载目录创建日志文件失败")
+                    try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            txtFile.inputStream().use { input -> input.copyTo(out) }
+                            out.flush()
+                        } ?: error("无法写入系统下载目录流")
+                        resolver.update(
+                            uri,
+                            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                            null,
+                            null
+                        )
+                    } catch (t: Throwable) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw t
+                    }
+                    "$relPath/${txtFile.name}"
+                }
+            }.onSuccess { savedPath ->
+                refreshDiagnostics()
+                _uiState.update {
+                    it.copy(actionMessage = "已保存纯文本运行日志至 $savedPath（不含任何图片数据）")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(actionMessage = "保存错误日志失败：${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    fun copyErrorLogToClipboard() {
+        val text = AppRuntimeDiagnostics.buildPlainTextReport(extraMemorySummary = buildSystemMemorySummary())
+        runCatching {
+            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("璃瞳纯文本运行诊断日志", text))
+        }.onSuccess {
+            refreshDiagnostics()
+            _uiState.update {
+                it.copy(actionMessage = "已复制纯文本运行日志到剪贴板（不含任何图片数据，可直接粘贴反馈）")
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(actionMessage = "复制日志失败：${err.message ?: err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun reportLogShareFailure(err: Throwable) {
+        _uiState.update {
+            it.copy(actionMessage = "调起系统分享失败：${err.message ?: err.javaClass.simpleName}；可改点「存入下载目录」或「复制纯文本日志」")
+        }
+    }
+
+    fun clearErrorLogRecords() {
+        AppRuntimeDiagnostics.clearRecordedErrors()
+        refreshDiagnostics()
+        _uiState.update { it.copy(actionMessage = "已清空历史崩溃与报错摘要记录") }
+    }
+
+    private fun buildSystemMemorySummary(): String? = runCatching {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching null
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        "avail=${mi.availMem / (1024L * 1024L)}MB / total=${mi.totalMem / (1024L * 1024L)}MB, lowMemory=${mi.lowMemory}"
+    }.getOrNull()
 }

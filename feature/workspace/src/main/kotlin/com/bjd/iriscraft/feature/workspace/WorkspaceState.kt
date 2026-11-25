@@ -57,7 +57,8 @@ data class PendingMultiEyeSplit(
 data class ExportResultFeedback(
     val title: String,
     val file: File,
-    val mimeType: String
+    val mimeType: String,
+    val note: String? = null
 )
 
 data class WorkspaceUiState(
@@ -83,6 +84,7 @@ data class WorkspaceUiState(
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
     val lastExport: ExportResultFeedback? = null,
+    val exportErrorMessage: String? = null,
     val tryOnConfig: TryOnConfig = TryOnConfig(),
     val savedDollHeads: List<SavedDollHeadProfile> = emptyList(),
     val tryOnMaskVersion: Int = 0

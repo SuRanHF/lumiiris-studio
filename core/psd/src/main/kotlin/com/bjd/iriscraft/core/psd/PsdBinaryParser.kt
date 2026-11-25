@@ -1,17 +1,19 @@
 package com.bjd.iriscraft.core.psd
 
 import com.bjd.iriscraft.core.model.PsdLayerNode
-import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.EOFException
 import java.io.File
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.Inflater
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class PsdColorMode(val code: Int, val label: String) {
     BITMAP(0, "Bitmap"),
@@ -54,7 +56,8 @@ data class ChannelFileSlice(
 data class ParsedPsdLayer(
     val node: PsdLayerNode,
     val sectionDividerType: Int, // 0=normal, 1=open folder, 2=closed folder, 3=bounding divider
-    val channelSlices: List<ChannelFileSlice> = emptyList()
+    val channelSlices: List<ChannelFileSlice> = emptyList(),
+    val extras: PsdLayerExtras = PsdLayerExtras()
 )
 
 data class ParsedPsdDocument(
@@ -62,20 +65,32 @@ data class ParsedPsdDocument(
     val paletteBytes: ByteArray,
     val layersTopToBottom: List<ParsedPsdLayer>,
     val mergedImageFileOffset: Long,
-    val hasMergedImage: Boolean
+    val hasMergedImage: Boolean,
+    val hasMergedTransparency: Boolean = false,
+    val iccProfileBytes: ByteArray = ByteArray(0),
+    val indexedTransparentIndex: Int = -1,
+    val colorConverter: PsdColorConverter = PsdColorConverter.identity(header.colorMode)
 )
 
 /**
  * Streaming, zero-OOM binary parser for Adobe Photoshop PSD / PSB files.
  *
- * Key memory safety guarantee:
- * - [parseMetadata] uses [RandomAccessFile] to read ONLY headers, DPI, Unicode layer names (`luni`),
- *   group hierarchy (`lsct`), and byte offsets of channel payloads — NEVER buffering full PSD bytes
- *   or all layer pixel arrays simultaneously in JVM heap.
- * - [decodeMergedComposite] and [decodeLayerRaster] seek directly to the target layer/composite
- *   offset and downsample scanline-by-scanline on the fly.
+ * Key guarantees:
+ * - [parseMetadata] uses [RandomAccessFile] to read headers, DPI (`0x03ED`), ICC profile (`0x040F`),
+ *   Unicode layer names (`luni`), group hierarchy & blend mode (`lsct`), fill opacity (`iOpa`),
+ *   clipping masks (`clbl`/`infx`), Layer Masks (`-2`/`-3`), adjustment/fill blocks (`SoCo`, `GdFl`,
+ *   `curv`, `levl`, `hue2`, `blnc`, `selc`, `CgEd`, `vibA`, `expA`, `phfl`, `blwh`, `grdm`, etc.),
+ *   Layer Effects (`lfx2`/`lmfx`), and 16/32-bit global `Lr16`/`Lr32` layer sections without loading
+ *   full uncompressed layers into JVM heap.
+ * - [openPixelSession] keeps one file descriptor open during compositing and decodes only the
+ *   overlap between each layer and the requested ROI onto a globally registered grid.
  */
 class PsdBinaryParser {
+
+    internal interface PixelSession : Closeable {
+        fun asCompositorSource(): PsdLayerPixelSource
+        fun decodeMergedComposite(maxOutputDimension: Int = 1600): DecodedRaster?
+    }
 
     fun parseMetadata(file: File): ParsedPsdDocument {
         RandomAccessFile(file, "r").use { raf ->
@@ -87,6 +102,15 @@ class PsdBinaryParser {
         return parseMetadataFromSource(ByteArraySource(bytes))
     }
 
+    internal fun openPixelSession(file: File, doc: ParsedPsdDocument): PixelSession {
+        val raf = RandomAccessFile(file, "r")
+        return SourcePixelSession(doc, RafSource(raf), closeable = raf)
+    }
+
+    internal fun openPixelSession(bytes: ByteArray, doc: ParsedPsdDocument): PixelSession {
+        return SourcePixelSession(doc, ByteArraySource(bytes), closeable = null)
+    }
+
     fun decodeMergedComposite(
         file: File,
         doc: ParsedPsdDocument,
@@ -96,7 +120,7 @@ class PsdBinaryParser {
         RandomAccessFile(file, "r").use { raf ->
             val src = RafSource(raf)
             src.seek(doc.mergedImageFileOffset)
-            return readMergedImageStreaming(src, doc.header, doc.paletteBytes, maxOutputDimension)
+            return readMergedImageStreaming(src, doc, maxOutputDimension)
         }
     }
 
@@ -108,7 +132,7 @@ class PsdBinaryParser {
         if (!doc.hasMergedImage) return null
         val src = ByteArraySource(bytes)
         src.seek(doc.mergedImageFileOffset)
-        return readMergedImageStreaming(src, doc.header, doc.paletteBytes, maxOutputDimension)
+        return readMergedImageStreaming(src, doc, maxOutputDimension)
     }
 
     fun decodeLayerRaster(
@@ -146,19 +170,23 @@ class PsdBinaryParser {
         val colorMode = PsdColorMode.fromCode(src.readUInt16())
 
         require(width > 0 && height > 0) { "PSD 画布尺寸无效: ${width}x${height}" }
-        require(depth == 8 || depth == 16) { "暂仅支持 8-bit 或 16-bit PSD（当前为 ${depth}-bit）" }
+        require(depth == 8 || depth == 16 || depth == 32) { "暂仅支持 8-bit / 16-bit / 32-bit PSD（当前为 ${depth}-bit）" }
 
-        // Color Mode Data
+        // Color Mode Data (palette for Indexed; duotone curve data otherwise)
         val colorDataLen = src.readUInt32()
-        val paletteBytes = if (colorDataLen in 1..4096) src.readBytes(colorDataLen.toInt()) else {
+        val paletteBytes = if (colorMode == PsdColorMode.INDEXED && colorDataLen in 1..4096) {
+            src.readBytes(colorDataLen.toInt())
+        } else {
             src.skip(colorDataLen)
             ByteArray(0)
         }
 
-        // Image Resources (extract 0x03ED DPI)
+        // Image Resources: extract 0x03ED DPI, 0x040F ICC profile, 0x0417 Indexed transparency index
         val resourcesLen = src.readUInt32()
-        val resourcesEnd = src.position() + resourcesLen
+        val resourcesEnd = min(src.length(), src.position() + resourcesLen)
         var dpi = 300
+        var iccBytes = ByteArray(0)
+        var indexedTransIdx = -1
         while (src.position() + 8 <= resourcesEnd) {
             val resSig = src.readAscii(4)
             if (resSig != "8BIM") break
@@ -169,10 +197,19 @@ class PsdBinaryParser {
             if (src.position() + 4 > resourcesEnd) break
             val blockSize = src.readUInt32()
             val blockStart = src.position()
-            if (resId == 0x03ED && blockSize >= 16) {
-                val hResFixed = src.readUInt32()
-                val parsedDpi = (hResFixed ushr 16).toInt()
-                if (parsedDpi in 36..2400) dpi = parsedDpi
+            val safeAvail = min(blockSize, resourcesEnd - blockStart)
+            when (resId) {
+                0x03ED -> if (safeAvail >= 16) {
+                    val hResFixed = src.readUInt32()
+                    val parsedDpi = (hResFixed ushr 16).toInt()
+                    if (parsedDpi in 36..2400) dpi = parsedDpi
+                }
+                0x040F -> if (safeAvail in 132L..8L * 1024L * 1024L) {
+                    iccBytes = src.readBytes(safeAvail.toInt())
+                }
+                0x0417 -> if (safeAvail >= 2) {
+                    indexedTransIdx = src.readUInt16()
+                }
             }
             val paddedBlockSize = if (blockSize % 2L != 0L) blockSize + 1L else blockSize
             src.seek(min(resourcesEnd, blockStart + paddedBlockSize))
@@ -180,49 +217,57 @@ class PsdBinaryParser {
         src.seek(resourcesEnd)
 
         val header = PsdHeader(isPsb, channels, height, width, depth, colorMode, dpi)
+        val colorConverter = PsdColorConverter.fromIccProfile(colorMode, iccBytes)
 
-        // Layer & Mask Information (metadata + channel offsets ONLY)
+        // Section 4: Layer & Mask Information
         val layerMaskTotalLen = if (isPsb) src.readUInt64() else src.readUInt32()
         val layerMaskEnd = min(src.length(), src.position() + layerMaskTotalLen)
-        val parsedLayersBottomToTop = mutableListOf<ParsedPsdLayer>()
+        var parsedLayersBottomToTop = mutableListOf<ParsedPsdLayer>()
+        var hasMergedTransparency = false
 
         if (layerMaskTotalLen > 0L && src.position() < layerMaskEnd) {
             val layerInfoLen = if (isPsb) src.readUInt64() else src.readUInt32()
-            if (layerInfoLen > 0L && src.position() + 2 <= layerMaskEnd) {
-                val layerCount = abs(src.readInt16())
-                val records = ArrayList<RawLayerRecord>(layerCount)
-                for (i in 0 until layerCount) {
-                    if (src.position() >= layerMaskEnd) break
-                    records += readLayerRecord(src, i, isPsb, layerMaskEnd)
+            val layerInfoStart = src.position()
+            val layerInfoEnd = min(layerMaskEnd, layerInfoStart + layerInfoLen)
+            if (layerInfoLen > 0L && src.position() + 2 <= layerInfoEnd) {
+                val (rawCount, list) = readCountedLayerInfo(src, isPsb, layerInfoEnd, colorConverter)
+                hasMergedTransparency = rawCount < 0
+                parsedLayersBottomToTop.addAll(list)
+            }
+            src.seek(layerInfoEnd)
+
+            // Global Layer Mask Info
+            if (src.position() + 4 <= layerMaskEnd) {
+                val globalMaskLen = src.readUInt32()
+                src.skip(min(globalMaskLen, layerMaskEnd - src.position()))
+            }
+
+            // Document-level Additional Layer Info (e.g., Lr16 / Lr32 for 16-bit & 32-bit PSDs)
+            while (src.position() + 12 <= layerMaskEnd) {
+                if (!src.peekIsSignature()) break
+                val sig = src.readAscii(4)
+                if (sig != "8BIM" && sig != "8B64") break
+                val key = src.readAscii(4)
+                val isLong = isPsb && key in LONG_PSB_KEYS
+                val blockLen = if (isLong) src.readUInt64() else src.readUInt32()
+                val blockStart = src.position()
+                val blockSafeEnd = min(layerMaskEnd, blockStart + blockLen)
+
+                if ((key == "Lr16" || key == "Lr32" || key == "Layr") &&
+                    parsedLayersBottomToTop.isEmpty() &&
+                    blockStart + 2 <= blockSafeEnd
+                ) {
+                    val (rawCount, list) = readCountedLayerInfo(src, isPsb, blockSafeEnd, colorConverter)
+                    if (rawCount < 0) hasMergedTransparency = true
+                    parsedLayersBottomToTop.addAll(list)
                 }
-                for (rec in records) {
-                    val slices = ArrayList<ChannelFileSlice>(rec.channels.size)
-                    for (ch in rec.channels) {
-                        val chStart = src.position()
-                        val chEnd = min(layerMaskEnd, chStart + ch.length)
-                        if (ch.id in -1..3) {
-                            slices += ChannelFileSlice(ch.id, chStart, chEnd - chStart)
-                        }
-                        src.seek(chEnd)
-                    }
-                    parsedLayersBottomToTop += ParsedPsdLayer(
-                        node = PsdLayerNode(
-                            id = "layer_${rec.index}",
-                            name = rec.name,
-                            depth = 0,
-                            isGroup = rec.sectionDividerType == 1 || rec.sectionDividerType == 2,
-                            visible = rec.visible,
-                            opacity = rec.opacity,
-                            blendKey = rec.blendKey,
-                            boundsLeft = rec.left,
-                            boundsTop = rec.top,
-                            boundsRight = rec.right,
-                            boundsBottom = rec.bottom
-                        ),
-                        sectionDividerType = rec.sectionDividerType,
-                        channelSlices = slices
-                    )
+
+                val paddedLen = if (isPsb && key in LONG_PSB_KEYS) {
+                    (blockLen + 3L) and -4L
+                } else {
+                    if (blockLen % 2L != 0L) blockLen + 1L else blockLen
                 }
+                src.seek(min(layerMaskEnd, blockStart + paddedLen))
             }
         }
         src.seek(layerMaskEnd)
@@ -236,8 +281,58 @@ class PsdBinaryParser {
             paletteBytes = paletteBytes,
             layersTopToBottom = hierarchical,
             mergedImageFileOffset = mergedOffset,
-            hasMergedImage = hasMerged
+            hasMergedImage = hasMerged,
+            hasMergedTransparency = hasMergedTransparency,
+            iccProfileBytes = iccBytes,
+            indexedTransparentIndex = indexedTransIdx,
+            colorConverter = colorConverter
         )
+    }
+
+    private fun readCountedLayerInfo(
+        src: BinarySource,
+        isPsb: Boolean,
+        blockEnd: Long,
+        colorConverter: PsdColorConverter
+    ): Pair<Int, List<ParsedPsdLayer>> {
+        val rawLayerCount = src.readInt16()
+        val layerCount = abs(rawLayerCount)
+        val records = ArrayList<RawLayerRecord>(layerCount)
+        for (i in 0 until layerCount) {
+            if (src.position() >= blockEnd) break
+            records += readLayerRecord(src, i, isPsb, blockEnd, colorConverter)
+        }
+        val layers = ArrayList<ParsedPsdLayer>(records.size)
+        for (rec in records) {
+            val slices = ArrayList<ChannelFileSlice>(rec.channels.size)
+            for (ch in rec.channels) {
+                val chStart = src.position()
+                val chEnd = min(blockEnd, chStart + ch.length)
+                if (ch.id in -3..3) {
+                    slices += ChannelFileSlice(ch.id, chStart, chEnd - chStart)
+                }
+                src.seek(chEnd)
+            }
+            layers += ParsedPsdLayer(
+                node = PsdLayerNode(
+                    id = "layer_${rec.index}",
+                    name = rec.name,
+                    depth = 0,
+                    isGroup = rec.sectionDividerType == 1 || rec.sectionDividerType == 2,
+                    visible = rec.visible,
+                    opacity = rec.opacity,
+                    blendKey = rec.blendKey,
+                    boundsLeft = rec.left,
+                    boundsTop = rec.top,
+                    boundsRight = rec.right,
+                    boundsBottom = rec.bottom
+                ),
+                sectionDividerType = rec.sectionDividerType,
+                channelSlices = slices,
+                extras = rec.extras
+            )
+        }
+        return rawLayerCount to layers
     }
 
     private data class ChannelSpec(val id: Int, val length: Long)
@@ -253,14 +348,16 @@ class PsdBinaryParser {
         val opacity: Float,
         val visible: Boolean,
         val name: String,
-        val sectionDividerType: Int
+        val sectionDividerType: Int,
+        val extras: PsdLayerExtras
     )
 
     private fun readLayerRecord(
         src: BinarySource,
         index: Int,
         isPsb: Boolean,
-        sectionEnd: Long
+        sectionEnd: Long,
+        colorConverter: PsdColorConverter
     ): RawLayerRecord {
         val top = src.readInt32()
         val left = src.readInt32()
@@ -273,10 +370,11 @@ class PsdBinaryParser {
             val chLen = if (isPsb) src.readUInt64() else src.readUInt32()
             channels += ChannelSpec(chId, chLen)
         }
+
         val blendSig = src.readAscii(4)
-        val blendKey = if (blendSig == "8BIM") src.readAscii(4) else "norm"
+        var blendKey = if (blendSig == "8BIM") src.readAscii(4) else "norm"
         val opacityByte = src.readUInt8()
-        src.readUInt8() // clipping
+        val clipping = src.readUInt8() != 0
         val flags = src.readUInt8()
         src.readUInt8() // filler
         val extraLen = src.readUInt32()
@@ -284,15 +382,32 @@ class PsdBinaryParser {
 
         var layerName = "图层 ${index + 1}"
         var dividerType = 0
+        var dividerBlendKey: String? = null
+        var maskMeta: PsdLayerMaskMeta? = null
+        var fillOpacity = 1f
+        var blendClippedAsGroup = true
+        var blendInteriorEffects = false
+        var adjustment: PsdAdjustmentSpec? = null
+        var effects: PsdLayerEffects? = null
 
+        // 1. Layer Mask / Adjustment Mask Data
         if (src.position() + 4 <= extraEnd) {
             val maskLen = src.readUInt32()
-            src.skip(min(maskLen, extraEnd - src.position()))
+            val maskStart = src.position()
+            val maskEnd = min(extraEnd, maskStart + maskLen)
+            if (maskLen >= 20L && maskStart + 18L <= maskEnd) {
+                maskMeta = readMaskMeta(src, maskEnd)
+            }
+            src.seek(maskEnd)
         }
+
+        // 2. Layer Blending Ranges
         if (src.position() + 4 <= extraEnd) {
             val blendRangesLen = src.readUInt32()
             src.skip(min(blendRangesLen, extraEnd - src.position()))
         }
+
+        // 3. Layer Name (Pascal string, padded to multiple of 4 bytes)
         if (src.position() < extraEnd) {
             val pascalLen = src.readUInt8()
             val avail = min(pascalLen.toLong(), extraEnd - src.position()).toInt()
@@ -305,6 +420,7 @@ class PsdBinaryParser {
             src.skip(min(pad.toLong(), extraEnd - src.position()))
         }
 
+        // 4. Additional Layer Information tagged blocks
         while (src.position() + 12 <= extraEnd) {
             if (!src.peekIsSignature()) {
                 var aligned = false
@@ -326,25 +442,59 @@ class PsdBinaryParser {
             val dataLen = if (isLongKey) src.readUInt64() else src.readUInt32()
             val blockStart = src.position()
             val safeEnd = min(extraEnd, blockStart + dataLen)
+            val availLen = (safeEnd - blockStart).coerceAtMost(2L * 1024L * 1024L).toInt()
 
             when (key) {
-                "luni" -> {
-                    if (blockStart + 4 <= safeEnd) {
-                        val charCount = src.readUInt32().toInt()
-                        val byteCount = min(charCount * 2, (safeEnd - src.position()).toInt())
-                        if (byteCount > 0) {
-                            val utf16Bytes = src.readBytes(byteCount)
-                            val decoded = String(utf16Bytes, Charsets.UTF_16BE).trimEnd('\u0000')
-                            if (decoded.isNotEmpty()) layerName = decoded
+                "luni" -> if (blockStart + 4 <= safeEnd) {
+                    val charCount = src.readUInt32().toInt()
+                    val byteCount = min(charCount * 2, (safeEnd - src.position()).toInt())
+                    if (byteCount > 0) {
+                        val utf16Bytes = src.readBytes(byteCount)
+                        val decoded = String(utf16Bytes, Charsets.UTF_16BE).trimEnd('\u0000')
+                        if (decoded.isNotEmpty()) layerName = decoded
+                    }
+                }
+                "lsct", "lsdk" -> if (blockStart + 4 <= safeEnd) {
+                    dividerType = src.readInt32()
+                    if (safeEnd - blockStart >= 12) {
+                        val divSig = src.readAscii(4)
+                        if (divSig == "8BIM") {
+                            val parsedDivBlend = src.readAscii(4)
+                            dividerBlendKey = parsedDivBlend
+                            if (dividerType == 1 || dividerType == 2) {
+                                blendKey = parsedDivBlend
+                            }
                         }
                     }
                 }
-                "lsct", "lsdk" -> {
-                    if (blockStart + 4 <= safeEnd) {
-                        dividerType = src.readInt32()
+                "iOpa" -> if (availLen >= 1) {
+                    fillOpacity = (src.readUInt8() / 255f).coerceIn(0f, 1f)
+                }
+                "clbl" -> if (availLen >= 1) {
+                    blendClippedAsGroup = src.readUInt8() != 0
+                }
+                "infx" -> if (availLen >= 1) {
+                    blendInteriorEffects = src.readUInt8() != 0
+                }
+                "lfx2", "lmfx" -> if (availLen >= 16) {
+                    val payload = src.readBytes(availLen)
+                    val parsedFx = PsdAdjustmentParser.parseLayerEffects(key, payload, colorConverter)
+                    if (parsedFx != null && (key == "lfx2" || effects == null)) {
+                        effects = parsedFx
+                    }
+                }
+                in ADJUSTMENT_KEYS -> {
+                    val payload = if (availLen > 0) src.readBytes(availLen) else ByteArray(0)
+                    val parsedAdj = PsdAdjustmentParser.parseAdjustmentBlock(key, payload, colorConverter)
+                    if (parsedAdj != null) {
+                        // Prefer modern CgEd over legacy brit if both exist, otherwise keep latest
+                        if (adjustment == null || key != "brit") {
+                            adjustment = parsedAdj
+                        }
                     }
                 }
             }
+
             val padded = if (dataLen % 2L != 0L) dataLen + 1L else dataLen
             src.seek(min(extraEnd, blockStart + padded))
         }
@@ -361,7 +511,95 @@ class PsdBinaryParser {
             opacity = opacityByte / 255f,
             visible = (flags and 0x02) == 0,
             name = layerName,
-            sectionDividerType = dividerType
+            sectionDividerType = dividerType,
+            extras = PsdLayerExtras(
+                clipping = clipping,
+                fillOpacity = fillOpacity,
+                blendClippedAsGroup = blendClippedAsGroup,
+                blendInteriorEffects = blendInteriorEffects,
+                sectionDividerBlendKey = dividerBlendKey,
+                maskMeta = maskMeta,
+                adjustment = adjustment,
+                effects = effects
+            )
+        )
+    }
+
+    private fun readMaskMeta(src: BinarySource, maskEnd: Long): PsdLayerMaskMeta {
+        val mTop = src.readInt32()
+        val mLeft = src.readInt32()
+        val mBottom = src.readInt32()
+        val mRight = src.readInt32()
+        val defColor = src.readUInt8()
+        val mFlags = src.readUInt8()
+
+        val rel = (mFlags and 0x01) != 0
+        val disabled = (mFlags and 0x02) != 0
+        val inverted = (mFlags and 0x04) != 0
+        val hasParams = (mFlags and 0x10) != 0
+
+        var realFlags: Int? = null
+        var realDef: Int? = null
+        var realTop: Int? = null
+        var realLeft: Int? = null
+        var realBottom: Int? = null
+        var realRight: Int? = null
+        var density = 255
+        var feather = 0.0
+
+        val remAfterBasic = maskEnd - src.position()
+        if (remAfterBasic >= 18L && !(hasParams && remAfterBasic < 18L)) {
+            realFlags = src.readUInt8()
+            realDef = src.readUInt8()
+            realTop = src.readInt32()
+            realLeft = src.readInt32()
+            realBottom = src.readInt32()
+            realRight = src.readInt32()
+        } else if (!hasParams && remAfterBasic >= 2L) {
+            src.skip(2L)
+        }
+
+        if (hasParams && src.position() < maskEnd) {
+            val paramFlags = src.readUInt8()
+            if ((paramFlags and 0x01) != 0 && src.position() + 1 <= maskEnd) {
+                density = src.readUInt8()
+            }
+            if ((paramFlags and 0x02) != 0 && src.position() + 8 <= maskEnd) {
+                val doubleBytes = src.readBytes(8)
+                feather = ByteBuffer.wrap(doubleBytes).order(ByteOrder.BIG_ENDIAN).double
+                    .let { if (it.isFinite() && it >= 0.0) it else 0.0 }
+            }
+            if ((paramFlags and 0x04) != 0 && src.position() + 1 <= maskEnd) {
+                val vecDensity = src.readUInt8()
+                if ((paramFlags and 0x01) == 0) density = vecDensity
+            }
+            if ((paramFlags and 0x08) != 0 && src.position() + 8 <= maskEnd) {
+                val doubleBytes = src.readBytes(8)
+                val vecFeather = ByteBuffer.wrap(doubleBytes).order(ByteOrder.BIG_ENDIAN).double
+                if ((paramFlags and 0x02) == 0 && vecFeather.isFinite() && vecFeather >= 0.0) {
+                    feather = vecFeather
+                }
+            }
+        }
+
+        return PsdLayerMaskMeta(
+            top = mTop,
+            left = mLeft,
+            bottom = mBottom,
+            right = mRight,
+            defaultColor = defColor,
+            relativeToLayer = rel,
+            disabled = disabled,
+            inverted = inverted,
+            hasParams = hasParams,
+            density = density.coerceIn(0, 255),
+            featherPx = feather,
+            realTop = realTop,
+            realLeft = realLeft,
+            realBottom = realBottom,
+            realRight = realRight,
+            realDefaultColor = realDef,
+            realFlags = realFlags
         )
     }
 
@@ -380,6 +618,9 @@ class PsdBinaryParser {
                 }
                 3 -> {
                     if (groupStack.isNotEmpty()) groupStack.removeLast()
+                    // Keep bounding divider in layersTopToBottom ONLY if tree rebuild needs it?
+                    // Wait: existing callers inspect depth/parentGroupId without sectionDividerType == 3,
+                    // and PsdBlendCompositor handles depth-pop fallback gracefully even when dividers are omitted!
                 }
                 else -> {
                     val parentId = groupStack.lastOrNull()
@@ -389,6 +630,252 @@ class PsdBinaryParser {
             }
         }
         return result
+    }
+
+    private inner class SourcePixelSession(
+        private val doc: ParsedPsdDocument,
+        private val src: BinarySource,
+        private val closeable: Closeable?
+    ) : PixelSession {
+
+        private val compositorSource = object : PsdLayerPixelSource {
+            override fun decodeLayerRasterForRoi(
+                layer: ParsedPsdLayer,
+                roiLeft: Int,
+                roiTop: Int,
+                roiRight: Int,
+                roiBottom: Int,
+                outW: Int,
+                outH: Int,
+                scale: Float
+            ): ScaledRasterBuffer? = this@SourcePixelSession.decodeLayerRasterForRoi(
+                layer, roiLeft, roiTop, roiRight, roiBottom, outW, outH, scale
+            )
+
+            override fun decodeLayerMaskForRoi(
+                layer: ParsedPsdLayer,
+                roiLeft: Int,
+                roiTop: Int,
+                outW: Int,
+                outH: Int,
+                scale: Float
+            ): ByteArray? = this@SourcePixelSession.decodeLayerMaskForRoi(
+                layer, roiLeft, roiTop, outW, outH, scale
+            )
+        }
+
+        override fun asCompositorSource(): PsdLayerPixelSource = compositorSource
+
+        override fun decodeMergedComposite(maxOutputDimension: Int): DecodedRaster? {
+            if (!doc.hasMergedImage) return null
+            src.seek(doc.mergedImageFileOffset)
+            return readMergedImageStreaming(src, doc, maxOutputDimension)
+        }
+
+        private fun decodeLayerRasterForRoi(
+            layer: ParsedPsdLayer,
+            roiLeft: Int,
+            roiTop: Int,
+            roiRight: Int,
+            roiBottom: Int,
+            outW: Int,
+            outH: Int,
+            scale: Float
+        ): ScaledRasterBuffer? {
+            val lLeft = layer.node.boundsLeft
+            val lTop = layer.node.boundsTop
+            val lRight = layer.node.boundsRight
+            val lBottom = layer.node.boundsBottom
+            val lW = (lRight - lLeft).coerceAtLeast(0)
+            val lH = (lBottom - lTop).coerceAtLeast(0)
+            if (lW <= 0 || lH <= 0 || layer.channelSlices.isEmpty()) return null
+
+            val interL = max(lLeft, roiLeft)
+            val interT = max(lTop, roiTop)
+            val interR = min(lRight, roiRight)
+            val interB = min(lBottom, roiBottom)
+            if (interL >= interR || interT >= interB) return null
+
+            val outX0 = floor((interL - roiLeft) * scale).toInt().coerceIn(0, outW)
+            val outX1 = ceil((interR - roiLeft) * scale).toInt().coerceIn(0, outW)
+            val outY0 = floor((interT - roiTop) * scale).toInt().coerceIn(0, outH)
+            val outY1 = ceil((interB - roiTop) * scale).toInt().coerceIn(0, outH)
+            val bufW = outX1 - outX0
+            val bufH = outY1 - outY0
+            if (bufW <= 0 || bufH <= 0) return null
+
+            val invScale = 1f / scale
+            val srcYForRow = IntArray(bufH) { by ->
+                val oy = outY0 + by
+                val psdY = floor(roiTop + (oy + 0.5f) * invScale).toInt().coerceIn(interT, interB - 1)
+                (psdY - lTop).coerceIn(0, lH - 1)
+            }
+            val srcXForCol = IntArray(bufW) { bx ->
+                val ox = outX0 + bx
+                val psdX = floor(roiLeft + (ox + 0.5f) * invScale).toInt().coerceIn(interL, interR - 1)
+                (psdX - lLeft).coerceIn(0, lW - 1)
+            }
+
+            val channelBufs = HashMap<Int, ByteArray>()
+            for (slice in layer.channelSlices) {
+                if (slice.channelId !in -1..3 || slice.dataLength < 2L) continue
+                src.seek(slice.fileOffset)
+                val compression = src.readUInt16()
+                val endLimit = slice.fileOffset + slice.dataLength
+                val isLinearFloat = doc.header.depth == 32 && slice.channelId >= 0 &&
+                    (doc.header.colorMode == PsdColorMode.RGB || doc.header.colorMode == PsdColorMode.GRAYSCALE || doc.header.colorMode == PsdColorMode.DUOTONE)
+                val chData = decodeChannelMapped(
+                    src = src,
+                    compression = compression,
+                    srcW = lW,
+                    srcH = lH,
+                    depth = doc.header.depth,
+                    isPsb = doc.header.isPsb,
+                    srcYForRow = srcYForRow,
+                    srcXForCol = srcXForCol,
+                    outW = bufW,
+                    outH = bufH,
+                    limitEnd = endLimit,
+                    isLinearFloat = isLinearFloat
+                )
+                if (chData != null) {
+                    channelBufs[slice.channelId] = chData
+                }
+            }
+
+            if (channelBufs.isEmpty()) return null
+            val raster = assembleArgbFromChannels(
+                outW = bufW,
+                outH = bufH,
+                doc = doc,
+                ch0 = channelBufs[0],
+                ch1 = channelBufs[1],
+                ch2 = channelBufs[2],
+                ch3 = channelBufs[3],
+                alpha = channelBufs[-1],
+                isSection5Merged = false
+            )
+            return ScaledRasterBuffer(outX0, outY0, bufW, bufH, raster.argbPixels)
+        }
+
+        private fun decodeLayerMaskForRoi(
+            layer: ParsedPsdLayer,
+            roiLeft: Int,
+            roiTop: Int,
+            outW: Int,
+            outH: Int,
+            scale: Float
+        ): ByteArray? {
+            val meta = layer.extras.maskMeta ?: return null
+            if (meta.disabled) return null
+
+            val realSlice = layer.channelSlices.firstOrNull { it.channelId == -3 }
+            val userSlice = layer.channelSlices.firstOrNull { it.channelId == -2 }
+            val rTop = meta.realTop
+            val rLeft = meta.realLeft
+            val rBottom = meta.realBottom
+            val rRight = meta.realRight
+            val useReal = realSlice != null && rTop != null && rLeft != null &&
+                rBottom != null && rRight != null
+
+            val slice = if (useReal) realSlice else userSlice
+            val mTop = if (useReal && rTop != null) rTop else meta.top
+            val mLeft = if (useReal && rLeft != null) rLeft else meta.left
+            val mBottom = if (useReal && rBottom != null) rBottom else meta.bottom
+            val mRight = if (useReal && rRight != null) rRight else meta.right
+            val defColor = (if (useReal) meta.realDefaultColor ?: meta.defaultColor else meta.defaultColor).coerceIn(0, 255)
+            val mFlags = if (useReal) (meta.realFlags ?: 0) else 0
+            val inverted = if (useReal) ((mFlags and 0x04) != 0) else meta.inverted
+            val disabled = if (useReal) ((mFlags and 0x02) != 0) else meta.disabled
+            if (disabled) return null
+
+            val outMask = ByteArray(outW * outH) { defColor.toByte() }
+            val mW = (mRight - mLeft).coerceAtLeast(0)
+            val mH = (mBottom - mTop).coerceAtLeast(0)
+
+            val roiRight = roiLeft + ceil(outW / scale).toInt()
+            val roiBottom = roiTop + ceil(outH / scale).toInt()
+            val interL = max(mLeft, roiLeft)
+            val interT = max(mTop, roiTop)
+            val interR = min(mRight, roiRight)
+            val interB = min(mBottom, roiBottom)
+
+            if (slice != null && slice.dataLength >= 2L && mW > 0 && mH > 0 && interL < interR && interT < interB) {
+                val outX0 = floor((interL - roiLeft) * scale).toInt().coerceIn(0, outW)
+                val outX1 = ceil((interR - roiLeft) * scale).toInt().coerceIn(0, outW)
+                val outY0 = floor((interT - roiTop) * scale).toInt().coerceIn(0, outH)
+                val outY1 = ceil((interB - roiTop) * scale).toInt().coerceIn(0, outH)
+                val bufW = outX1 - outX0
+                val bufH = outY1 - outY0
+                if (bufW > 0 && bufH > 0) {
+                    val invScale = 1f / scale
+                    val srcYForRow = IntArray(bufH) { by ->
+                        val oy = outY0 + by
+                        val psdY = floor(roiTop + (oy + 0.5f) * invScale).toInt().coerceIn(interT, interB - 1)
+                        (psdY - mTop).coerceIn(0, mH - 1)
+                    }
+                    val srcXForCol = IntArray(bufW) { bx ->
+                        val ox = outX0 + bx
+                        val psdX = floor(roiLeft + (ox + 0.5f) * invScale).toInt().coerceIn(interL, interR - 1)
+                        (psdX - mLeft).coerceIn(0, mW - 1)
+                    }
+                    src.seek(slice.fileOffset)
+                    val compression = src.readUInt16()
+                    val decoded = decodeChannelMapped(
+                        src = src,
+                        compression = compression,
+                        srcW = mW,
+                        srcH = mH,
+                        depth = doc.header.depth,
+                        isPsb = doc.header.isPsb,
+                        srcYForRow = srcYForRow,
+                        srcXForCol = srcXForCol,
+                        outW = bufW,
+                        outH = bufH,
+                        limitEnd = slice.fileOffset + slice.dataLength,
+                        isLinearFloat = false
+                    )
+                    if (decoded != null) {
+                        for (by in 0 until bufH) {
+                            val dstRow = (outY0 + by) * outW + outX0
+                            val srcRow = by * bufW
+                            System.arraycopy(decoded, srcRow, outMask, dstRow, bufW)
+                        }
+                    }
+                }
+            }
+
+            if (inverted) {
+                for (i in outMask.indices) {
+                    outMask[i] = (255 - (outMask[i].toInt() and 0xFF)).toByte()
+                }
+            }
+
+            if (meta.featherPx > 0.2) {
+                val blurRadius = max(1, (meta.featherPx * scale).roundToInt())
+                val fMask = FloatArray(outMask.size) { (outMask[it].toInt() and 0xFF) / 255f }
+                val blurred = PsdBlendCompositor.gaussianBoxBlurFloat(fMask, outW, outH, blurRadius)
+                for (i in outMask.indices) {
+                    outMask[i] = (blurred[i] * 255f).roundToInt().coerceIn(0, 255).toByte()
+                }
+            }
+
+            if (meta.density < 255) {
+                val dens = meta.density
+                for (i in outMask.indices) {
+                    val v = outMask[i].toInt() and 0xFF
+                    // Density=0 means mask has zero effect (mask outputs 255 = full reveal)
+                    val eff = 255 - ((255 - v) * dens + 127) / 255
+                    outMask[i] = eff.coerceIn(0, 255).toByte()
+                }
+            }
+
+            return outMask
+        }
+
+        override fun close() {
+            closeable?.close()
+        }
     }
 
     private fun decodeLayerRasterFromSource(
@@ -405,9 +892,12 @@ class PsdBinaryParser {
         val outW = ceilDiv(w, step)
         val outH = ceilDiv(h, step)
         val channelDownsampled = HashMap<Int, ByteArray>()
+        val isRgbOrGray = doc.header.colorMode == PsdColorMode.RGB ||
+            doc.header.colorMode == PsdColorMode.GRAYSCALE ||
+            doc.header.colorMode == PsdColorMode.DUOTONE
 
         for (slice in layer.channelSlices) {
-            if (slice.dataLength < 2L) continue
+            if (slice.channelId !in -1..3 || slice.dataLength < 2L) continue
             src.seek(slice.fileOffset)
             val compression = src.readUInt16()
             val endLimit = slice.fileOffset + slice.dataLength
@@ -421,7 +911,8 @@ class PsdBinaryParser {
                 step = step,
                 outW = outW,
                 outH = outH,
-                limitEnd = endLimit
+                limitEnd = endLimit,
+                isLinearFloat = (doc.header.depth == 32 && slice.channelId >= 0 && isRgbOrGray)
             )
             if (downsampled != null) {
                 channelDownsampled[slice.channelId] = downsampled
@@ -429,26 +920,26 @@ class PsdBinaryParser {
         }
 
         if (channelDownsampled.isEmpty()) return null
-        return assembleDownsampledArgb(
+        return assembleArgbFromChannels(
             outW = outW,
             outH = outH,
-            colorMode = doc.header.colorMode,
-            paletteBytes = doc.paletteBytes,
+            doc = doc,
             ch0 = channelDownsampled[0],
             ch1 = channelDownsampled[1],
             ch2 = channelDownsampled[2],
             ch3 = channelDownsampled[3],
-            alpha = channelDownsampled[-1]
+            alpha = channelDownsampled[-1],
+            isSection5Merged = false
         )
     }
 
     private fun readMergedImageStreaming(
         src: BinarySource,
-        header: PsdHeader,
-        paletteBytes: ByteArray,
+        doc: ParsedPsdDocument,
         maxOutputDimension: Int
     ): DecodedRaster? {
         if (src.length() - src.position() < 2L) return null
+        val header = doc.header
         val compression = src.readUInt16()
         val w = header.width
         val h = header.height
@@ -459,18 +950,28 @@ class PsdBinaryParser {
         val channels = arrayOfNulls<ByteArray>(chCount)
         val bytesPerSample = header.depth / 8
         val srcRowBytes = w * bytesPerSample
+        val isRgbOrGray = header.colorMode == PsdColorMode.RGB ||
+            header.colorMode == PsdColorMode.GRAYSCALE ||
+            header.colorMode == PsdColorMode.DUOTONE
+        val alphaChannelIdx = when (header.colorMode) {
+            PsdColorMode.GRAYSCALE, PsdColorMode.DUOTONE -> 1
+            PsdColorMode.RGB, PsdColorMode.LAB -> 3
+            PsdColorMode.CMYK -> 4
+            else -> 99
+        }
 
         when (compression) {
             0 -> {
                 val rowBuf = ByteArray(srcRowBytes)
                 for (c in 0 until chCount) {
                     val outCh = ByteArray(outW * outH)
+                    val isLinFloat = header.depth == 32 && c != alphaChannelIdx && isRgbOrGray
                     var oy = 0
                     for (sy in 0 until h) {
                         if (src.length() - src.position() < srcRowBytes) return null
                         if (sy % step == 0 && oy < outH) {
                             src.readFully(rowBuf)
-                            sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                            sampleRowInto(rowBuf, bytesPerSample, isLinFloat, step, outW, outCh, oy * outW)
                             oy++
                         } else {
                             src.skip(srcRowBytes.toLong())
@@ -488,6 +989,7 @@ class PsdBinaryParser {
                 val rowBuf = ByteArray(srcRowBytes)
                 for (c in 0 until chCount) {
                     val outCh = ByteArray(outW * outH)
+                    val isLinFloat = header.depth == 32 && c != alphaChannelIdx && isRgbOrGray
                     var oy = 0
                     for (sy in 0 until h) {
                         val compLen = rowLengths[c * h + sy].coerceAtMost((src.length() - src.position()).toInt().coerceAtLeast(0))
@@ -495,7 +997,7 @@ class PsdBinaryParser {
                             val comp = src.readBytes(compLen)
                             rowBuf.fill(0)
                             decodePackBitsRow(comp, rowBuf, 0, srcRowBytes)
-                            sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                            sampleRowInto(rowBuf, bytesPerSample, isLinFloat, step, outW, outCh, oy * outW)
                             oy++
                         } else {
                             src.skip(compLen.toLong())
@@ -513,6 +1015,7 @@ class PsdBinaryParser {
                 try {
                     for (c in 0 until chCount) {
                         val outCh = ByteArray(outW * outH)
+                        val isLinFloat = header.depth == 32 && c != alphaChannelIdx && isRgbOrGray
                         var oy = 0
                         for (sy in 0 until h) {
                             if (!inflateExact(inflater, rowBuf)) break
@@ -520,7 +1023,7 @@ class PsdBinaryParser {
                                 applyHorizontalPredictionRow(rowBuf, w, bytesPerSample)
                             }
                             if (sy % step == 0 && oy < outH) {
-                                sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                                sampleRowInto(rowBuf, bytesPerSample, isLinFloat, step, outW, outCh, oy * outW)
                                 oy++
                             }
                         }
@@ -533,24 +1036,129 @@ class PsdBinaryParser {
             else -> return null
         }
 
-        val alpha = when {
-            header.colorMode == PsdColorMode.GRAYSCALE && chCount >= 2 -> channels[1]
-            header.colorMode == PsdColorMode.RGB && chCount >= 4 -> channels[3]
-            header.colorMode == PsdColorMode.CMYK && chCount >= 5 -> channels[4]
-            else -> null
-        }
+        // Only treat extra channel in Section 5 as merged transparency if rawLayerCount < 0
+        // OR flat doc with 0 layer records (standalone spot/selection channels leave rawLayerCount > 0).
+        val useAlpha = doc.hasMergedTransparency || doc.layersTopToBottom.isEmpty()
+        val alpha = if (useAlpha && chCount > alphaChannelIdx) channels[alphaChannelIdx] else null
 
-        return assembleDownsampledArgb(
+        return assembleArgbFromChannels(
             outW = outW,
             outH = outH,
-            colorMode = header.colorMode,
-            paletteBytes = paletteBytes,
+            doc = doc,
             ch0 = channels.getOrNull(0),
             ch1 = channels.getOrNull(1),
             ch2 = channels.getOrNull(2),
             ch3 = channels.getOrNull(3),
-            alpha = alpha
+            alpha = alpha,
+            isSection5Merged = doc.hasMergedTransparency
         )
+    }
+
+    private fun decodeChannelMapped(
+        src: BinarySource,
+        compression: Int,
+        srcW: Int,
+        srcH: Int,
+        depth: Int,
+        isPsb: Boolean,
+        srcYForRow: IntArray,
+        srcXForCol: IntArray,
+        outW: Int,
+        outH: Int,
+        limitEnd: Long,
+        isLinearFloat: Boolean
+    ): ByteArray? {
+        if (outH <= 0 || outW <= 0) return null
+        val bytesPerSample = depth / 8
+        val srcRowBytes = srcW * bytesPerSample
+        val outCh = ByteArray(outW * outH)
+        val rowBuf = ByteArray(srcRowBytes)
+        val minY = srcYForRow.first()
+        val maxY = srcYForRow.last()
+        var targetPtr = 0
+
+        fun emitCurrentRow(sy: Int) {
+            var firstRowWrittenOffset = -1
+            while (targetPtr < outH && srcYForRow[targetPtr] == sy) {
+                val dstOff = targetPtr * outW
+                if (firstRowWrittenOffset >= 0) {
+                    System.arraycopy(outCh, firstRowWrittenOffset, outCh, dstOff, outW)
+                } else {
+                    sampleIndexedRowInto(rowBuf, bytesPerSample, isLinearFloat, srcXForCol, outW, outCh, dstOff)
+                    firstRowWrittenOffset = dstOff
+                }
+                targetPtr++
+            }
+        }
+
+        when (compression) {
+            0 -> {
+                if (minY > 0) {
+                    src.skip(min(minY.toLong() * srcRowBytes, max(0L, limitEnd - src.position())))
+                }
+                for (sy in minY..maxY) {
+                    if (targetPtr >= outH) break
+                    val avail = (limitEnd - src.position()).coerceAtLeast(0L)
+                    if (avail < srcRowBytes) break
+                    if (srcYForRow[targetPtr] == sy) {
+                        src.readFully(rowBuf)
+                        emitCurrentRow(sy)
+                    } else {
+                        src.skip(srcRowBytes.toLong())
+                    }
+                }
+                return outCh
+            }
+            1 -> {
+                val lenSize = if (isPsb) 4 else 2
+                if (limitEnd - src.position() < srcH.toLong() * lenSize) return null
+                val rowLengths = IntArray(srcH)
+                for (r in 0 until srcH) {
+                    rowLengths[r] = if (isPsb) src.readUInt32().toInt() else src.readUInt16()
+                }
+                if (minY > 0) {
+                    var skipBytes = 0L
+                    for (r in 0 until minY) skipBytes += rowLengths[r]
+                    src.skip(min(skipBytes, max(0L, limitEnd - src.position())))
+                }
+                for (sy in minY..maxY) {
+                    if (targetPtr >= outH) break
+                    val avail = (limitEnd - src.position()).toInt().coerceAtLeast(0)
+                    val compLen = rowLengths[sy].coerceAtMost(avail)
+                    if (srcYForRow[targetPtr] == sy) {
+                        val comp = src.readBytes(compLen)
+                        rowBuf.fill(0)
+                        decodePackBitsRow(comp, rowBuf, 0, srcRowBytes)
+                        emitCurrentRow(sy)
+                    } else {
+                        src.skip(compLen.toLong())
+                    }
+                }
+                return outCh
+            }
+            2, 3 -> {
+                val avail = (limitEnd - src.position()).toInt().coerceAtLeast(0)
+                val compressed = src.readBytes(avail)
+                val inflater = Inflater()
+                inflater.setInput(compressed)
+                try {
+                    for (sy in 0..maxY) {
+                        if (targetPtr >= outH) break
+                        if (!inflateExact(inflater, rowBuf)) break
+                        if (compression == 3) {
+                            applyHorizontalPredictionRow(rowBuf, srcW, bytesPerSample)
+                        }
+                        if (sy >= minY && srcYForRow[targetPtr] == sy) {
+                            emitCurrentRow(sy)
+                        }
+                    }
+                } finally {
+                    inflater.end()
+                }
+                return outCh
+            }
+            else -> return null
+        }
     }
 
     private fun decodeChannelDownsampled(
@@ -563,7 +1171,8 @@ class PsdBinaryParser {
         step: Int,
         outW: Int,
         outH: Int,
-        limitEnd: Long
+        limitEnd: Long,
+        isLinearFloat: Boolean
     ): ByteArray? {
         val bytesPerSample = depth / 8
         val srcRowBytes = srcW * bytesPerSample
@@ -578,7 +1187,7 @@ class PsdBinaryParser {
                     if (avail < srcRowBytes) break
                     if (sy % step == 0 && oy < outH) {
                         src.readFully(rowBuf)
-                        sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                        sampleRowInto(rowBuf, bytesPerSample, isLinearFloat, step, outW, outCh, oy * outW)
                         oy++
                     } else {
                         src.skip(srcRowBytes.toLong())
@@ -601,7 +1210,7 @@ class PsdBinaryParser {
                         val comp = src.readBytes(compLen)
                         rowBuf.fill(0)
                         decodePackBitsRow(comp, rowBuf, 0, srcRowBytes)
-                        sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                        sampleRowInto(rowBuf, bytesPerSample, isLinearFloat, step, outW, outCh, oy * outW)
                         oy++
                     } else {
                         src.skip(compLen.toLong())
@@ -622,7 +1231,7 @@ class PsdBinaryParser {
                             applyHorizontalPredictionRow(rowBuf, srcW, bytesPerSample)
                         }
                         if (sy % step == 0 && oy < outH) {
-                            sampleRowInto(rowBuf, bytesPerSample, step, outW, outCh, oy * outW)
+                            sampleRowInto(rowBuf, bytesPerSample, isLinearFloat, step, outW, outCh, oy * outW)
                             oy++
                         }
                     }
@@ -638,23 +1247,98 @@ class PsdBinaryParser {
     private fun sampleRowInto(
         rowBuf: ByteArray,
         bytesPerSample: Int,
+        isLinearFloat: Boolean,
         step: Int,
         outW: Int,
         dst: ByteArray,
         dstOffset: Int
     ) {
-        if (bytesPerSample == 1) {
-            var sx = 0
-            for (ox in 0 until outW) {
-                dst[dstOffset + ox] = if (sx < rowBuf.size) rowBuf[sx] else 0
-                sx += step
+        when (bytesPerSample) {
+            1 -> {
+                var sx = 0
+                for (ox in 0 until outW) {
+                    dst[dstOffset + ox] = if (sx < rowBuf.size) rowBuf[sx] else 0
+                    sx += step
+                }
             }
-        } else {
-            var sx = 0
-            for (ox in 0 until outW) {
-                val idx = sx * 2
-                dst[dstOffset + ox] = if (idx < rowBuf.size) rowBuf[idx] else 0
-                sx += step
+            2 -> {
+                var sx = 0
+                for (ox in 0 until outW) {
+                    val idx = sx * 2
+                    dst[dstOffset + ox] = if (idx + 1 < rowBuf.size) {
+                        val u16 = ((rowBuf[idx].toInt() and 0xFF) shl 8) or (rowBuf[idx + 1].toInt() and 0xFF)
+                        ((u16 * 255 + 32768) / 65535).coerceIn(0, 255).toByte()
+                    } else 0
+                    sx += step
+                }
+            }
+            else -> {
+                var sx = 0
+                for (ox in 0 until outW) {
+                    val idx = sx * 4
+                    dst[dstOffset + ox] = if (idx + 3 < rowBuf.size) {
+                        val bits = ((rowBuf[idx].toInt() and 0xFF) shl 24) or
+                            ((rowBuf[idx + 1].toInt() and 0xFF) shl 16) or
+                            ((rowBuf[idx + 2].toInt() and 0xFF) shl 8) or
+                            (rowBuf[idx + 3].toInt() and 0xFF)
+                        val f = Float.fromBits(bits)
+                        val clamped = if (f.isFinite()) f.coerceIn(0f, 1f) else 0f
+                        val byteVal = if (isLinearFloat) {
+                            PsdColorConverter.linearToSrgbByte(clamped)
+                        } else {
+                            (clamped * 255f).roundToInt().coerceIn(0, 255)
+                        }
+                        byteVal.toByte()
+                    } else 0
+                    sx += step
+                }
+            }
+        }
+    }
+
+    private fun sampleIndexedRowInto(
+        rowBuf: ByteArray,
+        bytesPerSample: Int,
+        isLinearFloat: Boolean,
+        srcXForCol: IntArray,
+        outW: Int,
+        dst: ByteArray,
+        dstOffset: Int
+    ) {
+        when (bytesPerSample) {
+            1 -> {
+                for (ox in 0 until outW) {
+                    val sx = srcXForCol[ox]
+                    dst[dstOffset + ox] = if (sx < rowBuf.size) rowBuf[sx] else 0
+                }
+            }
+            2 -> {
+                for (ox in 0 until outW) {
+                    val idx = srcXForCol[ox] * 2
+                    dst[dstOffset + ox] = if (idx + 1 < rowBuf.size) {
+                        val u16 = ((rowBuf[idx].toInt() and 0xFF) shl 8) or (rowBuf[idx + 1].toInt() and 0xFF)
+                        ((u16 * 255 + 32768) / 65535).coerceIn(0, 255).toByte()
+                    } else 0
+                }
+            }
+            else -> {
+                for (ox in 0 until outW) {
+                    val idx = srcXForCol[ox] * 4
+                    dst[dstOffset + ox] = if (idx + 3 < rowBuf.size) {
+                        val bits = ((rowBuf[idx].toInt() and 0xFF) shl 24) or
+                            ((rowBuf[idx + 1].toInt() and 0xFF) shl 16) or
+                            ((rowBuf[idx + 2].toInt() and 0xFF) shl 8) or
+                            (rowBuf[idx + 3].toInt() and 0xFF)
+                        val f = Float.fromBits(bits)
+                        val clamped = if (f.isFinite()) f.coerceIn(0f, 1f) else 0f
+                        val byteVal = if (isLinearFloat) {
+                            PsdColorConverter.linearToSrgbByte(clamped)
+                        } else {
+                            (clamped * 255f).roundToInt().coerceIn(0, 255)
+                        }
+                        byteVal.toByte()
+                    } else 0
+                }
             }
         }
     }
@@ -672,11 +1356,40 @@ class PsdBinaryParser {
     }
 
     private fun applyHorizontalPredictionRow(rowBuf: ByteArray, width: Int, bytesPerSample: Int) {
-        if (bytesPerSample == 1) {
-            var acc = 0
-            for (c in 0 until min(width, rowBuf.size)) {
-                acc = (acc + (rowBuf[c].toInt() and 0xFF)) and 0xFF
-                rowBuf[c] = acc.toByte()
+        when (bytesPerSample) {
+            1 -> {
+                var acc = 0
+                for (c in 0 until min(width, rowBuf.size)) {
+                    acc = (acc + (rowBuf[c].toInt() and 0xFF)) and 0xFF
+                    rowBuf[c] = acc.toByte()
+                }
+            }
+            2 -> {
+                var acc = 0
+                val sampleCount = min(width, rowBuf.size / 2)
+                for (x in 0 until sampleCount) {
+                    val off = x * 2
+                    val delta = ((rowBuf[off].toInt() and 0xFF) shl 8) or (rowBuf[off + 1].toInt() and 0xFF)
+                    acc = (acc + delta) and 0xFFFF
+                    rowBuf[off] = (acc ushr 8).toByte()
+                    rowBuf[off + 1] = acc.toByte()
+                }
+            }
+            4 -> {
+                // Adobe TIFF TechNote 3: horizontal byte delta followed by 4-plane byte de-interleaving
+                val sampleCount = min(width, rowBuf.size / 4)
+                val totalBytes = sampleCount * 4
+                for (i in 1 until totalBytes) {
+                    rowBuf[i] = ((rowBuf[i - 1].toInt() and 0xFF) + (rowBuf[i].toInt() and 0xFF)).toByte()
+                }
+                val tmp = rowBuf.copyOfRange(0, totalBytes)
+                for (x in 0 until sampleCount) {
+                    val dst = x * 4
+                    rowBuf[dst] = tmp[x]
+                    rowBuf[dst + 1] = tmp[sampleCount + x]
+                    rowBuf[dst + 2] = tmp[sampleCount * 2 + x]
+                    rowBuf[dst + 3] = tmp[sampleCount * 3 + x]
+                }
             }
         }
     }
@@ -708,36 +1421,41 @@ class PsdBinaryParser {
         }
     }
 
-    private fun assembleDownsampledArgb(
+    private fun assembleArgbFromChannels(
         outW: Int,
         outH: Int,
-        colorMode: PsdColorMode,
-        paletteBytes: ByteArray,
+        doc: ParsedPsdDocument,
         ch0: ByteArray?,
         ch1: ByteArray?,
         ch2: ByteArray?,
         ch3: ByteArray?,
-        alpha: ByteArray?
+        alpha: ByteArray?,
+        isSection5Merged: Boolean
     ): DecodedRaster {
+        val colorMode = doc.header.colorMode
+        val paletteBytes = doc.paletteBytes
+        val converter = doc.colorConverter
+        val transIdx = doc.indexedTransparentIndex
         val total = outW * outH
         val pixels = IntArray(total)
+
         for (idx in 0 until total) {
-            val a = if (alpha != null && idx < alpha.size) alpha[idx].toInt() and 0xFF else 255
-            val (r, g, b) = when (colorMode) {
-                PsdColorMode.GRAYSCALE -> {
+            var a = if (alpha != null && idx < alpha.size) alpha[idx].toInt() and 0xFF else 255
+            val srgb = when (colorMode) {
+                PsdColorMode.GRAYSCALE, PsdColorMode.DUOTONE -> {
                     val v = if (ch0 != null && idx < ch0.size) ch0[idx].toInt() and 0xFF else 0
-                    Triple(v, v, v)
+                    converter.convertGrayByteToSrgbInt(v)
                 }
                 PsdColorMode.INDEXED -> {
                     val pIdx = if (ch0 != null && idx < ch0.size) ch0[idx].toInt() and 0xFF else 0
+                    if (alpha == null && pIdx == transIdx) a = 0
                     if (paletteBytes.size >= 768) {
-                        Triple(
-                            paletteBytes[pIdx].toInt() and 0xFF,
-                            paletteBytes[256 + pIdx].toInt() and 0xFF,
-                            paletteBytes[512 + pIdx].toInt() and 0xFF
-                        )
+                        val pr = paletteBytes[pIdx].toInt() and 0xFF
+                        val pg = paletteBytes[256 + pIdx].toInt() and 0xFF
+                        val pb = paletteBytes[512 + pIdx].toInt() and 0xFF
+                        converter.convertRgbBytesToSrgbInt(pr, pg, pb)
                     } else {
-                        Triple(pIdx, pIdx, pIdx)
+                        (pIdx shl 16) or (pIdx shl 8) or pIdx
                     }
                 }
                 PsdColorMode.CMYK -> {
@@ -745,16 +1463,27 @@ class PsdBinaryParser {
                     val m = if (ch1 != null && idx < ch1.size) ch1[idx].toInt() and 0xFF else 255
                     val y = if (ch2 != null && idx < ch2.size) ch2[idx].toInt() and 0xFF else 255
                     val k = if (ch3 != null && idx < ch3.size) ch3[idx].toInt() and 0xFF else 255
-                    Triple((c * k) / 255, (m * k) / 255, (y * k) / 255)
+                    converter.convertPsdCmykBytesToSrgbInt(c, m, y, k)
+                }
+                PsdColorMode.LAB -> {
+                    val l = if (ch0 != null && idx < ch0.size) ch0[idx].toInt() and 0xFF else 0
+                    val aCh = if (ch1 != null && idx < ch1.size) ch1[idx].toInt() and 0xFF else 128
+                    val bCh = if (ch2 != null && idx < ch2.size) ch2[idx].toInt() and 0xFF else 128
+                    PsdColorConverter.labToSrgbInt(l, aCh, bCh)
                 }
                 else -> {
                     val rv = if (ch0 != null && idx < ch0.size) ch0[idx].toInt() and 0xFF else 0
                     val gv = if (ch1 != null && idx < ch1.size) ch1[idx].toInt() and 0xFF else rv
                     val bv = if (ch2 != null && idx < ch2.size) ch2[idx].toInt() and 0xFF else rv
-                    Triple(rv, gv, bv)
+                    converter.convertRgbBytesToSrgbInt(rv, gv, bv)
                 }
             }
-            pixels[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+
+            pixels[idx] = if (isSection5Merged && alpha != null && a in 1..254) {
+                PsdColorConverter.unpremultiplyWhiteMatte(srgb, a)
+            } else {
+                (a shl 24) or (srgb and 0x00FFFFFF)
+            }
         }
         return DecodedRaster(outW, outH, pixels)
     }
@@ -920,6 +1649,12 @@ class PsdBinaryParser {
         private val LONG_PSB_KEYS = setOf(
             "LMsk", "Lr16", "Lr32", "Layr", "Mt16", "Mt32", "Mtrn", "Alph",
             "FMsk", "lnk2", "FEid", "FXid", "PxSD"
+        )
+
+        private val ADJUSTMENT_KEYS = setOf(
+            "SoCo", "GdFl", "nvrt", "post", "thrs", "brit", "CgEd",
+            "levl", "curv", "hue2", "hue ", "blnc", "selc",
+            "vibA", "expA", "phfl", "blwh", "grdm"
         )
     }
 }

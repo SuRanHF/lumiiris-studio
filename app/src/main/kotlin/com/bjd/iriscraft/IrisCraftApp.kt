@@ -2,6 +2,8 @@ package com.bjd.iriscraft
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
+import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.network.AppPreferencesStore
 import com.bjd.iriscraft.core.network.RemoteApiClient
 import com.bjd.iriscraft.core.project.ProjectRepository
@@ -36,6 +38,14 @@ class IrisCraftApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val deviceSummary = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT}, ABI=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"})"
+        AppRuntimeDiagnostics.init(
+            directory = java.io.File(filesDir, "logs"),
+            appVersionName = BuildConfig.VERSION_NAME,
+            appVersionCode = BuildConfig.VERSION_CODE,
+            deviceSummary = deviceSummary
+        )
+        AppRuntimeDiagnostics.installUncaughtExceptionHandler()
         container = AppContainer(this)
         // Offload notification channels, push SDK, WorkManager SQLite & DataStore warm-up off main startup path
         appScope.launch {

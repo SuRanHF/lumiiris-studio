@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -147,8 +148,21 @@ fun WorkspaceScreen(
             exit = shrinkVertically() + fadeOut()
         ) {
             if (!state.statusMessage.isNullOrBlank()) {
+                val msg = state.statusMessage
+                val isErrorBanner = msg.contains("失败")
+                val isDowngradeBanner = !isErrorBanner && (msg.contains("降档") || msg.contains("已降至"))
+                val bannerBg = when {
+                    isErrorBanner -> Color(0xFFDC2626).copy(alpha = 0.13f)
+                    isDowngradeBanner -> Color(0xFFD97706).copy(alpha = 0.15f)
+                    else -> palette.primary.copy(alpha = 0.12f)
+                }
+                val bannerFg = when {
+                    isErrorBanner -> Color(0xFFDC2626)
+                    isDowngradeBanner -> Color(0xFFB45309)
+                    else -> palette.primary
+                }
                 Surface(
-                    color = palette.primary.copy(alpha = 0.12f),
+                    color = bannerBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -159,13 +173,13 @@ fun WorkspaceScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            state.statusMessage,
-                            color = palette.primary,
+                            msg,
+                            color = bannerFg,
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { viewModel.clearStatusMessage() }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = bannerFg, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -618,6 +632,7 @@ fun WorkspaceScreen(
 
     ExportCompleteDialogHost(
         lastExport = state.lastExport,
+        exportErrorMessage = state.exportErrorMessage,
         viewModel = viewModel
     )
 }
@@ -625,17 +640,38 @@ fun WorkspaceScreen(
 @Composable
 fun ExportCompleteDialogHost(
     lastExport: ExportResultFeedback?,
-    viewModel: WorkspaceViewModel
+    viewModel: WorkspaceViewModel,
+    exportErrorMessage: String? = null
 ) {
     val context = LocalContext.current
     val palette = LocalStudioPalette.current
-    var pendingSaveFeedback by remember { mutableStateOf<ExportResultFeedback?>(null) }
+    var pendingSavePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveMime by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSaveNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun resolveFeedbackForSave(): ExportResultFeedback? {
+        val path = pendingSavePath
+        return if (!path.isNullOrBlank()) {
+            ExportResultFeedback(
+                title = pendingSaveTitle ?: "导出文件",
+                file = File(path),
+                mimeType = pendingSaveMime ?: "image/png",
+                note = pendingSaveNote
+            )
+        } else {
+            lastExport
+        }
+    }
 
     val savePngLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
-        val fb = pendingSaveFeedback
-        pendingSaveFeedback = null
+        val fb = resolveFeedbackForSave()
+        pendingSavePath = null
+        pendingSaveMime = null
+        pendingSaveTitle = null
+        pendingSaveNote = null
         if (uri != null && fb != null) {
             viewModel.saveExportToCustomUri(fb, uri)
         }
@@ -644,10 +680,29 @@ fun ExportCompleteDialogHost(
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
-        val fb = pendingSaveFeedback
-        pendingSaveFeedback = null
+        val fb = resolveFeedbackForSave()
+        pendingSavePath = null
+        pendingSaveMime = null
+        pendingSaveTitle = null
+        pendingSaveNote = null
         if (uri != null && fb != null) {
             viewModel.saveExportToCustomUri(fb, uri)
+        }
+    }
+
+    val saveErrorLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val txtFile = viewModel.prepareErrorLogTextFile()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    txtFile.inputStream().use { input -> input.copyTo(out) }
+                    out.flush()
+                }
+            }.onFailure { err ->
+                viewModel.reportShareFailure(err)
+            }
         }
     }
 
@@ -662,6 +717,21 @@ fun ExportCompleteDialogHost(
             title = { Text(feedback.title) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!feedback.note.isNullOrBlank()) {
+                        Surface(
+                            color = Color(0xFFD97706).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = feedback.note,
+                                fontSize = 12.sp,
+                                color = Color(0xFFB45309),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = "文件已准备好：${feedback.file.name}",
                         fontSize = 13.sp,
@@ -670,11 +740,19 @@ fun ExportCompleteDialogHost(
                     StudioPrimaryButton(
                         text = "选择导出路径（保存到本地目录）",
                         onClick = {
-                            pendingSaveFeedback = feedback
-                            if (feedback.mimeType == "application/pdf") {
-                                savePdfLauncher.launch(feedback.file.name)
-                            } else {
-                                savePngLauncher.launch(feedback.file.name)
+                            pendingSavePath = feedback.file.absolutePath
+                            pendingSaveMime = feedback.mimeType
+                            pendingSaveTitle = feedback.title
+                            pendingSaveNote = feedback.note
+                            runCatching {
+                                if (feedback.mimeType == "application/pdf") {
+                                    savePdfLauncher.launch(feedback.file.name)
+                                } else {
+                                    savePngLauncher.launch(feedback.file.name)
+                                }
+                            }.onFailure { err ->
+                                pendingSavePath = null
+                                viewModel.reportShareFailure(err)
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -690,23 +768,104 @@ fun ExportCompleteDialogHost(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            feedback.file
-                        )
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = feedback.mimeType
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                feedback.file
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = feedback.mimeType
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "分享排版成果"))
+                            viewModel.clearExportFeedback()
+                        }.onFailure { err ->
+                            viewModel.reportShareFailure(err)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "分享排版成果"))
-                        viewModel.clearExportFeedback()
                     }
                 ) { Text("分享给其他应用") }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::clearExportFeedback) { Text("关闭") }
+            }
+        )
+    }
+
+    exportErrorMessage?.let { errMsg ->
+        AlertDialog(
+            onDismissRequest = viewModel::clearExportError,
+            title = { Text("导出失败", color = Color(0xFFDC2626)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = errMsg,
+                        fontSize = 13.sp,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "可导出纯文本错误运行日志（仅含运行轨迹与崩溃/报错原因，不含任何软件图片），发给开发者快速定位。",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                    StudioPrimaryButton(
+                        text = "分享 / 发送纯文本错误日志 (.txt)",
+                        secondary = true,
+                        onClick = {
+                            runCatching {
+                                val logFile = viewModel.prepareErrorLogTextFile()
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    logFile
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "分享纯文本错误日志"))
+                            }.onFailure { err ->
+                                viewModel.reportShareFailure(err)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "保存到下载目录",
+                            secondary = true,
+                            onClick = { viewModel.saveErrorLogToDownloads() },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "复制日志",
+                            secondary = true,
+                            onClick = { viewModel.copyErrorLogToClipboard() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                            runCatching {
+                                saveErrorLogLauncher.launch("LumiIris_ErrorLog_$stamp.txt")
+                            }.onFailure { err ->
+                                viewModel.reportShareFailure(err)
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("自选路径保存日志 (.txt)", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                StudioPrimaryButton(
+                    text = "知道了",
+                    onClick = viewModel::clearExportError
+                )
             }
         )
     }
