@@ -251,6 +251,7 @@ object EyeBitmapProcessor {
      * Leaves pure white (#FFFFFF) clean and preserves alpha transparency.
      */
     fun applyCmykSoftProofInPlace(bitmap: Bitmap) {
+        if (bitmap.isRecycled || !bitmap.isMutable) return
         val w = bitmap.width
         val h = bitmap.height
         val pixels = IntArray(w * h)

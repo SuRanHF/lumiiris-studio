@@ -286,57 +286,74 @@ object SheetExporter {
     ): File = withContext(Dispatchers.IO) {
         require(plan.pages.isNotEmpty()) { "当前没有可导出的排版页面，请先导入素材" }
         pruneOldExportCache(outputFile.parentFile, keepFile = outputFile)
-        val pdf = PdfDocument()
-        // Share caches across all pages & recycle ONLY after pdf.writeTo() + pdf.close()
-        // so Android PdfDocument / SkPDFDevice never references a recycled bitmap during serialization!
-        val sharedProcessedCache = LinkedHashMap<String, Bitmap>()
-        val sharedResampledCache = LinkedHashMap<String, Bitmap>()
-        val deferredRecycle = mutableListOf<Bitmap>()
-        try {
-            val ptPerMm = 72f / 25.4f
-            val pdfBitmapDpi = config.dpi.coerceIn(300, 600)
-            for (page in plan.pages) {
-                require(page.widthMm > 0f && page.heightMm > 0f) {
-                    "第 ${page.pageIndex + 1} 页物理尺寸无效（${page.widthMm}×${page.heightMm}mm）"
+        val ptPerMm = 72f / 25.4f
+        var pdfBitmapDpi = config.dpi.coerceIn(300, 600)
+        var attempt = 0
+
+        while (true) {
+            val pdf = PdfDocument()
+            // Share caches across all pages & recycle ONLY after pdf.writeTo() + pdf.close()
+            // so Android PdfDocument / SkPDFDevice never references a recycled bitmap during serialization!
+            val sharedProcessedCache = LinkedHashMap<String, Bitmap>()
+            val sharedResampledCache = LinkedHashMap<String, Bitmap>()
+            val deferredRecycle = mutableListOf<Bitmap>()
+            try {
+                for (page in plan.pages) {
+                    require(page.widthMm > 0f && page.heightMm > 0f) {
+                        "第 ${page.pageIndex + 1} 页物理尺寸无效（${page.widthMm}×${page.heightMm}mm）"
+                    }
+                    val ptW = UnitConverter.mmToPt(page.widthMm).roundToInt().coerceAtLeast(72)
+                    val ptH = UnitConverter.mmToPt(page.heightMm).roundToInt().coerceAtLeast(72)
+                    val pageInfo = PdfDocument.PageInfo.Builder(ptW, ptH, page.pageIndex + 1).create()
+                    val pdfPage = pdf.startPage(pageInfo)
+                    drawPrintPageOnCanvas(
+                        context = context,
+                        canvas = pdfPage.canvas,
+                        page = page,
+                        assetsById = assetsById,
+                        config = config,
+                        pxPerMm = ptPerMm,
+                        includeIrisGuide = includeIrisGuide,
+                        bitmapRenderDpi = pdfBitmapDpi,
+                        maxItemBitmapSidePx = 1400,
+                        externalProcessedCache = sharedProcessedCache,
+                        externalResampledCache = sharedResampledCache,
+                        deferBitmapRecycleInto = deferredRecycle
+                    )
+                    pdf.finishPage(pdfPage)
                 }
-                val ptW = UnitConverter.mmToPt(page.widthMm).roundToInt().coerceAtLeast(72)
-                val ptH = UnitConverter.mmToPt(page.heightMm).roundToInt().coerceAtLeast(72)
-                val pageInfo = PdfDocument.PageInfo.Builder(ptW, ptH, page.pageIndex + 1).create()
-                val pdfPage = pdf.startPage(pageInfo)
-                drawPrintPageOnCanvas(
-                    context = context,
-                    canvas = pdfPage.canvas,
-                    page = page,
-                    assetsById = assetsById,
-                    config = config,
-                    pxPerMm = ptPerMm,
-                    includeIrisGuide = includeIrisGuide,
-                    bitmapRenderDpi = pdfBitmapDpi,
-                    maxItemBitmapSidePx = 1400,
-                    externalProcessedCache = sharedProcessedCache,
-                    externalResampledCache = sharedResampledCache,
-                    deferBitmapRecycleInto = deferredRecycle
+                outputFile.parentFile?.mkdirs()
+                FileOutputStream(outputFile).use { fos ->
+                    pdf.writeTo(fos)
+                    fos.flush()
+                }
+                if (!outputFile.exists() || outputFile.length() <= 0L) {
+                    error("PDF 文件生成为空（请检查存储空间是否充足）")
+                }
+                return@withContext outputFile
+            } catch (t: Throwable) {
+                if (outputFile.exists()) outputFile.delete()
+                val isMem = isMemoryOrBitmapAllocFailure(t)
+                if (!isMem || pdfBitmapDpi <= 150 || attempt >= 3) {
+                    throw t
+                }
+                attempt++
+                val prevDpi = pdfBitmapDpi
+                pdfBitmapDpi = nextStepDownDpi(pdfBitmapDpi).coerceAtLeast(150)
+                AppRuntimeDiagnostics.logWarning(
+                    "EXPORT_PDF",
+                    "第 $attempt 次 PDF 渲染内存降档：$prevDpi DPI -> $pdfBitmapDpi DPI, 原因=${t.message ?: t.javaClass.simpleName}"
                 )
-                pdf.finishPage(pdfPage)
+                System.gc()
+            } finally {
+                runCatching { pdf.close() }
+                recycleCacheMaps(sharedProcessedCache, sharedResampledCache)
+                deferredRecycle.forEach { if (!it.isRecycled) it.recycle() }
+                deferredRecycle.clear()
             }
-            outputFile.parentFile?.mkdirs()
-            FileOutputStream(outputFile).use { fos ->
-                pdf.writeTo(fos)
-                fos.flush()
-            }
-            if (!outputFile.exists() || outputFile.length() <= 0L) {
-                error("PDF 文件生成为空（请检查存储空间是否充足）")
-            }
-        } catch (t: Throwable) {
-            if (outputFile.exists()) outputFile.delete()
-            throw t
-        } finally {
-            runCatching { pdf.close() }
-            recycleCacheMaps(sharedProcessedCache, sharedResampledCache)
-            deferredRecycle.forEach { if (!it.isRecycled) it.recycle() }
-            deferredRecycle.clear()
         }
-        outputFile
+        @Suppress("UNREACHABLE_CODE")
+        error("PDF 导出未产生有效输出")
     }
 
     fun printWithSystemManager(
@@ -919,6 +936,15 @@ object SheetExporter {
         return out
     }
 
+    private fun ensureMutableBitmap(bitmap: Bitmap, protectSource: Bitmap? = null): Bitmap {
+        if (!bitmap.isRecycled && bitmap.isMutable) return bitmap
+        val copy = safeMutableCopy(bitmap)
+        if (copy !== bitmap && bitmap !== protectSource && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        return copy
+    }
+
     private fun resampleUltraCrisp(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
         val tw = targetW.coerceAtLeast(8)
         val th = targetH.coerceAtLeast(8)
@@ -930,7 +956,7 @@ object SheetExporter {
 
         // Upscaling or mild magnification: premultiplied Catmull-Rom bicubic + adaptive crispness
         if (tw > src.width || th > src.height) {
-            val bicubic = upscaleCatmullRomPremul(src, tw, th)
+            val bicubic = ensureMutableBitmap(upscaleCatmullRomPremul(src, tw, th), protectSource = src)
             applyAdaptiveUnsharpMask(bicubic, amount = 0.36f)
             return bicubic
         }
@@ -948,7 +974,7 @@ object SheetExporter {
             current = next
             ownedCurrent = true
         }
-        val finalBmp = if (current.width == tw && current.height == th) {
+        val scaled = if (current.width == tw && current.height == th) {
             safeMutableCopy(current).also {
                 if (ownedCurrent && current !== src) current.recycle()
             }
@@ -957,6 +983,7 @@ object SheetExporter {
                 if (ownedCurrent && current !== src) current.recycle()
             }
         }
+        val finalBmp = ensureMutableBitmap(scaled, protectSource = src)
         applyAdaptiveUnsharpMask(finalBmp, amount = 0.28f)
         return finalBmp
     }
@@ -1044,7 +1071,8 @@ object SheetExporter {
             }
         }
 
-        val outPx = IntArray(dstW * dstH)
+        val outBmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        val outRowBuf = IntArray(dstW)
         val yScale = (srcH - 1f) / max(1, dstH - 1).toFloat()
         for (y in 0 until dstH) {
             val gy = y * yScale
@@ -1061,13 +1089,12 @@ object SheetExporter {
             val r1 = iy.coerceIn(0, srcH - 1) * dstW
             val r2 = (iy + 1).coerceIn(0, srcH - 1) * dstW
             val r3 = (iy + 2).coerceIn(0, srcH - 1) * dstW
-            val outRow = y * dstW
 
             for (x in 0 until dstW) {
                 val aVal = (tmpA[r0 + x] * w0 + tmpA[r1 + x] * w1 + tmpA[r2 + x] * w2 + tmpA[r3 + x] * w3).coerceIn(0f, 255f)
                 val aInt = (aVal + 0.5f).toInt().coerceIn(0, 255)
                 if (aInt == 0) {
-                    outPx[outRow + x] = 0
+                    outRowBuf[x] = 0
                 } else {
                     val pr = (tmpR[r0 + x] * w0 + tmpR[r1 + x] * w1 + tmpR[r2 + x] * w2 + tmpR[r3 + x] * w3).coerceIn(0f, aVal)
                     val pg = (tmpG[r0 + x] * w0 + tmpG[r1 + x] * w1 + tmpG[r2 + x] * w2 + tmpG[r3 + x] * w3).coerceIn(0f, aVal)
@@ -1076,11 +1103,12 @@ object SheetExporter {
                     val rInt = (pr * invA + 0.5f).toInt().coerceIn(0, 255)
                     val gInt = (pg * invA + 0.5f).toInt().coerceIn(0, 255)
                     val bInt = (pb * invA + 0.5f).toInt().coerceIn(0, 255)
-                    outPx[outRow + x] = (aInt shl 24) or (rInt shl 16) or (gInt shl 8) or bInt
+                    outRowBuf[x] = (aInt shl 24) or (rInt shl 16) or (gInt shl 8) or bInt
                 }
             }
+            outBmp.setPixels(outRowBuf, 0, dstW, 0, y, dstW, 1)
         }
-        return Bitmap.createBitmap(outPx, dstW, dstH, Bitmap.Config.ARGB_8888)
+        return outBmp
     }
 
     /**
@@ -1088,6 +1116,7 @@ object SheetExporter {
      * circle boundaries never halo while inner iris details gain vector-like crisp edge contrast.
      */
     private fun applyAdaptiveUnsharpMask(bitmap: Bitmap, amount: Float) {
+        if (bitmap.isRecycled || !bitmap.isMutable) return
         val w = bitmap.width
         val h = bitmap.height
         if (w < 6 || h < 6 || w > 1600 || h > 1600) return

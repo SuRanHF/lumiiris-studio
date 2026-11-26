@@ -282,8 +282,15 @@ fun TryOnStudioScreen(
                 decoded.width == maskW && decoded.height == maskH -> decoded.copy(Bitmap.Config.ARGB_8888, true).also {
                     if (it !== decoded) decoded.recycle()
                 }
-                else -> Bitmap.createScaledBitmap(decoded, maskW, maskH, true).also {
-                    if (it !== decoded) decoded.recycle()
+                else -> Bitmap.createScaledBitmap(decoded, maskW, maskH, true).let { scaled ->
+                    if (scaled !== decoded) decoded.recycle()
+                    if (scaled.isMutable) {
+                        scaled
+                    } else {
+                        (scaled.copy(Bitmap.Config.ARGB_8888, true) ?: Bitmap.createBitmap(maskW, maskH, Bitmap.Config.ARGB_8888)).also {
+                            if (it !== scaled) scaled.recycle()
+                        }
+                    }
                 }
             }
         }

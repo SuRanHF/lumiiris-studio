@@ -59,6 +59,17 @@ class SheetExporterUtilsTest {
     }
 
     @Test
+    fun nextStepDownDpiStepsDownPdfRangeGracefullyTo150Floor() {
+        var pdfDpi = 600
+        val steps = mutableListOf(pdfDpi)
+        repeat(4) {
+            pdfDpi = SheetExporter.nextStepDownDpi(pdfDpi).coerceAtLeast(150)
+            steps += pdfDpi
+        }
+        assertEquals(listOf(600, 432, 300, 200, 150), steps)
+    }
+
+    @Test
     fun memoryFailureDetectionMatchesOomAndBitmapAllocationErrors() {
         assertTrue(SheetExporter.isMemoryOrBitmapAllocFailure(OutOfMemoryError()))
         assertTrue(
