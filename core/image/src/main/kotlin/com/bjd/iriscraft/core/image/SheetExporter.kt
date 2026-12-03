@@ -22,6 +22,7 @@ import android.print.PrintManager
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.LayoutPlan
@@ -753,12 +754,23 @@ object SheetExporter {
                     }
                 }
 
-                val resampledKey = "${cacheKey}_${targetW}x${targetH}"
+                val boxW = (wPx + bleedPx * 2f).coerceAtLeast(1f)
+                val boxH = (hPx + bleedPx * 2f).coerceAtLeast(1f)
+                val (fitW, fitH) = EyeMetrics.fitProportionalBox(
+                    bmpW = bmp.width,
+                    bmpH = bmp.height,
+                    boxW = boxW,
+                    boxH = boxH,
+                    lockAspectRatio = asset.lockAspectRatio
+                )
+                val drawTargetW = ((fitW / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                val drawTargetH = ((fitH / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                val effectiveResampledKey = "${cacheKey}_${drawTargetW}x${drawTargetH}"
                 val drawBmp = getOrBuildResampled(
                     src = bmp,
-                    cacheKey = resampledKey,
-                    targetW = targetW,
-                    targetH = targetH,
+                    cacheKey = effectiveResampledKey,
+                    targetW = drawTargetW,
+                    targetH = drawTargetH,
                     cache = resampledCache
                 )
 
@@ -768,16 +780,16 @@ object SheetExporter {
                 if (item.mirrorHorizontal) canvas.scale(-1f, 1f)
 
                 val drawRect = RectF(
-                    -(wPx * 0.5f + bleedPx),
-                    -(hPx * 0.5f + bleedPx),
-                    (wPx * 0.5f + bleedPx),
-                    (hPx * 0.5f + bleedPx)
+                    -fitW * 0.5f,
+                    -fitH * 0.5f,
+                    fitW * 0.5f,
+                    fitH * 0.5f
                 )
                 canvas.drawBitmap(drawBmp, null, drawRect, bitmapPaint)
                 canvas.restore()
 
                 evictBitmapCacheIfOverBudget(processedCache, keepKey = cacheKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
-                evictBitmapCacheIfOverBudget(resampledCache, keepKey = resampledKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
+                evictBitmapCacheIfOverBudget(resampledCache, keepKey = effectiveResampledKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
 
                 if (config.guides.cutCircleEnabled) {
                     canvas.drawOval(RectF(cx - wPx * 0.5f, cy - hPx * 0.5f, cx + wPx * 0.5f, cy + hPx * 0.5f), cutPaint)

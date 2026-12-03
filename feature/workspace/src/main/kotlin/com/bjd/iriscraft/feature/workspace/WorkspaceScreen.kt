@@ -384,6 +384,7 @@ fun WorkspaceScreen(
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                             onPageChange = viewModel::selectPage,
                             onInteractingChange = onCanvasInteractingChange,
+                            bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 62.dp,
                             modifier = Modifier.fillMaxSize()
                         )
 

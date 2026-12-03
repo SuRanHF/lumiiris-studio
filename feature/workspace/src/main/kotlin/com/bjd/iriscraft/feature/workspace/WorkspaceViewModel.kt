@@ -687,7 +687,13 @@ class WorkspaceViewModel(
                         val fileL = File(assetDir, "${id}_l.png")
                         val fileR = File(assetDir, "${id}_r.png")
                         val metricsL = measureSaveBitmap(bmpL, fileL, trimTransparent = !includeBackground)
-                        measureSaveBitmap(bmpR, fileR, trimTransparent = !includeBackground)
+                        val metricsR = measureSaveBitmap(bmpR, fileR, trimTransparent = !includeBackground)
+                        val pairMetrics = ImageImportHelper.harmonizePairedBitmapsInPlace(
+                            leftFile = fileL,
+                            rightFile = fileR,
+                            leftVerticalRatio = metricsL.verticalContentRatio,
+                            rightVerticalRatio = metricsR.verticalContentRatio
+                        ) ?: metricsL
                         bmpL.recycle(); bmpR.recycle()
 
                         val nextIdx = _uiState.value.assets.size + 1
@@ -702,9 +708,9 @@ class WorkspaceViewModel(
                                 psdSourcePath = session.localTempPsdFile.absolutePath,
                                 psdLayers = layersSnapshot,
                                 psdGroupId = designGroupId,
-                                originalWidthPx = metricsL.widthPx,
-                                originalHeightPx = metricsL.heightPx,
-                                verticalContentRatio = metricsL.verticalContentRatio
+                                originalWidthPx = pairMetrics.widthPx,
+                                originalHeightPx = pairMetrics.heightPx,
+                                verticalContentRatio = pairMetrics.verticalContentRatio
                             ),
                             targetInitMm
                         )
@@ -1194,6 +1200,12 @@ class WorkspaceViewModel(
                 validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                     val lc = candByIdx[lIdx] ?: return@forEachIndexed
                     val rc = candByIdx[rIdx] ?: return@forEachIndexed
+                    val pairMetrics = ImageImportHelper.harmonizePairedBitmapsInPlace(
+                        leftFile = lc.cropFile,
+                        rightFile = rc.cropFile,
+                        leftVerticalRatio = lc.verticalContentRatio,
+                        rightVerticalRatio = rc.verticalContentRatio
+                    )
                     val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
                     bucketsBySeq[seq].add(
                         EyeMetrics.applyCalibratedVerticalDiameter(
@@ -1207,9 +1219,9 @@ class WorkspaceViewModel(
                                 psdSourcePath = pending.psdSourcePath,
                                 psdLayers = pending.psdLayers,
                                 psdGroupId = "${batchDesignPrefix}_pair_$seq",
-                                originalWidthPx = lc.widthPx,
-                                originalHeightPx = lc.heightPx,
-                                verticalContentRatio = lc.verticalContentRatio
+                                originalWidthPx = pairMetrics?.widthPx ?: lc.widthPx,
+                                originalHeightPx = pairMetrics?.heightPx ?: lc.heightPx,
+                                verticalContentRatio = pairMetrics?.verticalContentRatio ?: lc.verticalContentRatio
                             ),
                             targetInitMm
                         )
@@ -1254,7 +1266,13 @@ class WorkspaceViewModel(
                             val fileL = File(assetDir, "${id}_l.png")
                             val fileR = File(assetDir, "${id}_r.png")
                             val metricsL = measureSaveBitmap(cropL, fileL, trimTransparent = !batch.includeBackground)
-                            measureSaveBitmap(cropR, fileR, trimTransparent = !batch.includeBackground)
+                            val metricsR = measureSaveBitmap(cropR, fileR, trimTransparent = !batch.includeBackground)
+                            val pairMetrics = ImageImportHelper.harmonizePairedBitmapsInPlace(
+                                leftFile = fileL,
+                                rightFile = fileR,
+                                leftVerticalRatio = metricsL.verticalContentRatio,
+                                rightVerticalRatio = metricsR.verticalContentRatio
+                            ) ?: metricsL
                             cropL.recycle(); cropR.recycle()
                             val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
                             bucketsBySeq[seq].add(
@@ -1269,9 +1287,9 @@ class WorkspaceViewModel(
                                         psdSourcePath = pending.psdSourcePath,
                                         psdLayers = pending.psdLayers,
                                         psdGroupId = "${batchDesignPrefix}_pair_$seq",
-                                        originalWidthPx = metricsL.widthPx,
-                                        originalHeightPx = metricsL.heightPx,
-                                        verticalContentRatio = metricsL.verticalContentRatio
+                                        originalWidthPx = pairMetrics.widthPx,
+                                        originalHeightPx = pairMetrics.heightPx,
+                                        verticalContentRatio = pairMetrics.verticalContentRatio
                                     ),
                                     targetInitMm
                                 )
@@ -1334,6 +1352,12 @@ class WorkspaceViewModel(
             validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                 val leftCand = candByIdx[lIdx] ?: return@forEachIndexed
                 val rightCand = candByIdx[rIdx] ?: return@forEachIndexed
+                val pairMetrics = ImageImportHelper.harmonizePairedBitmapsInPlace(
+                    leftFile = leftCand.cropFile,
+                    rightFile = rightCand.cropFile,
+                    leftVerticalRatio = leftCand.verticalContentRatio,
+                    rightVerticalRatio = rightCand.verticalContentRatio
+                )
                 val nextIdx = baseSize + addedAssets.size + 1
                 val pairLabel = if (validPairs.size > 1) "${baseName}·第${seq + 1}对" else "${baseName}·对眼"
                 val asset = EyeMetrics.applyCalibratedVerticalDiameter(
@@ -1347,9 +1371,9 @@ class WorkspaceViewModel(
                         psdSourcePath = pending.psdSourcePath,
                         psdLayers = pending.psdLayers,
                         psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
-                        originalWidthPx = leftCand.widthPx,
-                        originalHeightPx = leftCand.heightPx,
-                        verticalContentRatio = leftCand.verticalContentRatio
+                        originalWidthPx = pairMetrics?.widthPx ?: leftCand.widthPx,
+                        originalHeightPx = pairMetrics?.heightPx ?: leftCand.heightPx,
+                        verticalContentRatio = pairMetrics?.verticalContentRatio ?: leftCand.verticalContentRatio
                     ),
                     targetInitMm
                 )

@@ -113,6 +113,33 @@ object EyeMetrics {
             targetHeightMm = canvasH
         )
     }
+
+    /**
+     * Computes centered proportional draw dimensions inside [boxW] x [boxH] so paired or
+     * legacy bitmaps with slightly mismatched aspect ratios are never squashed/stretched
+     * when [lockAspectRatio] is true.
+     */
+    fun fitProportionalBox(
+        bmpW: Int,
+        bmpH: Int,
+        boxW: Float,
+        boxH: Float,
+        lockAspectRatio: Boolean
+    ): Pair<Float, Float> {
+        if (!lockAspectRatio || bmpW <= 0 || bmpH <= 0 || boxW <= 0f || boxH <= 0f) {
+            return boxW to boxH
+        }
+        val bmpAspect = bmpW.toFloat() / bmpH.toFloat()
+        val boxAspect = boxW / boxH
+        if (kotlin.math.abs(bmpAspect - boxAspect) <= 0.015f) {
+            return boxW to boxH
+        }
+        return if (bmpAspect > boxAspect) {
+            boxW to (boxW / bmpAspect)
+        } else {
+            (boxH * bmpAspect) to boxH
+        }
+    }
 }
 
 @Serializable

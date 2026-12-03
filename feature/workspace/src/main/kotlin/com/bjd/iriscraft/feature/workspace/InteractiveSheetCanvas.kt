@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -76,6 +77,7 @@ import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.UnitConverter
@@ -121,6 +123,7 @@ fun InteractiveSheetCanvas(
     onReplacePlacedInstance: (String) -> Unit,
     onPageChange: (Int) -> Unit,
     onInteractingChange: (Boolean) -> Unit = {},
+    bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
@@ -571,14 +574,23 @@ fun InteractiveSheetCanvas(
                 val bmp = bitmapCache[key]
 
                 if (bmp != null) {
+                    val boxW = (wPx + bleedPx * 2f).coerceAtLeast(1f)
+                    val boxH = (hPx + bleedPx * 2f).coerceAtLeast(1f)
+                    val (fitW, fitH) = EyeMetrics.fitProportionalBox(
+                        bmpW = bmp.width,
+                        bmpH = bmp.height,
+                        boxW = boxW,
+                        boxH = boxH,
+                        lockAspectRatio = asset.lockAspectRatio
+                    )
+                    val drawW = fitW.roundToInt().coerceAtLeast(1)
+                    val drawH = fitH.roundToInt().coerceAtLeast(1)
                     if (item.rotationDeg != 0f || item.mirrorHorizontal) {
                         withTransform({
                             translate(left = cx, top = cy)
                             if (item.rotationDeg != 0f) rotate(degrees = item.rotationDeg, pivot = Offset.Zero)
                             if (item.mirrorHorizontal) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
                         }) {
-                            val drawW = (wPx + bleedPx * 2f).roundToInt().coerceAtLeast(1)
-                            val drawH = (hPx + bleedPx * 2f).roundToInt().coerceAtLeast(1)
                             drawImage(
                                 image = bmp,
                                 dstOffset = IntOffset(-drawW / 2, -drawH / 2),
@@ -586,8 +598,6 @@ fun InteractiveSheetCanvas(
                             )
                         }
                     } else {
-                        val drawW = (wPx + bleedPx * 2f).roundToInt().coerceAtLeast(1)
-                        val drawH = (hPx + bleedPx * 2f).roundToInt().coerceAtLeast(1)
                         drawImage(
                             image = bmp,
                             dstOffset = IntOffset((cx - drawW * 0.5f).roundToInt(), (cy - drawH * 0.5f).roundToInt()),
@@ -781,7 +791,7 @@ fun InteractiveSheetCanvas(
                 shadowElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = bottomOverlayPadding)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -793,7 +803,11 @@ fun InteractiveSheetCanvas(
                         enabled = page.pageIndex > 0,
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "上一页")
+                        Icon(
+                            Icons.Rounded.ChevronLeft,
+                            contentDescription = "上一页",
+                            tint = if (page.pageIndex > 0) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f)
+                        )
                     }
                     Text(
                         "第 ${page.pageIndex + 1} / $totalPages 页",
@@ -806,7 +820,11 @@ fun InteractiveSheetCanvas(
                         enabled = page.pageIndex < totalPages - 1,
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = "下一页")
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = "下一页",
+                            tint = if (page.pageIndex < totalPages - 1) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f)
+                        )
                     }
                 }
             }
