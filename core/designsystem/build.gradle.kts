@@ -47,7 +47,6 @@ dependencies {
 
     // Modern UI Design Libraries
     api(libs.cupertino)
-    api(libs.cupertino.icons.extended)
     api(libs.miuix)
     api(libs.kyant.backdrop)
     api(libs.haze)
@@ -55,5 +54,4 @@ dependencies {
     api(libs.colorpicker.compose)
     api(libs.coil.compose)
     api(libs.coil.network.okhttp)
-    api(libs.telephoto.zoomable)
 }
