@@ -50,6 +50,7 @@ class IrisCraftApplication : Application() {
         // Offload notification channels, push SDK, WorkManager SQLite & DataStore warm-up off main startup path
         appScope.launch {
             runCatching { container.prefsStore.preferences.first() }
+            runCatching { container.projectRepository.pruneStaleCaches(cacheDir, BuildConfig.VERSION_NAME) }
             SystemNotificationHelper.ensureChannels(this@IrisCraftApplication)
             container.systemPushProvider.initialize(this@IrisCraftApplication)
             PushSyncWorker.schedulePeriodic(this@IrisCraftApplication)

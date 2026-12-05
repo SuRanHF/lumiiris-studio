@@ -460,7 +460,38 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Saved Projects
+            // 4. Storage & Cache Cleanup
+            StudioCard(title = "存储空间与缓存清理") {
+                val usage = state.storageUsage
+                if (usage == null) {
+                    Text("正在统计本地缓存占用...", fontSize = 12.sp, color = palette.textSecondary)
+                } else {
+                    fun fmtMb(bytes: Long): String = "%.1f MB".format(bytes / (1024f * 1024f))
+                    Text(
+                        "可清理临时缓存：${fmtMb(usage.totalCacheBytes)}（临时 PSD ${fmtMb(usage.psdTempBytes)} · 更新包 ${fmtMb(usage.updateApkBytes)} · 导出缓存 ${fmtMb(usage.exportCacheBytes)}）",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        "已保存工程与素材占用：${fmtMb(usage.projectAssetsBytes)}（清理缓存不会影响已保存工程与当前工作台素材）",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                StudioPrimaryButton(
+                    text = "一键清理临时缓存",
+                    secondary = true,
+                    onClick = viewModel::clearTemporaryCaches,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 5. Saved Projects
+            var renamingProject by remember { mutableStateOf<IrisProject?>(null) }
+            var renameInput by remember { mutableStateOf("") }
+            var deletingProject by remember { mutableStateOf<IrisProject?>(null) }
+
             StudioCard(title = "已保存的排版工程草稿") {
                 if (state.savedProjects.isEmpty()) {
                     Text("暂无保存的工程，可在工作台点击「保存工程」留档", fontSize = 12.sp, color = palette.textSecondary)
@@ -468,11 +499,25 @@ fun SettingsScreen(
                     state.savedProjects.forEach { proj ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(proj.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                 Text("${proj.assets.size} 款素材 · ${proj.plan.statistics.totalActiveItems} 颗", fontSize = 11.sp, color = palette.textSecondary)
+                            }
+                            TextButton(
+                                onClick = {
+                                    renameInput = proj.name
+                                    renamingProject = proj
+                                }
+                            ) {
+                                Text("改名", fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { deletingProject = proj }
+                            ) {
+                                Text("删除", fontSize = 12.sp, color = Color(0xFFDC2626))
                             }
                             StudioPrimaryButton(
                                 text = "载入",
@@ -482,6 +527,55 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            renamingProject?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { renamingProject = null },
+                    title = { Text("重命名工程草稿") },
+                    text = {
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            label = { Text("工程名称") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        StudioPrimaryButton(
+                            text = "保存名称",
+                            enabled = renameInput.trim().isNotEmpty(),
+                            onClick = {
+                                viewModel.renameSavedProject(target.id, renameInput)
+                                renamingProject = null
+                            }
+                        )
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { renamingProject = null }) { Text("取消") }
+                    }
+                )
+            }
+
+            deletingProject?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { deletingProject = null },
+                    title = { Text("确认删除工程草稿") },
+                    text = { Text("删除「${target.name}」会同时移除该工程保存的独立素材副本（${target.assets.size} 款），确定删除？") },
+                    confirmButton = {
+                        StudioPrimaryButton(
+                            text = "确认删除",
+                            onClick = {
+                                viewModel.deleteSavedProject(target.id)
+                                deletingProject = null
+                            }
+                        )
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { deletingProject = null }) { Text("取消") }
+                    }
+                )
             }
         }
     }

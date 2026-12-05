@@ -24,6 +24,7 @@ import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.bjd.iriscraft.core.network.AppPreferencesStore
 import com.bjd.iriscraft.core.network.ExternalBrowserDownloadRequiredException
 import com.bjd.iriscraft.core.network.RemoteApiClient
+import com.bjd.iriscraft.core.project.AppStorageUsage
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.push.AliyunEmasPushAdapter
 import com.bjd.iriscraft.core.push.InAppPushAndResourceManager
@@ -56,6 +57,7 @@ data class SettingsUiState(
     val notices: List<InAppNotice> = emptyList(),
     val resources: List<RemoteResourcePack> = emptyList(),
     val savedProjects: List<IrisProject> = emptyList(),
+    val storageUsage: AppStorageUsage? = null,
     val pushProviderName: String = "阿里云移动推送 (EMAS) 预留通道",
     val pushConfigured: Boolean = false,
     val diagnosticsSnapshot: DiagnosticsSnapshot = AppRuntimeDiagnostics.getSnapshot(),
@@ -91,6 +93,7 @@ class SettingsViewModel(
             }
         }
         refreshSavedProjects()
+        refreshStorageUsage()
     }
 
     fun setUiStyle(style: UiDesignStyle) {
@@ -390,16 +393,55 @@ class SettingsViewModel(
     fun refreshSavedProjects() {
         viewModelScope.launch {
             val projects = projectRepository.listProjects()
-            _uiState.update { it.copy(savedProjects = projects) }
+            val usage = projectRepository.computeStorageUsage(appContext.cacheDir)
+            _uiState.update { it.copy(savedProjects = projects, storageUsage = usage) }
         }
     }
 
-    fun deleteProject(projectId: String) {
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            val usage = projectRepository.computeStorageUsage(appContext.cacheDir)
+            _uiState.update { it.copy(storageUsage = usage) }
+        }
+    }
+
+    fun clearTemporaryCaches() {
+        viewModelScope.launch {
+            val freed = projectRepository.pruneStaleCaches(
+                cacheDir = appContext.cacheDir,
+                currentVersionName = appVersionName,
+                aggressive = true
+            )
+            val usage = projectRepository.computeStorageUsage(appContext.cacheDir)
+            val freedMb = "%.1f MB".format(freed / (1024f * 1024f))
+            _uiState.update {
+                it.copy(
+                    storageUsage = usage,
+                    actionMessage = "已清理临时缓存 $freedMb（临时 PSD / 旧安装包 / 导出缓存）"
+                )
+            }
+        }
+    }
+
+    fun renameSavedProject(projectId: String, newName: String) {
+        viewModelScope.launch {
+            val ok = projectRepository.renameProject(projectId, newName)
+            refreshSavedProjects()
+            _uiState.update {
+                it.copy(actionMessage = if (ok) "已重命名工程为「${newName.trim()}」" else "重命名失败：名称不能为空")
+            }
+        }
+    }
+
+    fun deleteSavedProject(projectId: String) {
         viewModelScope.launch {
             projectRepository.deleteProject(projectId)
             refreshSavedProjects()
+            _uiState.update { it.copy(actionMessage = "已删除工程草稿及其素材目录") }
         }
     }
+
+    fun deleteProject(projectId: String) = deleteSavedProject(projectId)
 
     fun clearMessage() {
         _uiState.update { it.copy(actionMessage = null) }

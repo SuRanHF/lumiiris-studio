@@ -83,4 +83,43 @@ class RemoteApiClientTest {
         assertTrue(msg.contains("Gitee"))
         assertTrue(msg.contains("GitHub"))
     }
+
+    @Test
+    fun officialChannelUsesJsDelivrWhenGiteeFailsAndRawBlocked() = runBlocking {
+        val cdnJson = """
+            {"versionCode":31,"versionName":"2.0.11","apkUrl":"https://github.com/SuRanHF/lumiiris-releases/releases/download/v2.0.11/LumiIris-v2.0.11.apk"}
+        """.trimIndent()
+        val (client, visited) = fakeClient { url ->
+            when {
+                url.contains("gitee.com") -> 503 to ""
+                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/version.json" -> 200 to cdnJson
+                else -> 404 to ""
+            }
+        }
+        val api = RemoteApiClient(client)
+        val result = api.fetchLatestVersion(RemoteApiClient.GITEE_OFFICIAL_REPO)
+        assertTrue(result.isSuccess)
+        assertEquals(31, result.getOrThrow().versionCode)
+        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/version.json" })
+    }
+
+    @Test
+    fun fetchNoticesUsesJsDelivrFallbackWhenGiteeFails() = runBlocking {
+        val noticesJson = """
+            {"notices":[{"id":"release_2011","title":"正式版更新公告","body":"已修复问题"}]}
+        """.trimIndent()
+        val (client, visited) = fakeClient { url ->
+            when {
+                url.contains("gitee.com") -> 503 to ""
+                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/notices.json" -> 200 to noticesJson
+                else -> 404 to ""
+            }
+        }
+        val api = RemoteApiClient(client)
+        val result = api.fetchNotices(RemoteApiClient.GITEE_OFFICIAL_REPO)
+        assertTrue(result.isSuccess)
+        assertEquals(1, result.getOrThrow().size)
+        assertEquals("release_2011", result.getOrThrow()[0].id)
+        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/notices.json" })
+    }
 }
