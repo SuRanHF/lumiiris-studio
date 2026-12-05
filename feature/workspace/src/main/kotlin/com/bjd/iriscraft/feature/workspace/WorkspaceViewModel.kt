@@ -1,8 +1,5 @@
 package com.bjd.iriscraft.feature.workspace
 
-import android.app.ActivityManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -93,6 +90,7 @@ class WorkspaceViewModel(
 
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
+    private val exportCoordinator = WorkspaceExportCoordinator(appContext)
 
     private val undoStack = ArrayDeque<WorkspaceHistorySnapshot>()
     private val redoStack = ArrayDeque<WorkspaceHistorySnapshot>()
@@ -1251,21 +1249,19 @@ class WorkspaceViewModel(
             }
             val measured = withContext(Dispatchers.IO) { ImageImportHelper.measureExistingFile(fullFile.absolutePath) }
             val nextIdx = _uiState.value.assets.size + 1
-            val asset = EyeMetrics.applyCalibratedVerticalDiameter(
-                EyeAsset(
-                    id = "raw_${UUID.randomUUID().toString().take(8)}",
-                    name = pending.sourceFileName.substringBeforeLast('.').take(18),
-                    code = "#%02d".format(nextIdx),
-                    sourceType = pending.sourceType,
-                    localBitmapPath = fullFile.absolutePath,
-                    psdSourcePath = pending.psdSourcePath,
-                    psdLayers = pending.psdLayers,
-                    psdGroupId = pending.psdGroupId,
-                    originalWidthPx = measured?.widthPx ?: pending.unsplitWidthPx,
-                    originalHeightPx = measured?.heightPx ?: pending.unsplitHeightPx,
-                    verticalContentRatio = measured?.verticalContentRatio ?: 1.0f
-                ),
-                defaultImportVerticalMm()
+            val asset = WorkspaceAssetFactory.createSingleSplitAsset(
+                idPrefix = "raw",
+                name = pending.sourceFileName.substringBeforeLast('.').take(18),
+                code = "#%02d".format(nextIdx),
+                sourceType = pending.sourceType,
+                bitmapPath = fullFile.absolutePath,
+                psdSourcePath = pending.psdSourcePath,
+                psdLayers = pending.psdLayers,
+                psdGroupId = pending.psdGroupId,
+                widthPx = measured?.widthPx ?: pending.unsplitWidthPx,
+                heightPx = measured?.heightPx ?: pending.unsplitHeightPx,
+                verticalContentRatio = measured?.verticalContentRatio ?: 1.0f,
+                targetVerticalMm = defaultImportVerticalMm()
             )
             addAssetAndRelayout(asset)
             _uiState.update { state ->
@@ -1391,22 +1387,20 @@ class WorkspaceViewModel(
                             cropL.recycle(); cropR.recycle()
                             val suffix = if (validPairs.size > 1) "_第${seq + 1}对" else ""
                             bucketsBySeq[seq].add(
-                                EyeMetrics.applyCalibratedVerticalDiameter(
-                                    EyeAsset(
-                                        id = id,
-                                        name = "${variant.name.take(12)}$suffix",
-                                        code = "#01",
-                                        sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
-                                        localBitmapPath = fileL.absolutePath,
-                                        pairedRightBitmapPath = fileR.absolutePath,
-                                        psdSourcePath = pending.psdSourcePath,
-                                        psdLayers = pending.psdLayers,
-                                        psdGroupId = "${batchDesignPrefix}_pair_$seq",
-                                        originalWidthPx = pairMetrics.widthPx,
-                                        originalHeightPx = pairMetrics.heightPx,
-                                        verticalContentRatio = pairMetrics.verticalContentRatio
-                                    ),
-                                    targetInitMm
+                                WorkspaceAssetFactory.createPairedSplitAsset(
+                                    id = id,
+                                    name = "${variant.name.take(12)}$suffix",
+                                    code = "#01",
+                                    sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
+                                    leftBitmapPath = fileL.absolutePath,
+                                    rightBitmapPath = fileR.absolutePath,
+                                    psdSourcePath = pending.psdSourcePath,
+                                    psdLayers = pending.psdLayers,
+                                    psdGroupId = "${batchDesignPrefix}_pair_$seq",
+                                    widthPx = pairMetrics.widthPx,
+                                    heightPx = pairMetrics.heightPx,
+                                    verticalContentRatio = pairMetrics.verticalContentRatio,
+                                    targetVerticalMm = targetInitMm
                                 )
                             )
                         }
@@ -1478,22 +1472,19 @@ class WorkspaceViewModel(
                 )
                 val nextIdx = baseSize + addedAssets.size + 1
                 val pairLabel = if (validPairs.size > 1) "${baseName}·第${seq + 1}对" else "${baseName}·对眼"
-                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
-                    EyeAsset(
-                        id = "pair_${UUID.randomUUID().toString().take(8)}",
-                        name = pairLabel,
-                        code = "#%02d".format(nextIdx),
-                        sourceType = pending.sourceType,
-                        localBitmapPath = leftCand.cropFile.absolutePath,
-                        pairedRightBitmapPath = rightCand.cropFile.absolutePath,
-                        psdSourcePath = pending.psdSourcePath,
-                        psdLayers = pending.psdLayers,
-                        psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
-                        originalWidthPx = pairMetrics?.widthPx ?: leftCand.widthPx,
-                        originalHeightPx = pairMetrics?.heightPx ?: leftCand.heightPx,
-                        verticalContentRatio = pairMetrics?.verticalContentRatio ?: leftCand.verticalContentRatio
-                    ),
-                    targetInitMm
+                val asset = WorkspaceAssetFactory.createPairedSplitAsset(
+                    name = pairLabel,
+                    code = "#%02d".format(nextIdx),
+                    sourceType = pending.sourceType,
+                    leftBitmapPath = leftCand.cropFile.absolutePath,
+                    rightBitmapPath = rightCand.cropFile.absolutePath,
+                    psdSourcePath = pending.psdSourcePath,
+                    psdLayers = pending.psdLayers,
+                    psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
+                    widthPx = pairMetrics?.widthPx ?: leftCand.widthPx,
+                    heightPx = pairMetrics?.heightPx ?: leftCand.heightPx,
+                    verticalContentRatio = pairMetrics?.verticalContentRatio ?: leftCand.verticalContentRatio,
+                    targetVerticalMm = targetInitMm
                 )
                 addedAssets.add(asset)
             }
@@ -1548,21 +1539,19 @@ class WorkspaceViewModel(
             chosenCandidates.forEachIndexed { _, cand ->
                 val nextIdx = baseSize + addedAssets.size + 1
                 val suffix = if (chosenCandidates.size > 1) "_#${cand.index + 1}" else ""
-                val asset = EyeMetrics.applyCalibratedVerticalDiameter(
-                    EyeAsset(
-                        id = "split_${UUID.randomUUID().toString().take(8)}",
-                        name = "$baseName$suffix",
-                        code = "#%02d".format(nextIdx),
-                        sourceType = pending.sourceType,
-                        localBitmapPath = cand.cropFile.absolutePath,
-                        psdSourcePath = pending.psdSourcePath,
-                        psdLayers = pending.psdLayers,
-                        psdGroupId = pending.psdGroupId,
-                        originalWidthPx = cand.widthPx,
-                        originalHeightPx = cand.heightPx,
-                        verticalContentRatio = cand.verticalContentRatio
-                    ),
-                    targetInitMm
+                val asset = WorkspaceAssetFactory.createSingleSplitAsset(
+                    idPrefix = "split",
+                    name = "$baseName$suffix",
+                    code = "#%02d".format(nextIdx),
+                    sourceType = pending.sourceType,
+                    bitmapPath = cand.cropFile.absolutePath,
+                    psdSourcePath = pending.psdSourcePath,
+                    psdLayers = pending.psdLayers,
+                    psdGroupId = pending.psdGroupId,
+                    widthPx = cand.widthPx,
+                    heightPx = cand.heightPx,
+                    verticalContentRatio = cand.verticalContentRatio,
+                    targetVerticalMm = targetInitMm
                 )
                 addedAssets.add(asset)
             }
@@ -1735,26 +1724,16 @@ class WorkspaceViewModel(
     }
 
     fun generateMultiSizeAssets(baseAsset: EyeAsset, sizesMm: List<Float>, countPerSize: Int) {
-        val sortedSizes = sizesMm.map { it.coerceIn(3f, 100f) }.distinct().sorted()
-        if (sortedSizes.isEmpty()) return
-        val countEach = countPerSize.coerceIn(1, 200)
+        if (sizesMm.isEmpty()) return
         _uiState.update { state ->
             pushUndoSnapshot(state)
-            val baseSize = state.assets.size
-            val created = sortedSizes.mapIndexed { idx, mm ->
-                val mmLabel = if (kotlin.math.abs(mm - kotlin.math.round(mm)) < 0.05f) {
-                    "${kotlin.math.round(mm).toInt()}mm"
-                } else {
-                    "${"%.1f".format(mm)}mm"
-                }
-                val raw = baseAsset.copy(
-                    id = "msz_${UUID.randomUUID().toString().take(8)}",
-                    name = "${baseAsset.name.take(12)}_$mmLabel",
-                    code = "#%02d".format(baseSize + idx + 1),
-                    desiredCount = countEach
-                )
-                EyeMetrics.applyCalibratedVerticalDiameter(raw, mm)
-            }
+            val created = WorkspaceAssetFactory.createMultiSizeAssets(
+                baseAsset = baseAsset,
+                existingCount = state.assets.size,
+                sizesMm = sizesMm,
+                countPerSize = countPerSize
+            )
+            if (created.isEmpty()) return@update state
             val newAssets = state.assets + created
             val newCfg = state.config.copy(fillStrategy = FillStrategy.MIXED_BATCH)
             val newAnchorId = created.lastOrNull()?.id ?: state.selectedAssetId
@@ -2065,59 +2044,54 @@ class WorkspaceViewModel(
     fun saveExportToSystemLibrary(feedback: ExportResultFeedback) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, exportErrorMessage = null) }
-            ExportSaveHelper.saveToSystemLibrary(
-                context = appContext,
-                sourceFile = feedback.file,
-                mimeType = feedback.mimeType,
-                displayName = feedback.file.name
-            ).onSuccess { savedLocation ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        lastExport = null,
-                        exportErrorMessage = null,
-                        statusMessage = "已保存到 $savedLocation"
-                    )
+            exportCoordinator.saveExportToSystemLibrary(feedback)
+                .onSuccess { savedLocation ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            lastExport = null,
+                            exportErrorMessage = null,
+                            statusMessage = "已保存到 $savedLocation"
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                val reason = formatExportFailureReason(err)
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        exportErrorMessage = "保存到系统目录失败：$reason",
-                        statusMessage = "保存到系统目录失败：$reason"
-                    )
+                .onFailure { err ->
+                    val reason = formatExportFailureReason(err)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            exportErrorMessage = "保存到系统目录失败：$reason",
+                            statusMessage = "保存到系统目录失败：$reason"
+                        )
+                    }
                 }
-            }
         }
     }
 
     fun saveExportToCustomUri(feedback: ExportResultFeedback, targetUri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, exportErrorMessage = null) }
-            ExportSaveHelper.writeToUri(
-                context = appContext,
-                sourceFile = feedback.file,
-                targetUri = targetUri
-            ).onSuccess {
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        lastExport = null,
-                        exportErrorMessage = null,
-                        statusMessage = "已导出到本地选定位置：${feedback.file.name}"
-                    )
+            exportCoordinator.saveExportToCustomUri(feedback, targetUri)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            lastExport = null,
+                            exportErrorMessage = null,
+                            statusMessage = "已导出到本地选定位置：${feedback.file.name}"
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                val reason = formatExportFailureReason(err)
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        exportErrorMessage = "导出至所选路径失败：$reason",
-                        statusMessage = "导出至所选路径失败：$reason"
-                    )
+                .onFailure { err ->
+                    val reason = formatExportFailureReason(err)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            exportErrorMessage = "导出至所选路径失败：$reason",
+                            statusMessage = "导出至所选路径失败：$reason"
+                        )
+                    }
                 }
-            }
         }
     }
 
@@ -2136,58 +2110,40 @@ class WorkspaceViewModel(
         }
     }
 
-    fun prepareErrorLogTextFile(): File {
-        val logDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-        return AppRuntimeDiagnostics.exportReportToTextFile(
-            outputDir = logDir,
-            extraMemorySummary = buildSystemMemorySummary()
-        )
-    }
+    fun prepareErrorLogTextFile(): File = exportCoordinator.prepareErrorLogTextFile()
 
     fun copyErrorLogToClipboard() {
-        val report = AppRuntimeDiagnostics.buildPlainTextReport(extraMemorySummary = buildSystemMemorySummary())
-        runCatching {
-            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("璃瞳运行与错误诊断日志", report))
-        }.onSuccess {
-            _uiState.update {
-                it.copy(statusMessage = "已复制纯文本运行/错误日志到剪贴板（不含任何图片数据）")
+        exportCoordinator.copyErrorLogToClipboard()
+            .onSuccess {
+                _uiState.update {
+                    it.copy(statusMessage = "已复制纯文本运行/错误日志到剪贴板（不含任何图片数据）")
+                }
             }
-        }.onFailure { err ->
-            _uiState.update {
-                it.copy(statusMessage = "复制日志失败：${err.message ?: err.javaClass.simpleName}")
+            .onFailure { err ->
+                _uiState.update {
+                    it.copy(statusMessage = "复制日志失败：${err.message ?: err.javaClass.simpleName}")
+                }
             }
-        }
     }
 
     fun saveErrorLogToDownloads() {
         viewModelScope.launch {
-            runCatching {
-                val txtFile = withContext(Dispatchers.IO) { prepareErrorLogTextFile() }
-                ExportSaveHelper.saveToSystemLibrary(
-                    context = appContext,
-                    sourceFile = txtFile,
-                    mimeType = "text/plain",
-                    displayName = txtFile.name
-                ).getOrThrow()
-            }.onSuccess { savedLoc ->
-                _uiState.update {
-                    it.copy(statusMessage = "已保存纯文本错误日志到 $savedLoc（不含任何图片数据）")
+            exportCoordinator.saveErrorLogToDownloads()
+                .onSuccess { savedLoc ->
+                    _uiState.update {
+                        it.copy(statusMessage = "已保存纯文本错误日志到 $savedLoc（不含任何图片数据）")
+                    }
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(statusMessage = "保存错误日志失败：${formatExportFailureReason(err)}")
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(statusMessage = "保存错误日志失败：${formatExportFailureReason(err)}")
+                    }
                 }
-            }
         }
     }
 
-    private fun buildSystemMemorySummary(): String? = runCatching {
-        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching null
-        val mi = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(mi)
-        "avail=${mi.availMem / (1024L * 1024L)}MB / total=${mi.totalMem / (1024L * 1024L)}MB, lowMemory=${mi.lowMemory}"
-    }.getOrNull()
+    private fun buildSystemMemorySummary(): String? =
+        WorkspaceErrorFormatter.buildSystemMemorySummary(appContext)
 
     fun setCustomWatermarkImage(uri: Uri) {
         viewModelScope.launch {
@@ -2306,42 +2262,8 @@ class WorkspaceViewModel(
         _uiState.update { it.copy(exportErrorMessage = null) }
     }
 
-    private fun formatExportFailureReason(err: Throwable): String {
-        val root = generateSequence(err) { it.cause }.lastOrNull() ?: err
-        val directMsg = err.message?.trim().takeIf { !it.isNullOrEmpty() }
-        val rootMsg = root.message?.trim().takeIf { !it.isNullOrEmpty() }
-        return when {
-            err is OutOfMemoryError || root is OutOfMemoryError -> {
-                val detail = rootMsg ?: directMsg
-                if (detail != null) "设备内存不足 ($detail)，请降低 DPI 或改用「导出 PDF」"
-                else "设备可用内存不足 (OutOfMemoryError)，请降低 DPI 或改用「导出 PDF」"
-            }
-            err is NullPointerException || root is NullPointerException -> {
-                val loc = root.stackTrace.firstOrNull()?.let {
-                    "${it.fileName ?: it.className.substringAfterLast('.')}:${it.lineNumber}"
-                }
-                val msg = directMsg ?: rootMsg
-                when {
-                    msg != null -> "图像处理空指针 ($msg)"
-                    loc != null -> "底层位图分配或读取返回空值 (NullPointerException @ $loc)"
-                    else -> "底层位图分配或读取返回空值 (NullPointerException)"
-                }
-            }
-            err is java.io.FileNotFoundException || root is java.io.FileNotFoundException -> {
-                val msg = rootMsg ?: directMsg ?: "缓存源文件已被系统清理或不存在"
-                "文件未找到 ($msg)"
-            }
-            err is java.io.IOException || root is java.io.IOException -> {
-                val msg = directMsg ?: rootMsg ?: err::class.java.simpleName
-                "文件读写失败 ($msg)"
-            }
-            else -> {
-                val typeName = err::class.java.simpleName.ifBlank { "Exception" }
-                val msg = directMsg ?: rootMsg
-                if (msg != null) "$msg ($typeName)" else "未知系统异常 ($typeName)"
-            }
-        }
-    }
+    private fun formatExportFailureReason(err: Throwable): String =
+        WorkspaceErrorFormatter.formatExportFailureReason(err)
 
     fun updateTryOnConfig(transform: (TryOnConfig) -> TryOnConfig) {
         _uiState.update { state ->
