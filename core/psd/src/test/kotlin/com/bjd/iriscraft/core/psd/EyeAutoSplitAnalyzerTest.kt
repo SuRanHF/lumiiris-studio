@@ -341,6 +341,101 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(4, plan.dedupedPairGroups.size)
     }
 
+    @Test
+    fun `white background eye with large enclosed white bow highlight stays single intact eye`() {
+        val w = 320
+        val h = 320
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(pixels, w, cx = 160, cy = 160, radius = 80, irisColor = 0xFF3949AB.toInt(), highlightLeft = true)
+        // Large pure-white bone/bow highlight near top touching inner highlight zone (still enclosed by outer dark border!)
+        drawFilledCircle(pixels, w, cx = 148, cy = 104, radius = 14, color = 0xFFFFFFFF.toInt())
+        drawFilledCircle(pixels, w, cx = 172, cy = 104, radius = 14, color = 0xFFFFFFFF.toInt())
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(EyeSheetTopology.SINGLE_OR_EMPTY, plan.topology)
+        assertEquals(1, plan.regions.size)
+    }
+
+    @Test
+    fun `truncated partial eye cap at bottom canvas edge is not swallowed into eye above`() {
+        val w = 520
+        val h = 340
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        // Pair 1 (left + right intact eyes)
+        drawSyntheticEye(pixels, w, cx = 150, cy = 120, radius = 64, irisColor = 0xFF5C6BC0.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 370, cy = 120, radius = 64, irisColor = 0xFF5C6BC0.toInt(), highlightLeft = false)
+        // Truncated top-cap slice from a cropped next row at very bottom edge under right eye
+        for (y in 305 until h) {
+            for (x in 330..410) {
+                pixels[y * w + x] = 0xFF22242E.toInt()
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(2, plan.regions.size)
+        val regL = plan.regions[0]
+        val regR = plan.regions[1]
+        assertTrue("Right eye bottom (${regR.boundsBottom}) must NOT swallow bottom edge cap", regR.boundsBottom < 260)
+        assertEquals(regL.boundsBottom - regL.boundsTop, regR.boundsBottom - regR.boundsTop)
+    }
+
+    @Test
+    fun `disconnected fragment across gap under right eye is ignored so left and right bounds match`() {
+        val w = 560
+        val h = 380
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(pixels, w, cx = 150, cy = 130, radius = 60, irisColor = 0xFF00897B.toInt(), highlightLeft = true)
+        drawSyntheticEye(pixels, w, cx = 390, cy = 130, radius = 60, irisColor = 0xFF00897B.toInt(), highlightLeft = false)
+        // Stray dark smudge below right eye separated by >18% gap (y=214..234, away from bottom canvas edge)
+        for (y in 214..232) {
+            for (x in 360..420) {
+                pixels[y * w + x] = 0xFF37474F.toInt()
+            }
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(2, plan.regions.size)
+        val hL = plan.regions[0].boundsBottom - plan.regions[0].boundsTop
+        val hR = plan.regions[1].boundsBottom - plan.regions[1].boundsTop
+        assertEquals(hL, hR)
+    }
+
+    @Test
+    fun `seven pair sheet with stray bottom edge cap still pairs all 7 pairs without dropping`() {
+        val w = 1000
+        val h = 1120
+        val pixels = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        val colors = listOf(
+            0xFFE53935.toInt(), 0xFF1E88E5.toInt(), 0xFF43A047.toInt(), 0xFF8E24AA.toInt(),
+            0xFFFFA726.toInt(), 0xFF00ACC1.toInt(), 0xFFD81B60.toInt()
+        )
+        // 7 pairs across 4 rows (row 0..2: 2 pairs/row, row 3: 1 pair on left + 1 stray bottom edge slice on right)
+        val coords = listOf(
+            listOf(140 to 270, 620 to 750),
+            listOf(140 to 270, 620 to 750),
+            listOf(140 to 270, 620 to 750),
+            listOf(140 to 270)
+        )
+        var cIdx = 0
+        for (row in coords.indices) {
+            val cy = 130 + row * 240
+            for ((lx, rx) in coords[row]) {
+                val col = colors[cIdx++]
+                drawSyntheticEye(pixels, w, cx = lx, cy = cy, radius = 54, irisColor = col, highlightLeft = true)
+                drawSyntheticEye(pixels, w, cx = rx, cy = cy, radius = 54, irisColor = col, highlightLeft = false)
+            }
+        }
+        // Stray bottom edge cap below Row 2 right pair at very bottom of image
+        for (y in 1088 until h) {
+            for (x in 720..780) pixels[y * w + x] = 0xFF212121.toInt()
+        }
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, pixels))
+        assertEquals(14, plan.regions.size)
+        assertEquals(7, plan.pairGroups.size)
+        assertEquals(7, plan.dedupedPairGroups.size)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,

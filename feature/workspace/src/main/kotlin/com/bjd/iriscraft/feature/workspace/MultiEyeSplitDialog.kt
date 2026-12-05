@@ -137,6 +137,7 @@ fun MultiEyeSplitDialog(
 
                 // Checkable Left+Right Pair Cards (选择要导入哪几对), virtualized via LazyColumn for 100~400+ pair sheets
                 if (hasPairs) {
+                    val unpairedCount = (split.candidates.size - allPairs.size * 2).coerceAtLeast(0)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -148,6 +149,13 @@ fun MultiEyeSplitDialog(
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary,
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (unpairedCount > 0) {
+                        Text(
+                            "另有 $unpairedCount 颗未自动配对（可点下方「手动重配对 / 按单颗拆分」查看或补选）",
+                            fontSize = 10.sp,
+                            color = palette.primary
                         )
                     }
 
