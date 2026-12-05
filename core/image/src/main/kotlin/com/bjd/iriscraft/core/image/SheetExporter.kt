@@ -813,6 +813,16 @@ object SheetExporter {
                 }
             }
 
+            if (config.guides.calibrationRulerEnabled) {
+                drawCalibrationRuler(
+                    canvas = canvas,
+                    paperW = page.widthMm,
+                    marginLeft = config.margins.left,
+                    marginTop = config.margins.top,
+                    pxPerMm = pxPerMm
+                )
+            }
+
             if (config.guides.colorCalibrationBarEnabled) {
                 drawCalibrationBar(
                     canvas = canvas,
@@ -1297,6 +1307,47 @@ object SheetExporter {
         } finally {
             if (wmImage != null && !wmImage.isRecycled) {
                 wmImage.recycle()
+            }
+        }
+    }
+
+    private fun drawCalibrationRuler(
+        canvas: Canvas,
+        paperW: Float,
+        marginLeft: Float,
+        marginTop: Float,
+        pxPerMm: Float
+    ) {
+        if (paperW < 52f || marginTop < 3f) return
+        val startMm = min(marginLeft.coerceAtLeast(2f), (paperW - 56f).coerceAtLeast(2f))
+        val baseY = (marginTop * 0.68f).coerceAtLeast(2.4f) * pxPerMm
+        val startX = startMm * pxPerMm
+        val endX = (startMm + 50f) * pxPerMm
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(210, 45, 52, 68)
+            strokeWidth = max(0.7f, 0.22f * pxPerMm)
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+            color = Color.argb(220, 45, 52, 68)
+            textSize = max(4.2f, min(2.0f * pxPerMm, marginTop * 0.34f * pxPerMm))
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawLine(startX, baseY, endX, baseY, linePaint)
+        for (mm in 0..50) {
+            val x = (startMm + mm) * pxPerMm
+            val tickH = when {
+                mm % 10 == 0 -> min(2.0f, marginTop * 0.32f) * pxPerMm
+                mm % 5 == 0 -> min(1.4f, marginTop * 0.23f) * pxPerMm
+                else -> min(0.8f, marginTop * 0.14f) * pxPerMm
+            }
+            canvas.drawLine(x, baseY - tickH, x, baseY, linePaint)
+            if (mm % 10 == 0) {
+                val lbl = if (mm == 50) "50mm 校验尺" else "$mm"
+                if (mm == 50) textPaint.textAlign = Paint.Align.LEFT
+                val lx = if (mm == 50) x + 1.2f * pxPerMm else x
+                canvas.drawText(lbl, lx, baseY + textPaint.textSize * 0.95f, textPaint)
+                textPaint.textAlign = Paint.Align.CENTER
             }
         }
     }

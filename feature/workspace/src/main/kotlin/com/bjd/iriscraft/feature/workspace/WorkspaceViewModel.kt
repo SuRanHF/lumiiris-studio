@@ -74,6 +74,15 @@ private data class PersistSnapshot(
     val plan: com.bjd.iriscraft.core.model.LayoutPlan
 )
 
+private data class WorkspaceHistorySnapshot(
+    val assets: List<EyeAsset>,
+    val config: LayoutConfig,
+    val plan: com.bjd.iriscraft.core.model.LayoutPlan,
+    val selectedAssetId: String?,
+    val currentPageIndex: Int,
+    val hasManualFillStrategyOverride: Boolean
+)
+
 class WorkspaceViewModel(
     private val appContext: Context,
     private val projectRepository: ProjectRepository,
@@ -84,6 +93,78 @@ class WorkspaceViewModel(
 
     private val _uiState = MutableStateFlow(WorkspaceUiState())
     val uiState: StateFlow<WorkspaceUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<WorkspaceHistorySnapshot>()
+    private val redoStack = ArrayDeque<WorkspaceHistorySnapshot>()
+    private var lastConfigHistoryPushMs = 0L
+
+    private fun captureHistorySnapshot(state: WorkspaceUiState): WorkspaceHistorySnapshot =
+        WorkspaceHistorySnapshot(
+            assets = state.assets,
+            config = state.config,
+            plan = state.plan,
+            selectedAssetId = state.selectedAssetId,
+            currentPageIndex = state.currentPageIndex,
+            hasManualFillStrategyOverride = state.hasManualFillStrategyOverride
+        )
+
+    private fun pushUndoSnapshot(state: WorkspaceUiState = _uiState.value) {
+        val snap = captureHistorySnapshot(state)
+        if (undoStack.lastOrNull() == snap) return
+        undoStack.addLast(snap)
+        while (undoStack.size > 20) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeLast()
+        val currentSnap = captureHistorySnapshot(_uiState.value)
+        redoStack.addLast(currentSnap)
+        while (redoStack.size > 20) redoStack.removeFirst()
+        _uiState.update { state ->
+            state.copy(
+                assets = prev.assets,
+                config = prev.config,
+                plan = prev.plan,
+                showcasePlan = showcaseEngine.generateShowcase(prev.assets, prev.config),
+                selectedAssetId = prev.selectedAssetId,
+                selectedPlacedInstanceId = null,
+                currentPageIndex = prev.currentPageIndex.coerceIn(0, (prev.plan.pages.size - 1).coerceAtLeast(0)),
+                hasManualFillStrategyOverride = prev.hasManualFillStrategyOverride,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已撤销上一步排版操作"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val next = redoStack.removeLast()
+        val currentSnap = captureHistorySnapshot(_uiState.value)
+        undoStack.addLast(currentSnap)
+        while (undoStack.size > 20) undoStack.removeFirst()
+        _uiState.update { state ->
+            state.copy(
+                assets = next.assets,
+                config = next.config,
+                plan = next.plan,
+                showcasePlan = showcaseEngine.generateShowcase(next.assets, next.config),
+                selectedAssetId = next.selectedAssetId,
+                selectedPlacedInstanceId = null,
+                currentPageIndex = next.currentPageIndex.coerceIn(0, (next.plan.pages.size - 1).coerceAtLeast(0)),
+                hasManualFillStrategyOverride = next.hasManualFillStrategyOverride,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已重做上一步排版操作"
+            )
+        }
+        flushProjectSaveNow()
+    }
 
     init {
         viewModelScope.launch {
@@ -166,6 +247,13 @@ class WorkspaceViewModel(
     fun updateConfig(manualStrategyChanged: Boolean = false, transform: (LayoutConfig) -> LayoutConfig) {
         _uiState.update { state ->
             val newCfg = transform(state.config)
+            if (newCfg != state.config) {
+                val now = System.currentTimeMillis()
+                if (manualStrategyChanged || now - lastConfigHistoryPushMs > 600L) {
+                    pushUndoSnapshot(state)
+                    lastConfigHistoryPushMs = now
+                }
+            }
             val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
             val showcaseChanged = newCfg.workMode == WorkMode.SHOWCASE ||
                 newCfg.showcaseConfig != state.config.showcaseConfig
@@ -179,7 +267,9 @@ class WorkspaceViewModel(
                 plan = newPlan,
                 showcasePlan = newShowcase,
                 hasManualFillStrategyOverride = state.hasManualFillStrategyOverride || manualStrategyChanged,
-                currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
+                currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0)),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
@@ -198,6 +288,7 @@ class WorkspaceViewModel(
         }
 
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val effectiveStrategy = if (state.hasManualFillStrategyOverride) {
                 state.config.fillStrategy
             } else {
@@ -217,6 +308,8 @@ class WorkspaceViewModel(
                 showcasePlan = showcase,
                 currentPageIndex = 0,
                 selectedPlacedInstanceId = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 layoutPulseNonce = state.layoutPulseNonce + 1,
                 statusMessage = msg
             )
@@ -245,9 +338,12 @@ class WorkspaceViewModel(
 
     fun deletePlacedItem(instanceId: String) {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             state.copy(
                 plan = printEngine.deleteItem(state.plan, instanceId),
-                selectedPlacedInstanceId = null
+                selectedPlacedInstanceId = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }
@@ -256,8 +352,11 @@ class WorkspaceViewModel(
         val state = _uiState.value
         val targetAsset = state.assets.firstOrNull { it.id == state.selectedAssetId } ?: return
         _uiState.update {
+            pushUndoSnapshot(it)
             it.copy(
                 plan = printEngine.replaceItemAsset(it.plan, instanceId, targetAsset, it.config),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 statusMessage = "已替换为：${targetAsset.name}"
             )
         }
@@ -265,15 +364,23 @@ class WorkspaceViewModel(
 
     fun updateAsset(assetId: String, transform: (EyeAsset) -> EyeAsset) {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val newAssets = state.assets.map { if (it.id == assetId) transform(it) else it }
             val newPlan = printEngine.generatePlan(newAssets, state.config, state.selectedAssetId)
             val newShowcase = showcaseEngine.generateShowcase(newAssets, state.config)
-            state.copy(assets = newAssets, plan = newPlan, showcasePlan = newShowcase)
+            state.copy(
+                assets = newAssets,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
         }
     }
 
     fun removeAsset(assetId: String) {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val newAssets = state.assets.filterNot { it.id == assetId }
             val newSel = if (state.selectedAssetId == assetId) newAssets.firstOrNull()?.id else state.selectedAssetId
             val autoCfg = if (!state.hasManualFillStrategyOverride) {
@@ -290,6 +397,8 @@ class WorkspaceViewModel(
                 selectedPlacedInstanceId = null,
                 plan = newPlan,
                 showcasePlan = newShowcase,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 statusMessage = if (newAssets.isEmpty()) "已清空眼珠素材，请重新导入" else "已移除该眼珠并重新铺满排版"
             )
         }
@@ -298,6 +407,7 @@ class WorkspaceViewModel(
 
     fun clearAllAssets() {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val emptyPlan = printEngine.generatePlan(emptyList(), state.config, null)
             val emptyShowcase = showcaseEngine.generateShowcase(emptyList(), state.config)
             state.copy(
@@ -307,6 +417,8 @@ class WorkspaceViewModel(
                 plan = emptyPlan,
                 showcasePlan = emptyShowcase,
                 currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 statusMessage = "已一键清空全部眼珠（当前纸张与尺寸参数已保留）"
             )
         }
@@ -504,6 +616,7 @@ class WorkspaceViewModel(
                 }
             }
             _uiState.update { state ->
+                pushUndoSnapshot(state)
                 val newPlan = printEngine.generatePlan(remeasured, state.config, state.selectedAssetId)
                 val newShowcase = showcaseEngine.generateShowcase(remeasured, state.config)
                 state.copy(
@@ -512,6 +625,8 @@ class WorkspaceViewModel(
                     plan = newPlan,
                     showcasePlan = newShowcase,
                     currentPageIndex = 0,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
                     layoutPulseNonce = state.layoutPulseNonce + 1,
                     statusMessage = "已将全部 ${remeasured.size} 组眼珠统一覆盖为 ${"%.1f".format(verticalHeightMm)}mm（共 ${newPlan.statistics.totalActiveItems} 颗）"
                 )
@@ -1312,6 +1427,7 @@ class WorkspaceViewModel(
                 val lastAddedBatch = addedAssets.lastOrNull()
 
                 _uiState.update { state ->
+                    pushUndoSnapshot(state)
                     val newAssets = state.assets + addedAssets
                     val newCfg = state.config.copy(
                         unitMode = LayoutUnitMode.PAIR,
@@ -1328,6 +1444,8 @@ class WorkspaceViewModel(
                         showcasePlan = newShowcase,
                         pendingQuickImportAsset = lastAddedBatch,
                         pendingQuickImportAssetIds = addedIds,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
                         layoutPulseNonce = state.layoutPulseNonce + 1,
                         statusMessage = "已从 ${batch.variants.size} 款颜色按所选 ${validPairs.size} 对批量提取并分块铺满"
                     )
@@ -1381,6 +1499,7 @@ class WorkspaceViewModel(
             }
 
             _uiState.update { state ->
+                pushUndoSnapshot(state)
                 val newAssets = state.assets + addedAssets
                 val fillStrat = if (state.hasManualFillStrategyOverride) {
                     state.config.fillStrategy
@@ -1451,6 +1570,7 @@ class WorkspaceViewModel(
             // If user extracted 1 pair [L, R] intentionally as 2 items (e.g. asymmetric heterochromia), set SINGLE unit mode so L+R isn't doubled into 4;
             // if user collapsed to 1 clean rep or 2 distinct pair reps, prefer PAIR unit mode.
             _uiState.update { state ->
+                pushUndoSnapshot(state)
                 val newAssets = state.assets + addedAssets
                 val desiredUnitMode = when {
                     chosenCandidates.size == 1 && forcePairModeIfSingle -> LayoutUnitMode.PAIR
@@ -1491,6 +1611,8 @@ class WorkspaceViewModel(
                 pendingMultiEyeSplit = remainingSplits.first(),
                 pendingMultiEyeSplitQueue = remainingSplits.drop(1),
                 pendingSplitAccumulatedAssetIds = combinedIds,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 layoutPulseNonce = state.layoutPulseNonce + 1,
                 statusMessage = "$statusMsg（还有 ${remainingSplits.size} 张多图待确认）"
             )
@@ -1506,6 +1628,8 @@ class WorkspaceViewModel(
                 pendingSplitAccumulatedAssetIds = emptyList(),
                 pendingQuickImportAsset = if (showQuick) anchor else null,
                 pendingQuickImportAssetIds = if (showQuick) combinedIds else emptyList(),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 layoutPulseNonce = state.layoutPulseNonce + 1,
                 statusMessage = statusMsg
             )
@@ -1585,6 +1709,7 @@ class WorkspaceViewModel(
                 EyeBitmapProcessor.generateColorVariants(baseAsset, assetDir, useCurated, count)
             }.onSuccess { variants ->
                 _uiState.update { state ->
+                    pushUndoSnapshot(state)
                     val newAssets = state.assets + variants
                     val newCfg = if (!state.hasManualFillStrategyOverride) {
                         state.config.copy(fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
@@ -1597,12 +1722,137 @@ class WorkspaceViewModel(
                         config = newCfg,
                         plan = newPlan,
                         showcasePlan = newShowcase,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
                         layoutPulseNonce = state.layoutPulseNonce + 1,
                         statusMessage = "已衍生 ${variants.size} 个色号并自动加入排版"
                     )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, statusMessage = "多色衍生失败: ${err.message}") }
+            }
+        }
+    }
+
+    fun generateMultiSizeAssets(baseAsset: EyeAsset, sizesMm: List<Float>, countPerSize: Int) {
+        val sortedSizes = sizesMm.map { it.coerceIn(3f, 100f) }.distinct().sorted()
+        if (sortedSizes.isEmpty()) return
+        val countEach = countPerSize.coerceIn(1, 200)
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            val baseSize = state.assets.size
+            val created = sortedSizes.mapIndexed { idx, mm ->
+                val mmLabel = if (kotlin.math.abs(mm - kotlin.math.round(mm)) < 0.05f) {
+                    "${kotlin.math.round(mm).toInt()}mm"
+                } else {
+                    "${"%.1f".format(mm)}mm"
+                }
+                val raw = baseAsset.copy(
+                    id = "msz_${UUID.randomUUID().toString().take(8)}",
+                    name = "${baseAsset.name.take(12)}_$mmLabel",
+                    code = "#%02d".format(baseSize + idx + 1),
+                    desiredCount = countEach
+                )
+                EyeMetrics.applyCalibratedVerticalDiameter(raw, mm)
+            }
+            val newAssets = state.assets + created
+            val newCfg = state.config.copy(fillStrategy = FillStrategy.MIXED_BATCH)
+            val newAnchorId = created.lastOrNull()?.id ?: state.selectedAssetId
+            val newPlan = printEngine.generatePlan(newAssets, newCfg, newAnchorId)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
+            state.copy(
+                editingAssetForFission = null,
+                assets = newAssets,
+                selectedAssetId = newAnchorId,
+                config = newCfg,
+                hasManualFillStrategyOverride = true,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已生成 ${created.size} 种尺寸共 ${newPlan.statistics.totalActiveItems} 颗混排"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun exportAllPagesPngToGallery() {
+        val state = _uiState.value
+        val pages = state.plan.pages
+        if (pages.isEmpty()) {
+            val msg = "当前没有可导出的排版页，请先导入眼珠并排布"
+            _uiState.update { it.copy(exportErrorMessage = msg, statusMessage = msg) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在批量导出全部 ${pages.size} 页高清 PNG 到系统相册..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_BATCH_PNG",
+                "pages=${pages.size}, dpi=${state.config.dpi}, color=${state.config.colorMode.name}"
+            )
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val assetsById = state.assets.associateBy { it.id }
+                val ts = System.currentTimeMillis()
+                var savedCount = 0
+                var minActualDpi = state.config.dpi
+                var anyDowngraded = false
+                for (page in pages) {
+                    val tempFile = File(outDir, "LumiIris_Batch_P${page.pageIndex + 1}_$ts.png")
+                    try {
+                        val res = SheetExporter.exportPrintPng(
+                            context = appContext,
+                            page = page,
+                            assetsById = assetsById,
+                            config = state.config,
+                            outputFile = tempFile
+                        )
+                        if (res.wasDowngraded) anyDowngraded = true
+                        minActualDpi = minOf(minActualDpi, res.actualDpi)
+                        ExportSaveHelper.saveToSystemLibrary(
+                            context = appContext,
+                            sourceFile = res.file,
+                            mimeType = "image/png",
+                            displayName = "LumiIris_Sheet_P${page.pageIndex + 1}_$ts.png"
+                        ).getOrThrow()
+                        savedCount++
+                    } finally {
+                        if (tempFile.exists()) tempFile.delete()
+                    }
+                }
+                Triple(savedCount, anyDowngraded, minActualDpi)
+            }.onSuccess { (savedCount, anyDowngraded, minDpi) ->
+                AppRuntimeDiagnostics.endOperationSuccess("EXPORT_BATCH_PNG", "saved=$savedCount, minDpi=$minDpi")
+                val note = if (anyDowngraded) "（部分页面因内存限制自动降档至 $minDpi DPI）" else ""
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = null,
+                        statusMessage = "已批量保存全部 $savedCount 页高清 PNG 到系统相册 (Pictures/LumiIris)$note"
+                    )
+                }
+            }.onFailure { err ->
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "批量导出全部页 PNG",
+                    detail = "pages=${pages.size}, dpi=${state.config.dpi}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "批量导出 PNG 失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "批量导出 PNG 失败：$reason"
+                    )
+                }
             }
         }
     }
@@ -2676,6 +2926,7 @@ class WorkspaceViewModel(
 
     private fun addAssetAndRelayout(newAsset: EyeAsset) {
         _uiState.update { state ->
+            pushUndoSnapshot(state)
             val newAssets = state.assets + newAsset
             // Always fill whole page by default unless user explicitly chooses manual counts
             val effectiveStrategy = if (state.hasManualFillStrategyOverride) {
@@ -2691,7 +2942,9 @@ class WorkspaceViewModel(
                 config = effectiveCfg,
                 selectedAssetId = newAsset.id,
                 plan = newPlan,
-                showcasePlan = newShowcase
+                showcasePlan = newShowcase,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
             )
         }
     }

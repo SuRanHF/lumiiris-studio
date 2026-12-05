@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -125,6 +127,26 @@ fun WorkspaceScreen(
             title = "璃瞳 · LumiIris",
             subtitle = "${state.config.workMode.displayName} · ${state.plan.statistics.totalActiveItems}颗 / ${state.plan.statistics.pageCount}页",
             actions = {
+                IconButton(
+                    onClick = viewModel::undo,
+                    enabled = state.canUndo
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "撤销",
+                        tint = if (state.canUndo) palette.primary else palette.textSecondary.copy(alpha = 0.35f)
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::redo,
+                    enabled = state.canRedo
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = "重做",
+                        tint = if (state.canRedo) palette.primary else palette.textSecondary.copy(alpha = 0.35f)
+                    )
+                }
                 IconButton(
                     onClick = {
                         viewModel.prepareAssetForTryOn(state.selectedAssetId)
@@ -514,6 +536,17 @@ fun WorkspaceScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (state.plan.pages.size > 1) {
+                    StudioPrimaryButton(
+                        text = "一键导出全部 ${state.plan.pages.size} 页高清 PNG 到相册",
+                        secondary = true,
+                        onClick = {
+                            showExportSheet = false
+                            viewModel.exportAllPagesPngToGallery()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 StudioPrimaryButton(
                     text = "导出多页精确尺寸 PDF (${state.plan.pages.size} 页)",
                     onClick = {
@@ -623,6 +656,9 @@ fun WorkspaceScreen(
             },
             onGenerateColorVariants = { curated, count ->
                 viewModel.generateColorVariants(asset, curated, count)
+            },
+            onGenerateMultiSizes = { sizes, countEach ->
+                viewModel.generateMultiSizeAssets(asset, sizes, countEach)
             },
             onDeleteAsset = {
                 viewModel.removeAsset(asset.id)

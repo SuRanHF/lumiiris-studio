@@ -81,6 +81,8 @@ data class WorkspaceUiState(
     val editingAssetForFission: EyeAsset? = null,
     val hasManualFillStrategyOverride: Boolean = false,
     val layoutPulseNonce: Int = 0,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
     val lastExport: ExportResultFeedback? = null,

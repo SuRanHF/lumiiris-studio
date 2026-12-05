@@ -659,6 +659,38 @@ fun InteractiveSheetCanvas(
                 }
             }
 
+            if (config.guides.calibrationRulerEnabled && page.widthMm >= 52f && config.margins.top >= 3f) {
+                val startMm = min(config.margins.left.coerceAtLeast(2f), (page.widthMm - 56f).coerceAtLeast(2f))
+                val baseY = originY + (config.margins.top * 0.68f).coerceAtLeast(2.4f) * pxPerMm
+                val startX = originX + startMm * pxPerMm
+                val endX = originX + (startMm + 50f) * pxPerMm
+                val rulerColor = Color(0xCC2D3444)
+                val strokePx = max(0.8f, 0.22f * pxPerMm)
+                drawLine(rulerColor, Offset(startX, baseY), Offset(endX, baseY), strokeWidth = strokePx)
+                drawIntoCanvas { canvas ->
+                    val rTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xDD2D3444.toInt()
+                        textSize = max(6f, min(2.0f * pxPerMm, config.margins.top * 0.34f * pxPerMm))
+                        textAlign = android.graphics.Paint.Align.CENTER
+                    }
+                    for (mm in 0..50) {
+                        val x = originX + (startMm + mm) * pxPerMm
+                        val tickH = when {
+                            mm % 10 == 0 -> min(2.0f, config.margins.top * 0.32f) * pxPerMm
+                            mm % 5 == 0 -> min(1.4f, config.margins.top * 0.23f) * pxPerMm
+                            else -> min(0.8f, config.margins.top * 0.14f) * pxPerMm
+                        }
+                        canvas.nativeCanvas.drawLine(x, baseY - tickH, x, baseY, tickPaint)
+                        if (mm % 10 == 0) {
+                            val lbl = if (mm == 50) "50mm 校验尺" else "$mm"
+                            rTextPaint.textAlign = if (mm == 50) android.graphics.Paint.Align.LEFT else android.graphics.Paint.Align.CENTER
+                            val lx = if (mm == 50) x + 1.2f * pxPerMm else x
+                            canvas.nativeCanvas.drawText(lbl, lx, baseY + rTextPaint.textSize * 0.95f, rTextPaint)
+                        }
+                    }
+                }
+            }
+
             if (config.guides.colorCalibrationBarEnabled) {
                 val swW = 5.2f * pxPerMm
                 val swH = 3.5f * pxPerMm

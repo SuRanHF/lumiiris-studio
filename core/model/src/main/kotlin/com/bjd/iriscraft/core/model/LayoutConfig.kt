@@ -65,6 +65,7 @@ data class PrintGuidesConfig(
     val labelEnabled: Boolean = true,
     val labelFontSizePt: Float = 6.5f,
     val colorCalibrationBarEnabled: Boolean = true,
+    val calibrationRulerEnabled: Boolean = false,
     val applyShowcaseWatermark: Boolean = false
 )
 

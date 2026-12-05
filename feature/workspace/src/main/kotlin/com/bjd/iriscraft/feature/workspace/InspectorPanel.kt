@@ -377,6 +377,14 @@ fun InspectorPanel(
                         }
                     )
                     StudioSwitchRow(
+                        title = "50mm 实寸防缩印校验尺",
+                        subtitle = "印在页眉留白处，方便实测打印店是否按 100% 原比例输出",
+                        checked = config.guides.calibrationRulerEnabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(guides = it.guides.copy(calibrationRulerEnabled = en)) }
+                        }
+                    )
+                    StudioSwitchRow(
                         title = "打印图叠加防盗水印",
                         subtitle = "复用色卡页的水印文本 / Logo / 密度设置",
                         checked = config.guides.applyShowcaseWatermark,

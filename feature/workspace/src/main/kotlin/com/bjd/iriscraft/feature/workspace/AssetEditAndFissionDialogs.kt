@@ -44,15 +44,18 @@ fun AssetDetailAndFissionDialog(
     onDismiss: () -> Unit,
     onApplyAssetEdit: (EyeAsset) -> Unit,
     onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit,
+    onGenerateMultiSizes: (sizesMm: List<Float>, countPerSize: Int) -> Unit = { _, _ -> },
     onDeleteAsset: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalStudioPalette.current
-    var tab by remember { mutableIntStateOf(0) } // 0=尺寸调色预处理, 1=一稿多色裂变
+    var tab by remember { mutableIntStateOf(0) } // 0=尺寸调色预处理, 1=一稿多色裂变, 2=同款多尺寸混排
 
     var edited by remember(asset) { mutableStateOf(asset) }
     var useCurated by remember { mutableStateOf(true) }
     var fissionCount by remember { mutableIntStateOf(6) }
+    var selectedMultiSizes by remember { mutableStateOf(setOf(10f, 12f, 14f, 16f)) }
+    var multiSizeCountEach by remember { mutableIntStateOf(2) }
 
     val overlays = remember(context) { HighlightOverlayProvider.listAll(context) }
 
@@ -70,9 +73,15 @@ fun AssetDetailAndFissionDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 StudioSegmentedSelector(
-                    options = listOf(0, 1),
+                    options = listOf(0, 1, 2),
                     selected = tab,
-                    labelOf = { if (it == 0) "尺寸与修图" else "一稿多色裂变" },
+                    labelOf = {
+                        when (it) {
+                            0 -> "尺寸与修图"
+                            1 -> "多色裂变"
+                            else -> "同款多尺寸"
+                        }
+                    },
                     onSelect = { tab = it }
                 )
 
@@ -239,7 +248,7 @@ fun AssetDetailAndFissionDialog(
                             edited = edited.copy(colorAdjustment = edited.colorAdjustment.copy(brightness = it))
                         }
                     )
-                } else {
+                } else if (tab == 1) {
                     Text(
                         "基于当前眼珠花纹，一键裂变生成多组不同配色的衍生眼珠并自动排进画布，适合快速打样整盘多色眼！",
                         fontSize = 13.sp,
@@ -258,19 +267,56 @@ fun AssetDetailAndFissionDialog(
                         valueRange = 2f..if (useCurated) 8f else 12f,
                         onValueChange = { fissionCount = it.toInt() }
                     )
+                } else {
+                    Text(
+                        "挑选多个尺寸一次生成多组同款眼珠，自动切换为「指定数量混排」，方便娃娘试色对比大小！",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary
+                    )
+                    Text(BjdEyePresets.SECTION_LABEL, fontSize = 12.sp, color = palette.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        BjdEyePresets.all.forEach { preset ->
+                            val isSelected = preset.diameterMm in selectedMultiSizes
+                            StudioChip(
+                                label = preset.label,
+                                selected = isSelected,
+                                onClick = {
+                                    selectedMultiSizes = if (isSelected) {
+                                        if (selectedMultiSizes.size > 1) selectedMultiSizes - preset.diameterMm else selectedMultiSizes
+                                    } else {
+                                        selectedMultiSizes + preset.diameterMm
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    StudioSliderRow(
+                        label = "每个尺寸数量",
+                        valueText = "$multiSizeCountEach 组（按当前单颗/成对模式）",
+                        value = multiSizeCountEach.toFloat(),
+                        valueRange = 1f..20f,
+                        onValueChange = { multiSizeCountEach = it.toInt().coerceIn(1, 20) }
+                    )
                 }
             }
         },
         confirmButton = {
-            if (tab == 0) {
-                StudioPrimaryButton(
+            when (tab) {
+                0 -> StudioPrimaryButton(
                     text = "应用参数",
                     onClick = { onApplyAssetEdit(edited) }
                 )
-            } else {
-                StudioPrimaryButton(
+                1 -> StudioPrimaryButton(
                     text = "一键生成并加入排版",
                     onClick = { onGenerateColorVariants(useCurated, fissionCount) }
+                )
+                else -> StudioPrimaryButton(
+                    text = "按 ${selectedMultiSizes.size} 种尺寸混排",
+                    enabled = selectedMultiSizes.isNotEmpty(),
+                    onClick = { onGenerateMultiSizes(selectedMultiSizes.sorted(), multiSizeCountEach) }
                 )
             }
         },
