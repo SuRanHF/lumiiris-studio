@@ -24,10 +24,15 @@ data class PlacedEyeItem(
     val label: String = "",
     val manualOffsetXMm: Float = 0f,
     val manualOffsetYMm: Float = 0f,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val stemPrintedWidthMm: Float = 0f,
+    val stemPrintedHeightMm: Float = 0f,
+    val printedBaseDiameterMm: Float = 0f
 ) {
     val effectiveCenterXMm: Float get() = centerXMm + manualOffsetXMm
     val effectiveCenterYMm: Float get() = centerYMm + manualOffsetYMm
+    val effectiveStemPrintedWidthMm: Float get() = if (stemPrintedWidthMm > 0f) stemPrintedWidthMm else printedWidthMm
+    val effectiveStemPrintedHeightMm: Float get() = if (stemPrintedHeightMm > 0f) stemPrintedHeightMm else printedHeightMm
 }
 
 @Serializable

@@ -79,10 +79,44 @@ data class EyeAsset(
     val colorAdjustment: ColorAdjustment = ColorAdjustment(),
     val whiteBgRemoval: WhiteBgRemovalConfig = WhiteBgRemovalConfig(),
     val circularCrop: Boolean = false,
-    val overlay: OverlayConfig = OverlayConfig()
+    val overlay: OverlayConfig = OverlayConfig(),
+    val sourceDpi: Float = 0f,
+    val importGroupId: String? = null,
+    val importGroupName: String? = null,
+    val enabled: Boolean = true,
+    val layoutWeight: Float = 1.0f,
+    val eyeBaseEnabledOverride: Boolean? = null,
+    val eyeBaseDiameterMmOverride: Float? = null
 ) {
     val isPairedAsset: Boolean
         get() = !pairedRightBitmapPath.isNullOrBlank()
+
+    val effectiveImportGroupId: String
+        get() = when {
+            !importGroupId.isNullOrBlank() -> importGroupId
+            !psdGroupId.isNullOrBlank() -> "psd_$psdGroupId"
+            else -> "igrp_default"
+        }
+
+    val effectiveImportGroupName: String
+        get() = importGroupName?.takeIf { it.isNotBlank() } ?: "默认素材组"
+
+    val effectiveLayoutWeight: Float
+        get() = layoutWeight.coerceIn(0.5f, 5.0f)
+
+    val originalPhysicalHeightMm: Float
+        get() {
+            val effDpi = if (sourceDpi > 1f) sourceDpi.toDouble() else 300.0
+            val rawH = (originalHeightPx.coerceAtLeast(1) * 25.4 / effDpi).toFloat() *
+                verticalContentRatio.coerceIn(0.25f, 1.0f)
+            return rawH.coerceIn(1f, 200f)
+        }
+
+    fun isEyeBaseActive(globalBase: EyeBaseConfig): Boolean =
+        eyeBaseEnabledOverride ?: globalBase.enabled
+
+    fun effectiveEyeBaseDiameterMm(globalBase: EyeBaseConfig): Float =
+        (eyeBaseDiameterMmOverride ?: globalBase.defaultDiameterMm).coerceIn(2f, 200f)
 
     fun bitmapPathFor(isRightEyeInPair: Boolean): String =
         if (isRightEyeInPair && !pairedRightBitmapPath.isNullOrBlank()) pairedRightBitmapPath else localBitmapPath
@@ -109,6 +143,34 @@ object EyeMetrics {
         }
         return asset.copy(
             nominalDiameterMm = safeMm,
+            targetWidthMm = canvasW,
+            targetHeightMm = canvasH
+        )
+    }
+
+    /**
+     * Restores an asset's 1:1 physical print size from its embedded physical DPI (pHYs / JFIF / PSD 0x03ED),
+     * falling back to 300 DPI when no embedded DPI metadata is available.
+     */
+    fun applyOriginalPhysicalSize(
+        asset: EyeAsset,
+        ppiX: Double = 0.0,
+        ppiY: Double = 0.0
+    ): EyeAsset {
+        val effX = when {
+            ppiX > 1.0 -> ppiX
+            asset.sourceDpi > 1f -> asset.sourceDpi.toDouble()
+            else -> 300.0
+        }
+        val effY = if (ppiY > 1.0) ppiY else effX
+        val canvasW = (asset.originalWidthPx.coerceAtLeast(1) * 25.4 / effX).toFloat().coerceIn(1f, 300f)
+        val canvasH = (asset.originalHeightPx.coerceAtLeast(1) * 25.4 / effY).toFloat().coerceIn(1f, 300f)
+        val ratio = asset.verticalContentRatio.coerceIn(0.25f, 1.0f)
+        val nominalMm = (canvasH * ratio).coerceIn(1f, 200f)
+        val roundedDpi = (kotlin.math.round(effY * 100.0) / 100.0).toFloat()
+        return asset.copy(
+            sourceDpi = roundedDpi,
+            nominalDiameterMm = nominalMm,
             targetWidthMm = canvasW,
             targetHeightMm = canvasH
         )

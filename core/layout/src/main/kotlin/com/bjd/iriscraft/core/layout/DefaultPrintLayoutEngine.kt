@@ -8,23 +8,38 @@ import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MarginAlignmentMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.PlacedEyeItem
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.sqrt
 
 /**
  * Deterministic 2D millimeter layout engine supporting:
  * - Grid & Honeycomb staggered packing
  * - Single & Left/Right Pair grouping
+ * - Concentric eye base outer footprint & inner stem sizing (PC v1.2.6 parity)
+ * - Margin alignment (DISTRIBUTE_TO_MARGINS / ANCHOR_TOP_LEFT / CENTER_COMPACT) & safe spacing guard
+ * - Weighted proportional slot & row allocation (Hamilton largest-remainder + balanced interleaving)
  * - Single-asset sheet fill & Mixed-size multi-asset batch packing
  * - Optical glass/resin magnification compensation
  * - Auto multi-page spillover or overflow reporting
  * - Post-layout manual nudge / delete / replace
  */
 class DefaultPrintLayoutEngine : PrintLayoutEngine {
+
+    private data class PrintedFootprint(
+        val outerW: Float,
+        val outerH: Float,
+        val stemW: Float,
+        val stemH: Float,
+        val baseD: Float
+    )
 
     private data class UnitSpec(
         val asset: EyeAsset,
@@ -50,21 +65,154 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val rowSpanH: Float
     )
 
+    private fun computePrintedFootprint(
+        asset: EyeAsset,
+        config: LayoutConfig,
+        scale: Float
+    ): PrintedFootprint {
+        val stemW = (asset.targetWidthMm * scale).coerceAtLeast(2f)
+        val stemH = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+        if (!asset.isEyeBaseActive(config.eyeBase)) {
+            return PrintedFootprint(stemW, stemH, stemW, stemH, 0f)
+        }
+        val baseD = (asset.effectiveEyeBaseDiameterMm(config.eyeBase) * scale).coerceAtLeast(2f)
+        return PrintedFootprint(
+            outerW = max(stemW, baseD),
+            outerH = max(stemH, baseD),
+            stemW = stemW,
+            stemH = stemH,
+            baseD = baseD
+        )
+    }
+
+    internal companion object {
+        /**
+         * Hamilton largest-remainder proportional slot allocation with a guaranteed floor of 1
+         * per enabled item whenever [totalSlots] >= [weights].size.
+         */
+        internal fun allocateWeightedCounts(totalSlots: Int, weights: List<Float>): IntArray {
+            val n = weights.size
+            if (n == 0 || totalSlots <= 0) return IntArray(n)
+            val safeW = DoubleArray(n) { weights[it].coerceIn(0.5f, 5.0f).toDouble() }
+            if (totalSlots <= n) {
+                val out = IntArray(n)
+                val order = (0 until n).sortedWith(compareByDescending<Int> { safeW[it] }.thenBy { it })
+                for (k in 0 until totalSlots) {
+                    out[order[k]] = 1
+                }
+                return out
+            }
+
+            val sumW = safeW.sum().coerceAtLeast(1e-6)
+            val exact = DoubleArray(n) { totalSlots * safeW[it] / sumW }
+            val counts = IntArray(n) { max(1, floor(exact[it]).toInt()) }
+            var assigned = counts.sum()
+
+            while (assigned > totalSlots) {
+                var dropIdx = -1
+                var minLoss = Double.POSITIVE_INFINITY
+                for (i in 0 until n) {
+                    if (counts[i] <= 1) continue
+                    val loss = exact[i] - (counts[i] - 1)
+                    if (loss < minLoss - 1e-9) {
+                        minLoss = loss
+                        dropIdx = i
+                    }
+                }
+                if (dropIdx < 0) break
+                counts[dropIdx]--
+                assigned--
+            }
+
+            while (assigned < totalSlots) {
+                var bestIdx = 0
+                var bestRem = Double.NEGATIVE_INFINITY
+                for (i in 0 until n) {
+                    val rem = exact[i] - counts[i]
+                    if (rem > bestRem + 1e-9 ||
+                        (abs(rem - bestRem) <= 1e-9 && safeW[i] > safeW[bestIdx] + 1e-9)
+                    ) {
+                        bestRem = rem
+                        bestIdx = i
+                    }
+                }
+                counts[bestIdx]++
+                assigned++
+            }
+            return counts
+        }
+
+        /**
+         * Generates a smoothly interleaved sequence of asset indices matching exact [counts].
+         * When all counts are equal, reproduces standard round-robin `0, 1, ..., n-1, 0, ...`.
+         */
+        internal fun buildWeightedInterleavedOrder(counts: IntArray): IntArray {
+            val n = counts.size
+            val total = counts.sum()
+            if (n == 0 || total <= 0) return IntArray(0)
+            val out = IntArray(total)
+            val placed = IntArray(n)
+            val deficit = DoubleArray(n)
+            val totalD = total.toDouble()
+            for (step in 0 until total) {
+                var best = -1
+                var bestScore = Double.NEGATIVE_INFINITY
+                for (i in 0 until n) {
+                    if (placed[i] >= counts[i]) continue
+                    deficit[i] += counts[i].toDouble()
+                    if (deficit[i] > bestScore + 1e-9) {
+                        bestScore = deficit[i]
+                        best = i
+                    }
+                }
+                if (best < 0) break
+                out[step] = best
+                placed[best]++
+                deficit[best] -= totalD
+            }
+            return out
+        }
+
+        internal fun buildContiguousBlockOrder(counts: IntArray): IntArray {
+            val total = counts.sum()
+            if (total <= 0) return IntArray(0)
+            val out = IntArray(total)
+            var idx = 0
+            for (assetIdx in counts.indices) {
+                repeat(counts[assetIdx]) {
+                    if (idx < total) out[idx++] = assetIdx
+                }
+            }
+            return out
+        }
+    }
+
     private fun computeGridGeometry(
         printedW: Float,
         printedH: Float,
         config: LayoutConfig,
         minX: Float,
         usableW: Float,
-        labelExtraH: Float
+        labelExtraH: Float,
+        allowDistributeX: Boolean = true
     ): GridGeometry {
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
         val isPair = config.unitMode == LayoutUnitMode.PAIR
-        val unitW = if (isPair) printedW * 2f + config.pairInnerGapMm else printedW
-        val stepX = unitW + config.horizontalGapMm
-        val cols = (((usableW + config.horizontalGapMm + 0.01f) / stepX).toInt()).coerceAtLeast(1)
-        val evenSpanW = (cols - 1) * stepX + unitW
+        val unitW = if (isPair) printedW * 2f + effPairGap else printedW
+        val baseStepX = unitW + effHGap
+        val cols = (((usableW + effHGap + 0.01f) / baseStepX).toInt()).coerceAtLeast(1)
+        val baseEvenSpanW = (cols - 1) * baseStepX + unitW
 
         val isHoneycomb = config.arrangementMode == ArrangementMode.HONEYCOMB
+        val distributeX = allowDistributeX && !isHoneycomb &&
+            config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS &&
+            cols >= 2 && (usableW - baseEvenSpanW) > 0.05f
+        val stepX = if (distributeX) {
+            (usableW - unitW) / (cols - 1).toFloat()
+        } else baseStepX
+        val evenSpanW = (cols - 1) * stepX + unitW
+
         val stagger = if (isHoneycomb) stepX * 0.5f else 0f
         val oddFitsAllCols = isHoneycomb && (evenSpanW + stagger <= usableW + 0.01f)
         val oddCols = when {
@@ -73,18 +221,20 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             else -> (cols - 1).coerceAtLeast(1)
         }
 
-        // Center columns symmetrically so neither left/right margin looks lopsided
         val evenStartX: Float
         val oddStartX: Float
-        if (!isHoneycomb) {
-            evenStartX = minX + (usableW - evenSpanW) * 0.5f
+        if (config.marginAlignment == MarginAlignmentMode.ANCHOR_TOP_LEFT) {
+            evenStartX = minX
+            oddStartX = if (isHoneycomb && (oddFitsAllCols || oddCols < cols)) minX + stagger else minX
+        } else if (!isHoneycomb) {
+            evenStartX = minX + ((usableW - evenSpanW) * 0.5f).coerceAtLeast(0f)
             oddStartX = evenStartX
         } else if (oddFitsAllCols) {
             val envelopeW = evenSpanW + stagger
-            evenStartX = minX + (usableW - envelopeW) * 0.5f
+            evenStartX = minX + ((usableW - envelopeW) * 0.5f).coerceAtLeast(0f)
             oddStartX = evenStartX + stagger
         } else {
-            evenStartX = minX + (usableW - evenSpanW) * 0.5f
+            evenStartX = minX + ((usableW - evenSpanW) * 0.5f).coerceAtLeast(0f)
             oddStartX = if (oddCols < cols) evenStartX + stagger else evenStartX
         }
 
@@ -134,10 +284,11 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         config: LayoutConfig,
         primaryAssetId: String?
     ): LayoutPlan {
+        val activeAssets = assets.filter { it.enabled }
         val paperW = config.effectivePaperWidthMm.coerceAtLeast(20f)
         val paperH = config.effectivePaperHeightMm.coerceAtLeast(20f)
 
-        if (assets.isEmpty()) {
+        if (activeAssets.isEmpty()) {
             return LayoutPlan(
                 pages = listOf(LayoutPage(0, paperW, paperH, emptyList())),
                 statistics = LayoutStatistics()
@@ -147,24 +298,33 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val scale = config.opticalCompensation.effectiveScale()
         val labelExtraH = if (config.guides.labelEnabled) 3.2f else 0f
 
-        val minX = config.margins.left.coerceAtLeast(0f)
-        val minY = config.margins.top.coerceAtLeast(0f)
-        val maxX = (paperW - config.margins.right.coerceAtLeast(0f)).coerceAtLeast(minX + 5f)
-        val maxY = (paperH - config.margins.bottom.coerceAtLeast(0f)).coerceAtLeast(minY + 5f)
-        val usableW = maxX - minX
-        val usableH = maxY - minY
+        val rawMinX = config.effectiveMarginMm(config.margins.left)
+        val rawMinY = config.effectiveMarginMm(config.margins.top)
+        val rawMaxX = (paperW - config.effectiveMarginMm(config.margins.right)).coerceAtLeast(rawMinX + 5f)
+        val rawMaxY = (paperH - config.effectiveMarginMm(config.margins.bottom)).coerceAtLeast(rawMinY + 5f)
+        val rawUsableW = rawMaxX - rawMinX
+        val rawUsableH = rawMaxY - rawMinY
+
+        val bleedPad = config.guides.bleedMm.coerceAtLeast(0f)
+        val applyBleedInset = bleedPad > 0f && rawUsableW > bleedPad * 2f + 5f && rawUsableH > bleedPad * 2f + 5f
+        val minX = rawMinX + if (applyBleedInset) bleedPad else 0f
+        val minY = rawMinY + if (applyBleedInset) bleedPad else 0f
+        val maxX = rawMaxX - if (applyBleedInset) bleedPad else 0f
+        val maxY = rawMaxY - if (applyBleedInset) bleedPad else 0f
+        val usableW = (maxX - minX).coerceAtLeast(5f)
+        val usableH = (maxY - minY).coerceAtLeast(5f)
 
         return when (config.fillStrategy) {
             FillStrategy.AUTO_FILL_SINGLE -> {
-                if (assets.size <= 1) {
-                    val primary = assets.firstOrNull { it.id == primaryAssetId } ?: assets.first()
+                if (activeAssets.size <= 1) {
+                    val primary = activeAssets.firstOrNull { it.id == primaryAssetId } ?: activeAssets.first()
                     layoutSingleFill(primary, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
                 } else {
-                    layoutAutoFillMulti(assets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+                    layoutAutoFillMulti(activeAssets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
                 }
             }
             FillStrategy.MIXED_BATCH -> {
-                layoutMixedBatch(assets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
+                layoutMixedBatch(activeAssets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
             }
         }
     }
@@ -183,15 +343,16 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         usableW: Float,
         usableH: Float
     ): LayoutPlan {
-        val printedW = (asset.targetWidthMm * scale).coerceAtLeast(2f)
-        val printedH = (asset.targetHeightMm * scale).coerceAtLeast(2f)
+        val fp = computePrintedFootprint(asset, config, scale)
         val items = layoutUniformSheet(
             assets = listOf(asset),
-            printedW = printedW,
-            printedH = printedH,
+            printedW = fp.outerW,
+            printedH = fp.outerH,
             config = config,
             minX = minX,
             minY = minY,
+            maxX = maxX,
+            maxY = maxY,
             usableW = usableW,
             usableH = usableH,
             labelExtraH = labelExtraH
@@ -205,6 +366,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
     private fun designGroupKey(asset: EyeAsset): String = when {
         !asset.psdGroupId.isNullOrBlank() -> "grp:${asset.psdGroupId}"
+        !asset.importGroupId.isNullOrBlank() -> "imp:${asset.importGroupId}"
         !asset.psdSourcePath.isNullOrBlank() -> "psd:${asset.psdSourcePath}"
         else -> "manual"
     }
@@ -221,27 +383,29 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         config: LayoutConfig,
         minX: Float,
         minY: Float,
+        maxX: Float,
+        maxY: Float,
         usableW: Float,
         usableH: Float,
         labelExtraH: Float
     ): MutableList<PlacedEyeItem> {
-        val geom = computeGridGeometry(printedW, printedH, config, minX, usableW, labelExtraH)
-        val unitW = geom.unitW
-        val stepX = geom.stepX
-        val items = mutableListOf<PlacedEyeItem>()
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
 
-        if (unitW > usableW + 0.01f || printedH + labelExtraH > usableH + 0.01f) {
+        // Probe compact grid geometry first so column-block aisle calculation sees true slack
+        val compactGeom = computeGridGeometry(
+            printedW = printedW,
+            printedH = printedH,
+            config = config,
+            minX = minX,
+            usableW = usableW,
+            labelExtraH = labelExtraH,
+            allowDistributeX = false
+        )
+        val items = mutableListOf<PlacedEyeItem>()
+        if (compactGeom.unitW > usableW + 0.01f || printedH + labelExtraH > usableH + 0.01f) {
             return items
         }
-
-        val cols = geom.cols
-        val evenSpanW = geom.evenSpanW
-        val isHoneycomb = geom.isHoneycomb
-        val oddCols = geom.oddCols
-        val evenStartX = geom.evenStartX
-        val oddStartX = geom.oddStartX
-        val rowStepY = geom.rowStepY
-        val rowSpanH = geom.rowSpanH
 
         // Group assets by underlying eye design so different eye styles never mix together!
         val designGroups: List<List<EyeAsset>> = run {
@@ -254,28 +418,30 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         if (designGroups.size >= 2) {
             val gCount = designGroups.size
-            val designCorridorGapY = maxOf(8.0f, config.verticalGapMm * 3.0f)
-            var totalRows = 1 + ((usableH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
+            val designCorridorGapY = maxOf(8.0f, effVGap * 3.0f)
+            var totalRows = 1 + ((usableH - compactGeom.rowSpanH + 0.01f) / compactGeom.rowStepY).toInt().coerceAtLeast(0)
             while (totalRows > gCount) {
-                val neededH = (totalRows - 1) * rowStepY + rowSpanH + (gCount - 1) * designCorridorGapY
+                val neededH = (totalRows - 1) * compactGeom.rowStepY + compactGeom.rowSpanH + (gCount - 1) * designCorridorGapY
                 if (neededH <= usableH + 0.01f) break
                 totalRows--
             }
             val effectiveTotalRows = max(gCount, totalRows)
-            val baseRowsPerDesign = effectiveTotalRows / gCount
-            val remRows = effectiveTotalRows % gCount
-            val groupRowCounts = IntArray(gCount) { idx ->
-                baseRowsPerDesign + if (idx < remRows) 1 else 0
+            val groupWeights = designGroups.map { grp ->
+                grp.sumOf { it.effectiveLayoutWeight.toDouble() }.toFloat()
             }
+            val groupRowCounts = allocateWeightedCounts(effectiveTotalRows, groupWeights)
 
-            val totalUsedH = (effectiveTotalRows - 1) * rowStepY + rowSpanH + (gCount - 1) * designCorridorGapY
-            var cursorY = minY + ((usableH - totalUsedH) * 0.5f).coerceAtLeast(0f)
+            val totalUsedH = (effectiveTotalRows - 1) * compactGeom.rowStepY + compactGeom.rowSpanH + (gCount - 1) * designCorridorGapY
+            var cursorY = when (config.marginAlignment) {
+                MarginAlignmentMode.ANCHOR_TOP_LEFT -> minY
+                else -> minY + ((usableH - totalUsedH) * 0.5f).coerceAtLeast(0f)
+            }
             var serial = 1
 
             for (gIdx in 0 until gCount) {
                 val bandRows = groupRowCounts[gIdx].coerceAtLeast(1)
-                if (cursorY + rowSpanH > minY + usableH + 0.01f) break
-                val bandMaxRows = (1 + ((minY + usableH - cursorY - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0))
+                if (cursorY + compactGeom.rowSpanH > minY + usableH + 0.01f) break
+                val bandMaxRows = (1 + ((minY + usableH - cursorY - compactGeom.rowSpanH + 0.01f) / compactGeom.rowStepY).toInt().coerceAtLeast(0))
                     .coerceAtMost(bandRows)
                 if (bandMaxRows <= 0) break
 
@@ -284,87 +450,104 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     groupAssets = designGroups[gIdx],
                     rows = bandMaxRows,
                     startY = cursorY,
-                    cols = cols,
-                    oddCols = oddCols,
-                    evenSpanW = evenSpanW,
-                    evenStartX = evenStartX,
-                    oddStartX = oddStartX,
+                    cols = compactGeom.cols,
+                    oddCols = compactGeom.oddCols,
+                    evenSpanW = compactGeom.evenSpanW,
+                    evenStartX = compactGeom.evenStartX,
+                    oddStartX = compactGeom.oddStartX,
                     minX = minX,
                     usableW = usableW,
-                    stepX = stepX,
-                    rowStepY = rowStepY,
-                    rowSpanH = rowSpanH,
+                    stepX = compactGeom.stepX,
+                    rowStepY = compactGeom.rowStepY,
+                    rowSpanH = compactGeom.rowSpanH,
                     printedW = printedW,
                     printedH = printedH,
-                    isHoneycomb = isHoneycomb,
+                    isHoneycomb = compactGeom.isHoneycomb,
                     config = config,
                     startSerial = serial
                 )
                 serial += placedHeight.first
-                cursorY += (bandMaxRows - 1) * rowStepY + rowSpanH + placedHeight.second + designCorridorGapY
+                cursorY += (bandMaxRows - 1) * compactGeom.rowStepY + compactGeom.rowSpanH + placedHeight.second + designCorridorGapY
             }
+            finalizePageAlignment(items, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
             return items
         }
 
         // Single design family (1+ colorways): use whole printable height edge-to-edge
         val n = assets.size
         val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
+        val weights = assets.map { it.effectiveLayoutWeight }
+        val hasCustomWeights = weights.any { abs(it - weights[0]) > 0.01f }
         val minColAisleExtraMm = 2.2f
-        val desiredColAisleExtraMm = maxOf(5.0f, config.horizontalGapMm * 2.0f)
-        val rawSlackW = usableW - evenSpanW
-        val useColumnBlocks = !isInterleaved && n > 1 && !isHoneycomb && cols >= n && (cols % n == 0) &&
+        val desiredColAisleExtraMm = maxOf(5.0f, effHGap * 2.0f)
+        val rawSlackW = usableW - compactGeom.evenSpanW
+        val wouldUseColBlocks = !isInterleaved && n > 1 && !compactGeom.isHoneycomb &&
+            compactGeom.cols >= n &&
+            (!hasCustomWeights && compactGeom.cols % n == 0) &&
             (rawSlackW >= (n - 1) * minColAisleExtraMm)
-        val extraColGap = if (useColumnBlocks) {
-            minOf(desiredColAisleExtraMm, rawSlackW / (n - 1))
-        } else 0f
-        val adjEvenStartX = if (useColumnBlocks) {
-            val effectiveSpanW = evenSpanW + (n - 1) * extraColGap
-            minX + ((usableW - effectiveSpanW) * 0.5f).coerceAtLeast(0f)
-        } else evenStartX
-        val adjOddStartX = if (useColumnBlocks) adjEvenStartX else oddStartX
 
-        val extraBlockGapY = if (!isInterleaved && n > 1 && !useColumnBlocks) {
-            maxOf(6.5f, config.verticalGapMm * 2.6f)
+        val geom = if (wouldUseColBlocks) compactGeom else computeGridGeometry(
+            printedW = printedW,
+            printedH = printedH,
+            config = config,
+            minX = minX,
+            usableW = usableW,
+            labelExtraH = labelExtraH,
+            allowDistributeX = true
+        )
+
+        val extraBlockGapY = if (!isInterleaved && n > 1 && !wouldUseColBlocks) {
+            maxOf(6.5f, effVGap * 2.6f)
         } else 0f
 
-        var rows = 1 + ((usableH - rowSpanH + 0.01f) / rowStepY).toInt().coerceAtLeast(0)
-        if (!isInterleaved && n > 1 && !useColumnBlocks && extraBlockGapY > 0f) {
+        var rows = 1 + ((usableH - geom.rowSpanH + 0.01f) / geom.rowStepY).toInt().coerceAtLeast(0)
+        if (!isInterleaved && n > 1 && !wouldUseColBlocks && extraBlockGapY > 0f) {
             while (rows > n) {
                 val transitions = minOf(rows, n) - 1
-                val neededH = (rows - 1) * rowStepY + rowSpanH + transitions * extraBlockGapY
+                val neededH = (rows - 1) * geom.rowStepY + geom.rowSpanH + transitions * extraBlockGapY
                 if (neededH <= usableH + 0.01f) break
                 rows--
             }
         }
 
-        val bandInfo = fillDesignBandRows(
+        val distributeY = !geom.isHoneycomb &&
+            (n <= 1 || isInterleaved || wouldUseColBlocks) &&
+            config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS &&
+            rows >= 2
+        val effectiveRowStepY = if (distributeY) {
+            max(geom.rowStepY, (usableH - geom.rowSpanH) / (rows - 1).toFloat())
+        } else geom.rowStepY
+
+        fillDesignBandRows(
             target = items,
             groupAssets = assets,
             rows = rows,
-            startY = minY, // temporary; vertically centered below when single family
-            cols = cols,
-            oddCols = oddCols,
-            evenSpanW = evenSpanW,
-            evenStartX = adjEvenStartX,
-            oddStartX = adjOddStartX,
+            startY = minY,
+            cols = geom.cols,
+            oddCols = geom.oddCols,
+            evenSpanW = geom.evenSpanW,
+            evenStartX = geom.evenStartX,
+            oddStartX = geom.oddStartX,
             minX = minX,
             usableW = usableW,
-            stepX = stepX,
-            rowStepY = rowStepY,
-            rowSpanH = rowSpanH,
+            stepX = geom.stepX,
+            rowStepY = effectiveRowStepY,
+            rowSpanH = geom.rowSpanH,
             printedW = printedW,
             printedH = printedH,
-            isHoneycomb = isHoneycomb,
+            isHoneycomb = geom.isHoneycomb,
             config = config,
             startSerial = 1,
             centerVerticallyWithinUsableH = usableH
         )
+        finalizePageAlignment(items, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
         return items
     }
 
     /**
      * Fills a rectangular band of [rows] rows belonging to ONE eye design family [groupAssets].
-     * Respects [MultiColorOrderMode.INTERLEAVED] (红蓝绿 / 黑白紫) vs [MultiColorOrderMode.GROUPED_BLOCKS] (红红红 / 蓝蓝蓝).
+     * Respects [MultiColorOrderMode.INTERLEAVED] (红蓝绿 / 黑白紫) vs [MultiColorOrderMode.GROUPED_BLOCKS] (红红红 / 蓝蓝蓝),
+     * plus proportional per-asset [EyeAsset.layoutWeight] allocation.
      */
     private fun fillDesignBandRows(
         target: MutableList<PlacedEyeItem>,
@@ -391,39 +574,60 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val n = groupAssets.size
         if (n == 0 || rows <= 0) return 0 to 0f
 
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
         val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
+        val weights = groupAssets.map { it.effectiveLayoutWeight }
+        val hasCustomWeights = weights.any { abs(it - weights[0]) > 0.01f }
+
+        val totalSlots = (0 until rows).sumOf { r -> if (isHoneycomb && r % 2 == 1) oddCols else cols }.coerceAtLeast(1)
+
+        // Check whether weighted row allocation actually differentiates weights vs equal weights
+        val weightedRowCounts = if (rows >= n) allocateWeightedCounts(rows, weights) else null
+        val equalRowCounts = if (rows >= n) allocateWeightedCounts(rows, List(n) { 1f }) else null
+        val rowWeightsReflectChange = weightedRowCounts != null && equalRowCounts != null &&
+            !weightedRowCounts.contentEquals(equalRowCounts)
+
         val minColAisleExtraMm = 2.2f
-        val desiredColAisleExtraMm = maxOf(5.0f, config.horizontalGapMm * 2.0f)
+        val desiredColAisleExtraMm = maxOf(5.0f, effHGap * 2.0f)
         val rawSlackW = usableW - evenSpanW
-        val useColumnBlocks = !isInterleaved && n > 1 && !isHoneycomb && cols >= n && (cols % n == 0) &&
-            (rawSlackW >= (n - 1) * minColAisleExtraMm)
+        val weightedColCounts = if (cols >= n) allocateWeightedCounts(cols, weights) else null
+        val equalColCounts = if (cols >= n) allocateWeightedCounts(cols, List(n) { 1f }) else null
+        val colWeightsReflectChange = weightedColCounts != null && equalColCounts != null &&
+            !weightedColCounts.contentEquals(equalColCounts)
+
+        val useColumnBlocks = !isInterleaved && n > 1 && !isHoneycomb && cols >= n &&
+            (rawSlackW >= (n - 1) * minColAisleExtraMm) &&
+            if (!hasCustomWeights) {
+                (cols % n == 0)
+            } else {
+                !rowWeightsReflectChange && colWeightsReflectChange
+            }
+
+        val colToAsset: IntArray? = if (useColumnBlocks) {
+            val cCounts = if (hasCustomWeights) weightedColCounts!! else IntArray(n) { cols / n }
+            buildContiguousBlockOrder(cCounts)
+        } else null
+
         val extraColGap = if (useColumnBlocks) {
             minOf(desiredColAisleExtraMm, rawSlackW / (n - 1))
         } else 0f
         val bandEvenStartX = if (useColumnBlocks) {
             val effectiveSpanW = evenSpanW + (n - 1) * extraColGap
-            minX + ((usableW - effectiveSpanW) * 0.5f).coerceAtLeast(0f)
+            if (config.marginAlignment == MarginAlignmentMode.ANCHOR_TOP_LEFT) minX
+            else minX + ((usableW - effectiveSpanW) * 0.5f).coerceAtLeast(0f)
         } else evenStartX
         val bandOddStartX = if (useColumnBlocks) bandEvenStartX else oddStartX
 
-        val extraSubGapY = if (!isInterleaved && n > 1 && !useColumnBlocks && centerVerticallyWithinUsableH != null) {
-            maxOf(6.5f, config.verticalGapMm * 2.6f)
-        } else 0f
-
-        val colGroupSize = if (useColumnBlocks) cols / n else 1
-        val rowToAsset = if (!isInterleaved && n > 1 && !useColumnBlocks && rows >= n) {
-            val map = IntArray(rows)
-            val baseRows = rows / n
-            val remRows = rows % n
-            var rCursor = 0
-            for (assetIdx in 0 until n) {
-                val span = baseRows + if (assetIdx < remRows) 1 else 0
-                for (k in 0 until span) {
-                    if (rCursor < rows) map[rCursor++] = assetIdx
-                }
-            }
-            map
+        val useRowBlocks = !isInterleaved && n > 1 && !useColumnBlocks && rows >= n &&
+            (!hasCustomWeights || rowWeightsReflectChange)
+        val rowToAsset = if (useRowBlocks) {
+            buildContiguousBlockOrder(weightedRowCounts!!)
         } else null
+
+        val extraSubGapY = if (rowToAsset != null && centerVerticallyWithinUsableH != null) {
+            maxOf(6.5f, effVGap * 2.6f)
+        } else 0f
 
         var blockTransitionsY = 0
         if (rowToAsset != null && extraSubGapY > 0f) {
@@ -433,10 +637,21 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
         val extraTotalSubY = blockTransitionsY * extraSubGapY
         val effectiveStartY = if (centerVerticallyWithinUsableH != null) {
-            val usedTotalH = (rows - 1) * rowStepY + rowSpanH + extraTotalSubY
-            startY + ((centerVerticallyWithinUsableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+            if (config.marginAlignment == MarginAlignmentMode.ANCHOR_TOP_LEFT) {
+                startY
+            } else {
+                val usedTotalH = (rows - 1) * rowStepY + rowSpanH + extraTotalSubY
+                startY + ((centerVerticallyWithinUsableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+            }
         } else startY
-        val totalSlots = rows * cols
+
+        // Precompute exact slot-level order for interleaved OR fine-grained weighted fallback
+        val slotOrder: IntArray? = when {
+            n <= 1 -> null
+            isInterleaved -> buildWeightedInterleavedOrder(allocateWeightedCounts(totalSlots, weights))
+            colToAsset != null || rowToAsset != null -> null
+            else -> buildContiguousBlockOrder(allocateWeightedCounts(totalSlots, weights))
+        }
 
         var counter = 0
         var accumulatedExtraY = 0f
@@ -451,15 +666,15 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val rowCols = if (isOddStaggered) oddCols else cols
             var x = if (isOddStaggered) bandOddStartX else bandEvenStartX
             for (c in 0 until rowCols) {
-                if (useColumnBlocks && c > 0 && (c / colGroupSize) != ((c - 1) / colGroupSize)) {
+                if (colToAsset != null && c > 0 && colToAsset[c] != colToAsset[c - 1]) {
                     x += extraColGap
                 }
                 val assetIdx = when {
                     n <= 1 -> 0
-                    isInterleaved -> counter % n
-                    useColumnBlocks -> (c / colGroupSize).coerceIn(0, n - 1)
+                    colToAsset != null -> colToAsset[c.coerceIn(0, colToAsset.lastIndex)]
                     rowToAsset != null -> rowToAsset[rowIndex]
-                    else -> ((counter * n) / totalSlots.coerceAtLeast(1)).coerceIn(0, n - 1)
+                    slotOrder != null -> slotOrder[counter.coerceIn(0, slotOrder.lastIndex)]
+                    else -> ((counter * n) / totalSlots).coerceIn(0, n - 1)
                 }
                 addUnitItems(
                     target = target,
@@ -498,19 +713,21 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         usableW: Float,
         usableH: Float
     ): LayoutPlan {
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
+        val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
         val isPair = config.unitMode == LayoutUnitMode.PAIR
         val specs = assets.map { asset ->
-            val pw = (asset.targetWidthMm * scale).coerceAtLeast(2f)
-            val ph = (asset.targetHeightMm * scale).coerceAtLeast(2f)
-            val uw = if (isPair) pw * 2f + config.pairInnerGapMm else pw
-            Triple(asset, pw, ph) to uw
+            val fp = computePrintedFootprint(asset, config, scale)
+            val uw = if (isPair) fp.outerW * 2f + effPairGap else fp.outerW
+            Triple(asset, fp.outerW, fp.outerH) to uw
         }
 
         val firstW = specs[0].first.second
         val firstH = specs[0].first.third
         val uniformSize = specs.all {
-            kotlin.math.abs(it.first.second - firstW) < 0.05f &&
-                kotlin.math.abs(it.first.third - firstH) < 0.05f
+            abs(it.first.second - firstW) < 0.05f &&
+                abs(it.first.third - firstH) < 0.05f
         }
 
         val groupsByKey = LinkedHashMap<String, MutableList<Pair<Triple<EyeAsset, Float, Float>, Float>>>()
@@ -519,7 +736,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
         val groupEntries = groupsByKey.values.toList()
         val gCount = groupEntries.size
-        val designCorridorGapY = maxOf(8.0f, config.verticalGapMm * 3.0f)
+        val designCorridorGapY = maxOf(8.0f, effVGap * 3.0f)
         val minBandsTotalH = groupEntries.sumOf { grp ->
             (grp.maxOf { it.first.third } + labelExtraH).toDouble()
         }.toFloat() + (gCount - 1).coerceAtLeast(0) * designCorridorGapY
@@ -543,6 +760,8 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 config = config,
                 minX = minX,
                 minY = minY,
+                maxX = maxX,
+                maxY = maxY,
                 usableW = usableW,
                 usableH = usableH,
                 labelExtraH = labelExtraH
@@ -556,13 +775,17 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         if (!uniformSize && canFitCorridorBandsOnSinglePage) {
             val mixedItems = mutableListOf<PlacedEyeItem>()
-            val extraSlackPerGroup = ((usableH - minBandsTotalH).coerceAtLeast(0f)) / gCount.toFloat()
+            val groupWeights = groupEntries.map { grp ->
+                grp.sumOf { it.first.first.effectiveLayoutWeight.toDouble() }.toFloat()
+            }
+            val totalWeight = groupWeights.sum().coerceAtLeast(0.01f)
+            val totalExtraSlack = (usableH - minBandsTotalH).coerceAtLeast(0f)
             var cursorY = minY
             var serial = 1
 
             for ((gIdx, groupSpecs) in groupEntries.withIndex()) {
                 val minGroupH = groupSpecs.maxOf { it.first.third } + labelExtraH
-                val bandBudgetH = minGroupH + extraSlackPerGroup
+                val bandBudgetH = minGroupH + totalExtraSlack * (groupWeights[gIdx] / totalWeight)
                 val availBandH = if (gIdx == gCount - 1) {
                     minY + usableH - cursorY
                 } else {
@@ -573,8 +796,8 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 val gw = groupSpecs[0].first.second
                 val gh = groupSpecs[0].first.third
                 val sameWithinGroup = groupSpecs.all {
-                    kotlin.math.abs(it.first.second - gw) < 0.05f &&
-                        kotlin.math.abs(it.first.third - gh) < 0.05f
+                    abs(it.first.second - gw) < 0.05f &&
+                        abs(it.first.third - gh) < 0.05f
                 }
 
                 if (sameWithinGroup) {
@@ -613,7 +836,9 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     var counter = 0
                     val isInterleavedGroup = config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
                     val seqList = if (isInterleavedGroup) {
-                        generateSequence(0) { it + 1 }.take(400).map { groupSpecs[it % groupSpecs.size] }.toList()
+                        val wList = groupSpecs.map { it.first.first.effectiveLayoutWeight }
+                        val order = buildWeightedInterleavedOrder(allocateWeightedCounts(400, wList))
+                        order.map { groupSpecs[it] }
                     } else {
                         groupSpecs
                     }
@@ -621,13 +846,13 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                         val (asset, pw, ph) = triple
                         if (unitW > usableW + 0.01f || ph + labelExtraH > availBandH + 0.01f) continue
                         if (rowX + unitW > maxX + 0.01f) {
-                            rowY += rowMaxH + config.verticalGapMm + labelExtraH
+                            rowY += rowMaxH + effVGap + labelExtraH
                             rowMaxH = 0f
                             rowX = minX
                         }
                         if (rowY + ph + labelExtraH > blockMaxY + 0.01f) break
                         addUnitItems(mixedItems, asset, 0, rowX, rowY, pw, ph, config, serial++)
-                        rowX += unitW + config.horizontalGapMm
+                        rowX += unitW + effHGap
                         rowMaxH = max(rowMaxH, ph)
                         counter++
                     }
@@ -636,6 +861,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     }
                 }
             }
+            finalizePageAlignment(mixedItems, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
             val page = LayoutPage(0, paperW, paperH, mixedItems)
             return LayoutPlan(
                 pages = listOf(page),
@@ -671,6 +897,8 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         usableW: Float,
         usableH: Float
     ): LayoutPlan {
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
         val validSpecs = specs.filter { (t, uw) ->
             uw <= usableW + 0.01f && t.third + labelExtraH <= usableH + 0.01f
         }
@@ -692,12 +920,22 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val geom = computeGridGeometry(maxW, maxH, config, minX, usableW, labelExtraH)
             val rowsPerPage = (1 + ((usableH - geom.rowSpanH + 0.01f) / geom.rowStepY).toInt().coerceAtLeast(0))
                 .coerceAtLeast(1)
-            val usedTotalH = (rowsPerPage - 1) * geom.rowStepY + geom.rowSpanH
-            val startY = minY + ((usableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+            val effectiveRowStepY = if (!geom.isHoneycomb &&
+                config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS &&
+                rowsPerPage >= 2
+            ) {
+                max(geom.rowStepY, (usableH - geom.rowSpanH) / (rowsPerPage - 1).toFloat())
+            } else geom.rowStepY
+            val usedTotalH = (rowsPerPage - 1) * effectiveRowStepY + geom.rowSpanH
+            val startY = if (config.marginAlignment == MarginAlignmentMode.ANCHOR_TOP_LEFT) {
+                minY
+            } else {
+                minY + ((usableH - usedTotalH) * 0.5f).coerceAtLeast(0f)
+            }
 
             val pageSlots = ArrayList<Pair<Float, Float>>()
             for (rowIndex in 0 until rowsPerPage) {
-                val y = startY + rowIndex * geom.rowStepY
+                val y = startY + rowIndex * effectiveRowStepY
                 val isOddStaggered = geom.isHoneycomb && rowIndex % 2 == 1
                 val rowCols = if (isOddStaggered) geom.oddCols else geom.cols
                 var x = if (isOddStaggered) geom.oddStartX else geom.evenStartX
@@ -709,11 +947,14 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val slotsPerPage = pageSlots.size.coerceAtLeast(1)
             val n = validSpecs.size
             val expandedSpecs = if (n <= slotsPerPage) {
-                if (config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED) {
-                    List(slotsPerPage) { idx -> validSpecs[idx % n] }
+                val weights = validSpecs.map { it.first.first.effectiveLayoutWeight }
+                val counts = allocateWeightedCounts(slotsPerPage, weights)
+                val order = if (config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED) {
+                    buildWeightedInterleavedOrder(counts)
                 } else {
-                    List(slotsPerPage) { idx -> validSpecs[((idx * n) / slotsPerPage).coerceIn(0, n - 1)] }
+                    buildContiguousBlockOrder(counts)
                 }
+                order.map { validSpecs[it] }
             } else {
                 validSpecs
             }
@@ -740,6 +981,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     val itemY = slotY + (maxH - ph) * 0.5f
                     addUnitItems(pageItems, asset, pageIdx, itemX, itemY, pw, ph, config, serial++)
                 }
+                finalizePageAlignment(pageItems, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
                 pages.add(LayoutPage(pageIdx, paperW, paperH, pageItems))
                 pageIdx++
                 offset = end
@@ -762,7 +1004,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             val (triple, unitW) = entry
             val (asset, pw, ph) = triple
             if (cursorX > minX && cursorX + unitW > maxX + 0.01f) {
-                cursorY += rowMaxH + config.verticalGapMm + labelExtraH
+                cursorY += rowMaxH + effVGap + labelExtraH
                 rowMaxH = 0f
                 cursorX = minX
             }
@@ -778,11 +1020,12 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 rowMaxH = 0f
             }
             addUnitItems(pagesItems[pageIndex], asset, pageIndex, cursorX, cursorY, pw, ph, config, serial++)
-            cursorX += unitW + config.horizontalGapMm
+            cursorX += unitW + effHGap
             rowMaxH = max(rowMaxH, ph)
         }
 
         val pages = pagesItems.mapIndexed { idx, list ->
+            finalizePageAlignment(list, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
             LayoutPage(idx, paperW, paperH, list)
         }
         return LayoutPlan(
@@ -805,21 +1048,23 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         usableW: Float,
         usableH: Float
     ): LayoutPlan {
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
+        val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
         val isPair = config.unitMode == LayoutUnitMode.PAIR
         val queue = mutableListOf<UnitSpec>()
         for (asset in assets) {
             val count = asset.desiredCount.coerceAtLeast(0)
             if (count == 0) continue
-            val pw = (asset.targetWidthMm * scale).coerceAtLeast(2f)
-            val ph = (asset.targetHeightMm * scale).coerceAtLeast(2f)
-            val uw = if (isPair) pw * 2f + config.pairInnerGapMm else pw
+            val fp = computePrintedFootprint(asset, config, scale)
+            val uw = if (isPair) fp.outerW * 2f + effPairGap else fp.outerW
             for (i in 1..count) {
                 queue += UnitSpec(
                     asset = asset,
-                    printedW = pw,
-                    printedH = ph,
+                    printedW = fp.outerW,
+                    printedH = fp.outerH,
                     unitW = uw,
-                    unitH = ph,
+                    unitH = fp.outerH,
                     serialLabel = "${asset.code.ifBlank { asset.name }} #$i"
                 )
             }
@@ -844,26 +1089,23 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         var lastUnitInRow: UnitSpec? = null
 
         for ((idx, unit) in sortedQueue.withIndex()) {
-            // Skip items physically larger than usable paper width/height
             if (unit.unitW > usableW + 0.01f || unit.unitH + labelExtraH > usableH + 0.01f) {
                 overflowCount++
                 continue
             }
 
             if (cursorX + unit.unitW > maxX + 0.01f) {
-                // Advance to next row
                 val prev = lastUnitInRow
                 val rowAdvance = if (prev != null && prev.printedW == unit.printedW && prev.printedH == unit.printedH) {
-                    computeRowStepY(prev.printedW, prev.printedH, prev.unitW, (prev.unitW + config.horizontalGapMm) * 0.5f, isPair, config, labelExtraH)
+                    computeRowStepY(prev.printedW, prev.printedH, prev.unitW, (prev.unitW + effHGap) * 0.5f, isPair, config, labelExtraH)
                 } else {
-                    rowMaxH + config.verticalGapMm + labelExtraH
+                    rowMaxH + effVGap + labelExtraH
                 }
                 cursorY += rowAdvance
                 rowIndex++
                 rowMaxH = 0f
                 lastUnitInRow = null
 
-                // Check vertical fit on current page
                 if (cursorY + unit.unitH + labelExtraH > maxY + 0.01f) {
                     if (!config.autoMultiPage) {
                         overflowCount += (sortedQueue.size - idx)
@@ -876,18 +1118,16 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 }
 
                 rowStaggerOffset = if (config.arrangementMode == ArrangementMode.HONEYCOMB && rowIndex % 2 == 1) {
-                    (unit.unitW + config.horizontalGapMm) * 0.5f
+                    (unit.unitW + effHGap) * 0.5f
                 } else {
                     0f
                 }
                 cursorX = minX + rowStaggerOffset
-                // If staggered row leaves no room for even 1 unit, fall back to aligned left edge for this row
                 if (cursorX + unit.unitW > maxX + 0.01f) {
                     cursorX = minX
                 }
             }
 
-            // Check first item vertical fit
             if (cursorY + unit.unitH + labelExtraH > maxY + 0.01f) {
                 if (!config.autoMultiPage) {
                     overflowCount += (sortedQueue.size - idx)
@@ -911,15 +1151,18 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 printedH = unit.printedH,
                 config = config,
                 serial = idx + 1,
-                overrideLabel = "${"%.0f".format(unit.asset.targetWidthMm)}mm ${unit.asset.code}"
+                overrideLabel = formatNominalItemLabel(unit.asset, config)
             )
 
-            cursorX += unit.unitW + config.horizontalGapMm
+            cursorX += unit.unitW + effHGap
             rowMaxH = max(rowMaxH, unit.unitH)
             lastUnitInRow = unit
         }
 
         val pages = pagesItems.mapIndexed { idx, list ->
+            if (config.marginAlignment != MarginAlignmentMode.ANCHOR_TOP_LEFT) {
+                finalizePageAlignment(list, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
+            }
             LayoutPage(idx, paperW, paperH, list)
         }
         return LayoutPlan(
@@ -937,32 +1180,98 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         config: LayoutConfig,
         labelExtraH: Float
     ): Float {
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
+        val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
         if (config.arrangementMode != ArrangementMode.HONEYCOMB) {
-            return printedH + config.verticalGapMm + labelExtraH
+            return printedH + effVGap + labelExtraH
         }
-        if (!isPair && kotlin.math.abs(printedW - printedH) < 0.2f) {
+        if (!isPair && abs(printedW - printedH) < 0.2f) {
             val d = max(printedW, printedH)
-            val minGap = min(config.horizontalGapMm, config.verticalGapMm)
+            val minGap = min(effHGap, effVGap)
             val minCenterDist = d + minGap
-            val halfStepX = (unitW + config.horizontalGapMm) * 0.5f
+            val halfStepX = (unitW + effHGap) * 0.5f
             val dyHex = sqrt(max(0f, minCenterDist * minCenterDist - halfStepX * halfStepX))
             return max(printedH * 0.72f + minGap, dyHex) + labelExtraH
         }
-        // Check safe diagonal circle clearance for staggered pair rows
-        val period = unitW + config.horizontalGapMm
-        val p = printedW + config.pairInnerGapMm
+        val period = unitW + effHGap
+        val p = printedW + effPairGap
         fun distMod(a: Float, b: Float): Float {
-            val raw = kotlin.math.abs(a - b) % period
+            val raw = abs(a - b) % period
             return min(raw, period - raw)
         }
         val dxMin = min(
             min(distMod(staggerX, 0f), distMod(staggerX, p)),
             min(distMod(staggerX + p, 0f), distMod(staggerX + p, p))
         )
-        val minGap = min(config.horizontalGapMm, config.verticalGapMm)
+        val minGap = min(effHGap, effVGap)
         val reqDist = max(printedW, printedH) + minGap
         val dySafe = if (dxMin < reqDist) sqrt(reqDist * reqDist - dxMin * dxMin) else 0f
         return max(dySafe, printedH * 0.85f + minGap) + labelExtraH
+    }
+
+    private fun finalizePageAlignment(
+        items: MutableList<PlacedEyeItem>,
+        minX: Float,
+        maxX: Float,
+        minY: Float,
+        maxY: Float,
+        labelExtraH: Float,
+        alignment: MarginAlignmentMode
+    ) {
+        if (items.isEmpty()) return
+        var leftMin = Float.MAX_VALUE
+        var rightMax = -Float.MAX_VALUE
+        var topMin = Float.MAX_VALUE
+        var bottomVisualMax = -Float.MAX_VALUE
+        for (it in items) {
+            leftMin = min(leftMin, it.centerXMm - it.printedWidthMm * 0.5f)
+            rightMax = max(rightMax, it.centerXMm + it.printedWidthMm * 0.5f)
+            topMin = min(topMin, it.centerYMm - it.printedHeightMm * 0.5f)
+            bottomVisualMax = max(bottomVisualMax, it.centerYMm + it.printedHeightMm * 0.5f + labelExtraH)
+        }
+
+        var dx: Float
+        var dy: Float
+        if (alignment == MarginAlignmentMode.ANCHOR_TOP_LEFT) {
+            dx = minX - leftMin
+            dy = minY - topMin
+        } else {
+            val usableCenterX = (minX + maxX) * 0.5f
+            val usableCenterY = (minY + maxY) * 0.5f
+            val contentCenterX = (leftMin + rightMax) * 0.5f
+            val contentCenterY = (topMin + bottomVisualMax) * 0.5f
+            dx = usableCenterX - contentCenterX
+            dy = usableCenterY - contentCenterY
+        }
+
+        if (leftMin + dx < minX) dx = minX - leftMin
+        if (rightMax + dx > maxX) dx = maxX - rightMax
+        if (topMin + dy < minY) dy = minY - topMin
+        if (bottomVisualMax + dy > maxY) dy = maxY - bottomVisualMax
+
+        if (abs(dx) <= 0.005f && abs(dy) <= 0.005f) return
+        for (i in items.indices) {
+            val it = items[i]
+            items[i] = it.copy(centerXMm = it.centerXMm + dx, centerYMm = it.centerYMm + dy)
+        }
+    }
+
+    private fun formatShortMm(mm: Float): String {
+        val r = round(mm)
+        return if (abs(mm - r) < 0.05f) "${r.toInt()}" else "%.1f".format(mm)
+    }
+
+    private fun formatNominalItemLabel(asset: EyeAsset, config: LayoutConfig): String {
+        val dStr = formatShortMm(asset.nominalDiameterMm)
+        var sizePart = "${dStr}mm"
+        if (asset.isEyeBaseActive(config.eyeBase)) {
+            val baseMm = asset.effectiveEyeBaseDiameterMm(config.eyeBase)
+            if (abs(baseMm - asset.nominalDiameterMm) >= 0.05f) {
+                sizePart = "${dStr}/底${formatShortMm(baseMm)}mm"
+            }
+        }
+        return if (asset.code.isBlank()) sizePart else "$sizePart ${asset.code}"
     }
 
     private fun addUnitItems(
@@ -977,12 +1286,13 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         serial: Int,
         overrideLabel: String? = null
     ) {
-        val dShown = if (kotlin.math.abs(asset.nominalDiameterMm - kotlin.math.round(asset.nominalDiameterMm)) < 0.05f) {
-            "${kotlin.math.round(asset.nominalDiameterMm).toInt()}mm"
-        } else {
-            "${"%.1f".format(asset.nominalDiameterMm)}mm"
-        }
-        val label = overrideLabel ?: "$dShown ${asset.code}"
+        val label = overrideLabel ?: formatNominalItemLabel(asset, config)
+        val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
+        val scale = config.opticalCompensation.effectiveScale()
+        val fp = computePrintedFootprint(asset, config, scale)
+        val outerTargetW = if (fp.baseD > 0f) max(asset.targetWidthMm, asset.effectiveEyeBaseDiameterMm(config.eyeBase)) else asset.targetWidthMm
+        val outerTargetH = if (fp.baseD > 0f) max(asset.targetHeightMm, asset.effectiveEyeBaseDiameterMm(config.eyeBase)) else asset.targetHeightMm
+
         if (config.unitMode == LayoutUnitMode.SINGLE) {
             target += PlacedEyeItem(
                 instanceId = "p${pageIndex}_${asset.id}_$serial",
@@ -994,12 +1304,15 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 centerYMm = y + printedH * 0.5f,
                 printedWidthMm = printedW,
                 printedHeightMm = printedH,
-                targetWidthMm = asset.targetWidthMm,
-                targetHeightMm = asset.targetHeightMm,
+                targetWidthMm = outerTargetW,
+                targetHeightMm = outerTargetH,
                 rotationDeg = asset.rotationDeg,
                 mirrorHorizontal = asset.mirrorHorizontal,
                 irisRatio = asset.irisRatio,
-                label = label
+                label = label,
+                stemPrintedWidthMm = fp.stemW,
+                stemPrintedHeightMm = fp.stemH,
+                printedBaseDiameterMm = fp.baseD
             )
         } else {
             val pairId = "pair_${pageIndex}_${asset.id}_$serial"
@@ -1013,12 +1326,15 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 centerYMm = y + printedH * 0.5f,
                 printedWidthMm = printedW,
                 printedHeightMm = printedH,
-                targetWidthMm = asset.targetWidthMm,
-                targetHeightMm = asset.targetHeightMm,
+                targetWidthMm = outerTargetW,
+                targetHeightMm = outerTargetH,
                 rotationDeg = asset.rotationDeg,
                 mirrorHorizontal = asset.mirrorHorizontal,
                 irisRatio = asset.irisRatio,
-                label = label
+                label = label,
+                stemPrintedWidthMm = fp.stemW,
+                stemPrintedHeightMm = fp.stemH,
+                printedBaseDiameterMm = fp.baseD
             )
             target += PlacedEyeItem(
                 instanceId = "${pairId}_R",
@@ -1026,16 +1342,19 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 pairGroupId = pairId,
                 isRightEyeInPair = true,
                 pageIndex = pageIndex,
-                centerXMm = x + printedW + config.pairInnerGapMm + printedW * 0.5f,
+                centerXMm = x + printedW + effPairGap + printedW * 0.5f,
                 centerYMm = y + printedH * 0.5f,
                 printedWidthMm = printedW,
                 printedHeightMm = printedH,
-                targetWidthMm = asset.targetWidthMm,
-                targetHeightMm = asset.targetHeightMm,
+                targetWidthMm = outerTargetW,
+                targetHeightMm = outerTargetH,
                 rotationDeg = asset.rotationDeg,
                 mirrorHorizontal = if (asset.isPairedAsset) asset.mirrorHorizontal else (asset.mirrorHorizontal xor config.pairRightEyeMirror),
                 irisRatio = asset.irisRatio,
-                label = ""
+                label = "",
+                stemPrintedWidthMm = fp.stemW,
+                stemPrintedHeightMm = fp.stemH,
+                printedBaseDiameterMm = fp.baseD
             )
         }
     }
@@ -1086,24 +1405,31 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         config: LayoutConfig
     ): LayoutPlan {
         val scale = config.opticalCompensation.effectiveScale()
+        val fp = computePrintedFootprint(newAsset, config, scale)
+        val outerTargetW = if (fp.baseD > 0f) max(newAsset.targetWidthMm, newAsset.effectiveEyeBaseDiameterMm(config.eyeBase)) else newAsset.targetWidthMm
+        val outerTargetH = if (fp.baseD > 0f) max(newAsset.targetHeightMm, newAsset.effectiveEyeBaseDiameterMm(config.eyeBase)) else newAsset.targetHeightMm
         val newPages = plan.pages.map { page ->
             page.copy(
                 items = page.items.map { item ->
                     if (item.instanceId == instanceId) {
                         item.copy(
                             assetId = newAsset.id,
-                            printedWidthMm = newAsset.targetWidthMm * scale,
-                            printedHeightMm = newAsset.targetHeightMm * scale,
-                            targetWidthMm = newAsset.targetWidthMm,
-                            targetHeightMm = newAsset.targetHeightMm,
+                            printedWidthMm = fp.outerW,
+                            printedHeightMm = fp.outerH,
+                            targetWidthMm = outerTargetW,
+                            targetHeightMm = outerTargetH,
                             rotationDeg = newAsset.rotationDeg,
                             mirrorHorizontal = if (item.isRightEyeInPair) {
-                                newAsset.mirrorHorizontal xor config.pairRightEyeMirror
+                                if (newAsset.isPairedAsset) newAsset.mirrorHorizontal
+                                else newAsset.mirrorHorizontal xor config.pairRightEyeMirror
                             } else {
                                 newAsset.mirrorHorizontal
                             },
                             irisRatio = newAsset.irisRatio,
-                            label = if (item.label.isNotBlank()) "${"%.0f".format(newAsset.targetWidthMm)}mm ${newAsset.code}" else ""
+                            label = if (item.label.isNotBlank()) formatNominalItemLabel(newAsset, config) else "",
+                            stemPrintedWidthMm = fp.stemW,
+                            stemPrintedHeightMm = fp.stemH,
+                            printedBaseDiameterMm = fp.baseD
                         )
                     } else {
                         item

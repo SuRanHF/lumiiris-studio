@@ -11,10 +11,11 @@ import kotlin.math.roundToInt
 class DefaultShowcaseLayoutEngine : ShowcaseLayoutEngine {
 
     override fun generateShowcase(assets: List<EyeAsset>, config: LayoutConfig): ShowcasePlan {
+        val activeAssets = assets.filter { it.enabled }
         val sc = config.showcaseConfig
         val exportW = sc.exportWidthPx.coerceIn(1200, 6000)
 
-        if (assets.isEmpty()) {
+        if (activeAssets.isEmpty()) {
             return ShowcasePlan(
                 widthPx = exportW,
                 heightPx = (exportW * 1.2f).roundToInt(),
@@ -30,19 +31,29 @@ class DefaultShowcaseLayoutEngine : ShowcaseLayoutEngine {
             ShowcaseTemplateStyle.DETAIL_LONG -> 1
         }
 
-        val rows = ceil(assets.size.toDouble() / cols).toInt().coerceAtLeast(1)
-        val cards = assets.mapIndexed { index, asset ->
+        val rows = ceil(activeAssets.size.toDouble() / cols).toInt().coerceAtLeast(1)
+        val eb = config.eyeBase
+        val cards = activeAssets.mapIndexed { index, asset ->
             val dimMm = asset.nominalDiameterMm
             val dimStr = if (kotlin.math.abs(dimMm - dimMm.roundToInt()) < 0.05f) {
                 "${dimMm.roundToInt()}mm"
             } else {
                 "${"%.1f".format(dimMm)}mm"
             }
+            val fullSizeLabel = if (asset.isEyeBaseActive(eb)) {
+                val baseMm = asset.effectiveEyeBaseDiameterMm(eb)
+                val baseStr = if (kotlin.math.abs(baseMm - baseMm.roundToInt()) < 0.05f) {
+                    "${baseMm.roundToInt()}mm"
+                } else {
+                    "${"%.1f".format(baseMm)}mm"
+                }
+                if (kotlin.math.abs(baseMm - dimMm) >= 0.05f) "$dimStr / 底$baseStr" else dimStr
+            } else dimStr
             ShowcaseCardItem(
                 assetId = asset.id,
                 name = asset.name,
                 code = asset.code.ifBlank { "#${index + 1}" },
-                sizeLabel = dimStr,
+                sizeLabel = fullSizeLabel,
                 col = index % cols,
                 row = index / cols
             )

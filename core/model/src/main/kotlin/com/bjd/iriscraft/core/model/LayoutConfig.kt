@@ -15,6 +15,13 @@ enum class ArrangementMode(val displayName: String) {
 }
 
 @Serializable
+enum class MarginAlignmentMode(val displayName: String) {
+    DISTRIBUTE_TO_MARGINS("贴边匀布"),
+    ANCHOR_TOP_LEFT("贴齐左上"),
+    CENTER_COMPACT("紧凑居中")
+}
+
+@Serializable
 enum class LayoutUnitMode(val displayName: String) {
     SINGLE("单颗独立"),
     PAIR("左右成对")
@@ -41,7 +48,7 @@ enum class CutLineStyle(val displayName: String) {
 @Serializable
 enum class OutputColorMode(val displayName: String, val subtitle: String) {
     RGB("RGB 鲜亮", "保留 sRGB 全色域鲜亮色彩，适合屏幕预览与高饱和写真喷墨"),
-    CMYK("CMYK 印刷", "模拟四色印刷油墨色域并收敛荧光溢出，打印成品少偏色")
+    CMYK("CMYK 印刷", "屏幕软打样收敛荧光色，导出 PSD 自动生成真 CMYK/8 四色印刷通道")
 }
 
 @Serializable
@@ -80,6 +87,23 @@ data class OpticalCompensationConfig(
 ) {
     fun effectiveScale(): Float = if (!enabled || magnificationFactor <= 0.1f) 1f else 1f / magnificationFactor
 }
+
+/**
+ * Concentric circular eye-white base rendered behind smaller iris/stem artwork.
+ * Mirrors PC LumiIris v1.2.6 EyeBaseConfig 1:1.
+ */
+@Serializable
+data class EyeBaseConfig(
+    val enabled: Boolean = false,
+    val defaultDiameterMm: Float = 14.0f,
+    val colorArgb: Int = 0xFFFFFFFF.toInt(),
+    val softRimShadowEnabled: Boolean = true,
+    val softRimShadowStrength: Float = 0.22f,
+    val softRimShadowColorArgb: Int = 0xFF8A94A6.toInt(),
+    val stemGuideEnabled: Boolean = false,
+    val stemGuideStyle: CutLineStyle = CutLineStyle.DASHED,
+    val stemGuideColorArgb: Int = 0x9964748B.toInt()
+)
 
 @Serializable
 enum class ShowcaseTemplateStyle(val displayName: String) {
@@ -146,8 +170,28 @@ data class LayoutConfig(
     val autoMultiPage: Boolean = true,
     val guides: PrintGuidesConfig = PrintGuidesConfig(),
     val opticalCompensation: OpticalCompensationConfig = OpticalCompensationConfig(),
-    val showcaseConfig: ShowcaseConfig = ShowcaseConfig()
+    val showcaseConfig: ShowcaseConfig = ShowcaseConfig(),
+    val marginAlignment: MarginAlignmentMode = MarginAlignmentMode.DISTRIBUTE_TO_MARGINS,
+    val safeSpacingGuardEnabled: Boolean = true,
+    val eyeBase: EyeBaseConfig = EyeBaseConfig()
 ) {
+    companion object {
+        const val BASE_SAFE_GAP_MM = 1.5f
+        const val BASE_SAFE_MARGIN_MM = 2.0f
+    }
+
     val effectivePaperWidthMm: Float get() = if (landscapePaper) paperHeightMm else paperWidthMm
     val effectivePaperHeightMm: Float get() = if (landscapePaper) paperWidthMm else paperHeightMm
+
+    fun effectiveGapMm(rawGapMm: Float): Float {
+        val nonNeg = rawGapMm.coerceAtLeast(0f)
+        if (!safeSpacingGuardEnabled) return nonNeg
+        val minSafe = BASE_SAFE_GAP_MM + guides.bleedMm.coerceAtLeast(0f) * 2f
+        return maxOf(minSafe, nonNeg)
+    }
+
+    fun effectiveMarginMm(rawMarginMm: Float): Float {
+        val nonNeg = rawMarginMm.coerceAtLeast(0f)
+        return if (safeSpacingGuardEnabled) maxOf(BASE_SAFE_MARGIN_MM, nonNeg) else nonNeg
+    }
 }

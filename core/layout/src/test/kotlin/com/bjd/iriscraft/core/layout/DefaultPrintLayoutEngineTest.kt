@@ -2,16 +2,21 @@ package com.bjd.iriscraft.core.layout
 
 import com.bjd.iriscraft.core.model.ArrangementMode
 import com.bjd.iriscraft.core.model.BjdEyePresets
+import com.bjd.iriscraft.core.model.EyeBaseConfig
 import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MarginAlignmentMode
+import com.bjd.iriscraft.core.model.MarginsMm
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.OpticalCompensationConfig
 import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PaperPresets
+import com.bjd.iriscraft.core.model.PrintGuidesConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -437,5 +442,181 @@ class DefaultPrintLayoutEngineTest {
         assertTrue("Expected full A4 sheet (>=80 items), got ${plan.statistics.totalActiveItems}", plan.statistics.totalActiveItems >= 80)
         val placedIds = plan.pages.single().items.map { it.assetId }.toSet()
         assertEquals(assets.map { it.id }.toSet(), placedIds)
+    }
+
+    @Test
+    fun `disabled assets are excluded from both print and showcase layout plans`() {
+        val a1 = sampleAsset(id = "en", diameterMm = 14f).copy(enabled = true, code = "#01")
+        val a2 = sampleAsset(id = "dis", diameterMm = 14f).copy(enabled = false, code = "#02")
+        val cfg = LayoutConfig(unitMode = LayoutUnitMode.SINGLE, fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
+
+        val printPlan = engine.generatePlan(listOf(a1, a2), cfg)
+        assertTrue(printPlan.pages.single().items.isNotEmpty())
+        assertTrue(printPlan.pages.single().items.all { it.assetId == "en" })
+
+        val showcasePlan = DefaultShowcaseLayoutEngine().generateShowcase(listOf(a1, a2), cfg)
+        assertEquals(1, showcasePlan.cards.size)
+        assertEquals("en", showcasePlan.cards.single().assetId)
+    }
+
+    @Test
+    fun `concentric eye base expands outer collision footprint while keeping inner stem size and optical compensation`() {
+        val stem = sampleAsset(id = "stem1", diameterMm = 10f).copy(
+            eyeBaseEnabledOverride = null,
+            eyeBaseDiameterMmOverride = null
+        )
+        val cfg = LayoutConfig(
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            eyeBase = EyeBaseConfig(enabled = true, defaultDiameterMm = 16f),
+            opticalCompensation = OpticalCompensationConfig(enabled = true, magnificationFactor = 1.25f)
+        )
+        val plan = engine.generatePlan(listOf(stem.copy(desiredCount = 2)), cfg)
+        val item = plan.pages.single().items.first()
+        // Outer footprint = 16 / 1.25 = 12.8mm; inner stem = 10 / 1.25 = 8.0mm
+        assertEquals(12.8f, item.printedWidthMm, 0.05f)
+        assertEquals(12.8f, item.printedHeightMm, 0.05f)
+        assertEquals(12.8f, item.printedBaseDiameterMm, 0.05f)
+        assertEquals(8.0f, item.stemPrintedWidthMm, 0.05f)
+        assertEquals(8.0f, item.stemPrintedHeightMm, 0.05f)
+        assertTrue("Expected label mentioning base diameter, got ${item.label}", item.label.contains("底16mm"))
+
+        // Verify replaceItemAsset updates concentric eye base metrics too
+        val replacement = sampleAsset(id = "stem2", diameterMm = 8f).copy(eyeBaseDiameterMmOverride = 14f)
+        val updated = engine.replaceItemAsset(plan, item.instanceId, replacement, cfg)
+        val replaced = updated.pages.single().items.first { it.instanceId == item.instanceId }
+        assertEquals(14f / 1.25f, replaced.printedBaseDiameterMm, 0.05f)
+        assertEquals(8f / 1.25f, replaced.stemPrintedHeightMm, 0.05f)
+    }
+
+    @Test
+    fun `margin alignment modes position grid differently for anchor top-left, center compact, and distribute`() {
+        val asset = sampleAsset(id = "align1", diameterMm = 14f)
+        val baseCfg = LayoutConfig(
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            margins = MarginsMm(8f, 8f, 8f, 8f),
+            horizontalGapMm = 4f,
+            verticalGapMm = 4f,
+            guides = PrintGuidesConfig(labelEnabled = false, colorCalibrationBarEnabled = false)
+        )
+        val threeAssets = listOf(asset.copy(desiredCount = 3))
+
+        val anchorItems = engine.generatePlan(
+            threeAssets,
+            baseCfg.copy(marginAlignment = MarginAlignmentMode.ANCHOR_TOP_LEFT)
+        ).pages.single().items
+        val anchorLeft = anchorItems.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+        val anchorTop = anchorItems.minOf { it.centerYMm - it.printedHeightMm * 0.5f }
+        assertEquals(8f, anchorLeft, 0.25f)
+        assertEquals(8f, anchorTop, 0.25f)
+
+        val centerItems = engine.generatePlan(
+            threeAssets,
+            baseCfg.copy(marginAlignment = MarginAlignmentMode.CENTER_COMPACT)
+        ).pages.single().items
+        val centerLeft = centerItems.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+        val centerRight = baseCfg.effectivePaperWidthMm - centerItems.maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
+        assertEquals(centerLeft, centerRight, 0.25f)
+        assertTrue("Center compact should indent beyond 8mm margin for 3 items, got $centerLeft", centerLeft > 40f)
+
+        val autoFillDist = engine.generatePlan(
+            listOf(asset),
+            baseCfg.copy(
+                fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+                marginAlignment = MarginAlignmentMode.DISTRIBUTE_TO_MARGINS
+            )
+        ).pages.single().items
+        val distLeft = autoFillDist.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+        val distRight = baseCfg.effectivePaperWidthMm - autoFillDist.maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
+        assertEquals(8f, distLeft, 0.3f)
+        assertEquals(8f, distRight, 0.3f)
+    }
+
+    @Test
+    fun `safe spacing guard protects zero margin and gap unless explicitly disabled`() {
+        val asset = sampleAsset(id = "guard1", diameterMm = 14f)
+        val rawZeroCfg = LayoutConfig(
+            unitMode = LayoutUnitMode.SINGLE,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            margins = MarginsMm(0f, 0f, 0f, 0f),
+            horizontalGapMm = 0f,
+            verticalGapMm = 0f,
+            guides = PrintGuidesConfig(labelEnabled = false, colorCalibrationBarEnabled = false)
+        )
+        val guardedPlan = engine.generatePlan(listOf(asset), rawZeroCfg.copy(safeSpacingGuardEnabled = true))
+        val guardedItems = guardedPlan.pages.single().items
+        val guardedMinLeft = guardedItems.minOf { it.centerXMm - it.printedWidthMm * 0.5f }
+        assertTrue("Guarded margin must be >= 2.0mm, got $guardedMinLeft", guardedMinLeft >= 1.95f)
+
+        val unguardedPlan = engine.generatePlan(listOf(asset), rawZeroCfg.copy(safeSpacingGuardEnabled = false))
+        assertTrue(
+            "Unguarded zero-gap sheet should fit strictly more eyes than guarded sheet",
+            unguardedPlan.statistics.totalActiveItems > guardedPlan.statistics.totalActiveItems
+        )
+    }
+
+    @Test
+    fun `weighted auto fill allocates proportionally in grouped blocks and interleaved modes`() {
+        val heavy = sampleAsset(id = "heavy", diameterMm = 14f).copy(
+            code = "#01",
+            importGroupId = "grp_same",
+            importGroupName = "套装A",
+            layoutWeight = 2.0f
+        )
+        val light = sampleAsset(id = "light", diameterMm = 14f).copy(
+            code = "#02",
+            importGroupId = "grp_same",
+            importGroupName = "套装A",
+            layoutWeight = 1.0f
+        )
+
+        val groupedCfg = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE,
+            multiColorOrderMode = MultiColorOrderMode.GROUPED_BLOCKS
+        )
+        val groupedItems = engine.generatePlan(listOf(heavy, light), groupedCfg).pages.single().items
+        val heavyGrouped = groupedItems.count { it.assetId == "heavy" }
+        val lightGrouped = groupedItems.count { it.assetId == "light" }
+        assertTrue("Light eye must keep >= 2 items (1 pair), got $lightGrouped", lightGrouped >= 2)
+        assertTrue(
+            "Heavy (2.0x) must get strictly more items than light (1.0x): heavy=$heavyGrouped light=$lightGrouped",
+            heavyGrouped > lightGrouped
+        )
+        val ratioGrouped = heavyGrouped.toFloat() / lightGrouped.toFloat()
+        assertTrue("Expected ratio close to 2.0, got $ratioGrouped", ratioGrouped in 1.6f..2.4f)
+
+        val interleavedCfg = groupedCfg.copy(multiColorOrderMode = MultiColorOrderMode.INTERLEAVED)
+        val interleavedItems = engine.generatePlan(listOf(heavy, light), interleavedCfg).pages.single().items
+        val heavyInter = interleavedItems.count { it.assetId == "heavy" }
+        val lightInter = interleavedItems.count { it.assetId == "light" }
+        assertEquals(heavyGrouped, heavyInter)
+        assertEquals(lightGrouped, lightInter)
+    }
+
+    @Test
+    fun `weighted multi-group auto fill gives heavier import group more rows while keeping all groups`() {
+        val groupA = sampleAsset(id = "ga", diameterMm = 14f).copy(
+            code = "#01",
+            importGroupId = "group_a",
+            importGroupName = "高频组",
+            layoutWeight = 3.0f
+        )
+        val groupB = sampleAsset(id = "gb", diameterMm = 14f).copy(
+            code = "#02",
+            importGroupId = "group_b",
+            importGroupName = "常规组",
+            layoutWeight = 1.0f
+        )
+        val cfg = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.AUTO_FILL_SINGLE
+        )
+        val items = engine.generatePlan(listOf(groupA, groupB), cfg).pages.single().items
+        val countA = items.count { it.assetId == "ga" }
+        val countB = items.count { it.assetId == "gb" }
+        assertTrue("Group B must still appear on the page, got $countB", countB >= 2)
+        assertTrue("Group A (3.0x) must get strictly more items than Group B (1.0x): A=$countA, B=$countB", countA > countB * 2)
     }
 }
