@@ -8,7 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.os.Bundle
@@ -22,6 +24,7 @@ import android.print.PrintManager
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeBaseConfig
 import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
@@ -59,6 +62,46 @@ data class ShowcasePngExportResult(
     val wasScaledDown: Boolean,
     val downgradeReason: String? = null
 )
+
+data class PrintPsdExportResult(
+    val file: File,
+    val requestedDpi: Int,
+    val actualDpi: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val layerCount: Int,
+    val colorMode: OutputColorMode,
+    val wasDowngraded: Boolean,
+    val downgradeReason: String? = null
+)
+
+data class ShowcasePsdExportResult(
+    val file: File,
+    val requestedWidthPx: Int,
+    val requestedHeightPx: Int,
+    val actualWidthPx: Int,
+    val actualHeightPx: Int,
+    val layerCount: Int,
+    val colorMode: OutputColorMode,
+    val wasScaledDown: Boolean,
+    val downgradeReason: String? = null
+)
+
+enum class PrintRenderPass {
+    ALL,
+    BACKGROUND_ONLY,
+    EYE_BASE_ONLY,
+    STEM_ARTWORK_ONLY,
+    GUIDES_AND_OVERLAYS_ONLY
+}
+
+enum class ShowcaseRenderPass {
+    ALL,
+    BACKGROUND_AND_CARDS_ONLY,
+    EYE_BASE_ONLY,
+    STEM_ARTWORK_ONLY,
+    TEXT_AND_WATERMARK_ONLY
+}
 
 /**
  * Renders print pages and showcase charts into lossless PNG, exact-mm PDF, or System Print Manager.
@@ -251,6 +294,202 @@ object SheetExporter {
         }
         @Suppress("UNREACHABLE_CODE")
         error("PNG 导出未产生有效输出")
+    }
+
+    /**
+     * Memory-guarded 1:1 physical-scale PSD export for print pages.
+     * Uses straight sRGB rendering when [config.colorMode] is [OutputColorMode.CMYK] so the PSD writer
+     * performs exact Coated CMYK/8 separation without double soft-proofing.
+     * Automatically separates into editable layers (`画布底色层` / `眼底垫片层` / `眼柄图案层` / `裁切与标号辅助层`)
+     * whenever concentric eye base is active on any placed item.
+     */
+    suspend fun <L> exportPrintPsdWithWriter(
+        context: Context,
+        page: LayoutPage,
+        assetsById: Map<String, EyeAsset>,
+        config: LayoutConfig,
+        outputFile: File,
+        includeIrisGuide: Boolean = false,
+        writeSingleLayer: (bitmap: Bitmap, dpi: Double, layerName: String, colorMode: OutputColorMode, outFile: File) -> Unit,
+        encodePassLayer: (bitmap: Bitmap, layerName: String, colorMode: OutputColorMode) -> L,
+        writeMultiLayer: (mergedBitmap: Bitmap, encodedLayers: List<L>, dpi: Double, colorMode: OutputColorMode, outFile: File) -> Unit
+    ): PrintPsdExportResult = withContext(Dispatchers.IO) {
+        require(page.widthMm > 0f && page.heightMm > 0f) {
+            "页面物理尺寸无效（${page.widthMm}×${page.heightMm}mm）"
+        }
+        pruneOldExportCache(outputFile.parentFile, keepFile = outputFile)
+        val hasAnyEyeBase = page.items.any { !it.deleted && it.printedBaseDiameterMm > 0.01f }
+        val baseMaxPixels = computeSafeMaxExportPixels(context)
+        // Multi-layer PSD holds mergedBmp + working layerBmp + RLE strips; cap slightly lower to stay OOM-safe
+        val maxPixels = if (hasAnyEyeBase) min(baseMaxPixels * 0.62, 46_000_000.0) else min(baseMaxPixels * 0.85, 68_000_000.0)
+        val initialPlan = resolveInitialExportDpi(
+            widthMm = page.widthMm,
+            heightMm = page.heightMm,
+            requestedDpi = config.dpi,
+            maxPixels = maxPixels
+        )
+        var effectiveDpi = initialPlan.effectiveDpi
+        var pxW = initialPlan.widthPx
+        var pxH = initialPlan.heightPx
+        var downgradeReason = initialPlan.downgradeReason
+
+        if (effectiveDpi < initialPlan.requestedDpi) {
+            AppRuntimeDiagnostics.logWarning(
+                "EXPORT_PSD",
+                "预估像素超限，初始 PSD DPI 从 ${initialPlan.requestedDpi} 降档至 $effectiveDpi (${pxW}x${pxH}px, multiLayer=$hasAnyEyeBase)"
+            )
+        }
+
+        // True CMYK/8 PSD separates from vivid straight sRGB rather than pre-soft-proofed sRGB
+        val renderConfig = if (config.colorMode == OutputColorMode.CMYK) {
+            config.copy(colorMode = OutputColorMode.RGB)
+        } else {
+            config
+        }
+
+        var attempt = 0
+        while (true) {
+            var singleOrMergedBmp: Bitmap? = null
+            var layerBmp: Bitmap? = null
+            val sharedProcessed = LinkedHashMap<String, Bitmap>()
+            val sharedResampled = LinkedHashMap<String, Bitmap>()
+            try {
+                outputFile.parentFile?.mkdirs()
+                val pxPerMm = effectiveDpi / 25.4f
+                val layerCount: Int
+
+                if (!hasAnyEyeBase) {
+                    singleOrMergedBmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(singleOrMergedBmp)
+                    drawPrintPageOnCanvas(
+                        context = context,
+                        canvas = canvas,
+                        page = page,
+                        assetsById = assetsById,
+                        config = renderConfig,
+                        pxPerMm = pxPerMm,
+                        includeIrisGuide = includeIrisGuide,
+                        bitmapRenderDpi = effectiveDpi,
+                        maxItemBitmapSidePx = 2200,
+                        externalProcessedCache = sharedProcessed,
+                        externalResampledCache = sharedResampled,
+                        pass = PrintRenderPass.ALL
+                    )
+                    recycleCacheMaps(sharedProcessed, sharedResampled)
+                    writeSingleLayer(
+                        singleOrMergedBmp,
+                        effectiveDpi.toDouble(),
+                        "璃瞳 1:1 印刷排版 P${page.pageIndex + 1}",
+                        config.colorMode,
+                        outputFile
+                    )
+                    layerCount = 1
+                } else {
+                    singleOrMergedBmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+                    val mergedCanvas = Canvas(singleOrMergedBmp)
+                    layerBmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+                    val layerCanvas = Canvas(layerBmp)
+                    val encodedLayers = ArrayList<L>(4)
+                    val compositePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                    fun capturePass(pass: PrintRenderPass, layerName: String) {
+                        layerBmp!!.eraseColor(Color.TRANSPARENT)
+                        drawPrintPageOnCanvas(
+                            context = context,
+                            canvas = layerCanvas,
+                            page = page,
+                            assetsById = assetsById,
+                            config = renderConfig,
+                            pxPerMm = pxPerMm,
+                            includeIrisGuide = includeIrisGuide,
+                            bitmapRenderDpi = effectiveDpi,
+                            maxItemBitmapSidePx = 2200,
+                            externalProcessedCache = sharedProcessed,
+                            externalResampledCache = sharedResampled,
+                            pass = pass
+                        )
+                        mergedCanvas.drawBitmap(layerBmp!!, 0f, 0f, compositePaint)
+                        encodedLayers += encodePassLayer(layerBmp!!, layerName, config.colorMode)
+                    }
+
+                    if ((renderConfig.backgroundColorArgb ushr 24) != 0) {
+                        capturePass(PrintRenderPass.BACKGROUND_ONLY, "画布底色层")
+                    }
+                    capturePass(PrintRenderPass.EYE_BASE_ONLY, "眼底垫片层")
+                    capturePass(PrintRenderPass.STEM_ARTWORK_ONLY, "眼柄图案层")
+
+                    val g = renderConfig.guides
+                    val hasGuidesPass = g.cutCircleEnabled ||
+                        (includeIrisGuide && g.irisGuideEnabled) ||
+                        g.crosshairEnabled ||
+                        g.labelEnabled ||
+                        g.calibrationRulerEnabled ||
+                        g.colorCalibrationBarEnabled ||
+                        (g.applyShowcaseWatermark && renderConfig.showcaseConfig.watermarkEnabled)
+                    if (hasGuidesPass) {
+                        capturePass(PrintRenderPass.GUIDES_AND_OVERLAYS_ONLY, "裁切与标号辅助层")
+                    }
+
+                    // Free working layer bitmap and asset caches BEFORE serializing PSD to disk
+                    if (!layerBmp.isRecycled) layerBmp.recycle()
+                    layerBmp = null
+                    recycleCacheMaps(sharedProcessed, sharedResampled)
+
+                    writeMultiLayer(
+                        singleOrMergedBmp,
+                        encodedLayers,
+                        effectiveDpi.toDouble(),
+                        config.colorMode,
+                        outputFile
+                    )
+                    layerCount = encodedLayers.size
+                }
+
+                if (!outputFile.exists() || outputFile.length() <= 0L) {
+                    error("PSD 文件写入失败（请检查剩余存储空间是否充足）")
+                }
+                return@withContext PrintPsdExportResult(
+                    file = outputFile,
+                    requestedDpi = initialPlan.requestedDpi,
+                    actualDpi = effectiveDpi,
+                    widthPx = pxW,
+                    heightPx = pxH,
+                    layerCount = layerCount,
+                    colorMode = config.colorMode,
+                    wasDowngraded = effectiveDpi < initialPlan.requestedDpi,
+                    downgradeReason = if (effectiveDpi < initialPlan.requestedDpi) downgradeReason else null
+                )
+            } catch (t: Throwable) {
+                if (outputFile.exists()) outputFile.delete()
+                val isMem = isMemoryOrBitmapAllocFailure(t)
+                if (!isMem || effectiveDpi <= 72 || attempt >= 6) {
+                    if (isMem) {
+                        throw IllegalStateException(
+                            "设备可用内存不足（原设定 ${initialPlan.requestedDpi} DPI，已尝试降至 ${effectiveDpi} DPI [${pxW}×${pxH}px] 仍无法分配 PSD 导出内存），建议清理后台或改用「导出 PDF」",
+                            t
+                        )
+                    }
+                    throw t
+                }
+                attempt++
+                val prevDpi = effectiveDpi
+                effectiveDpi = nextStepDownDpi(effectiveDpi)
+                pxW = UnitConverter.mmToPx(page.widthMm, effectiveDpi).coerceAtLeast(100)
+                pxH = UnitConverter.mmToPx(page.heightMm, effectiveDpi).coerceAtLeast(100)
+                downgradeReason = "PSD 渲染/编码内存不足，已自动降档保护导出"
+                AppRuntimeDiagnostics.logWarning(
+                    "EXPORT_PSD",
+                    "第 $attempt 次 PSD 内存降档：$prevDpi DPI -> $effectiveDpi DPI (${pxW}x${pxH}px), 原因=${t.message ?: t.javaClass.simpleName}"
+                )
+                System.gc()
+            } finally {
+                recycleCacheMaps(sharedProcessed, sharedResampled)
+                if (layerBmp != null && !layerBmp.isRecycled) layerBmp.recycle()
+                if (singleOrMergedBmp != null && !singleOrMergedBmp.isRecycled) singleOrMergedBmp.recycle()
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("PSD 导出未产生有效输出")
     }
 
     private fun computeSafeMaxExportPixels(context: Context): Double {
@@ -453,7 +692,6 @@ object SheetExporter {
         outputFile: File
     ): ShowcasePngExportResult = withContext(Dispatchers.IO) {
         pruneOldExportCache(outputFile.parentFile, keepFile = outputFile)
-        val sc = config.showcaseConfig
         val reqW = plan.widthPx.coerceAtLeast(240)
         val reqH = plan.heightPx.coerceAtLeast(240)
         val maxPixels = computeSafeMaxExportPixels(context)
@@ -478,137 +716,18 @@ object SheetExporter {
             try {
                 out = Bitmap.createBitmap(curW, curH, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(out)
-                val w = curW
-                val h = curH
-
-                val bgArgb = EyeBitmapProcessor.proofArgbColor(sc.backgroundColorArgb, config.colorMode)
-                val cardArgb = EyeBitmapProcessor.proofArgbColor(sc.cardColorArgb, config.colorMode)
-
-                canvas.drawColor(bgArgb)
-
-                val headerH = w * 0.14f
-                val padding = w * 0.04f
-                val gap = w * 0.025f
-                val cols = plan.columns.coerceAtLeast(1)
-                val cardW = (w - padding * 2f - gap * (cols - 1)) / cols.toFloat()
-                val cardH = when (sc.templateStyle) {
-                    ShowcaseTemplateStyle.DETAIL_LONG -> cardW * 0.56f
-                    ShowcaseTemplateStyle.COLOR_CHART -> cardW * 1.26f
-                    ShowcaseTemplateStyle.GRID_CARD -> cardW * 1.18f
-                }
-                val cornerPx = sc.cornerRadiusMm * (w / 140f)
-
-                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = contrastTextColor(bgArgb)
-                    textSize = w * 0.036f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = adjustAlpha(contrastTextColor(bgArgb), 0.65f)
-                    textSize = w * 0.019f
-                    textAlign = Paint.Align.CENTER
-                }
-                canvas.drawText(sc.headerTitle, w * 0.5f, headerH * 0.48f, titlePaint)
-                if (sc.subtitle.isNotBlank()) {
-                    canvas.drawText(sc.subtitle, w * 0.5f, headerH * 0.74f, subPaint)
-                }
-
-                val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardArgb }
-                if (sc.shadowEnabled) {
-                    cardPaint.setShadowLayer(w * 0.012f, 0f, w * 0.005f, Color.argb(38, 0, 0, 0))
-                }
-
-                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = contrastTextColor(cardArgb)
-                    textSize = cardW * 0.085f
-                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.CENTER
-                }
-                val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = adjustAlpha(contrastTextColor(cardArgb), 0.6f)
-                    textSize = cardW * 0.068f
-                    textAlign = Paint.Align.CENTER
-                }
-                val cardBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
-
-                for (card in plan.cards) {
-                    val left = padding + card.col * (cardW + gap)
-                    val top = headerH + padding * 0.5f + card.row * (cardH + gap)
-                    val rect = RectF(left, top, left + cardW, top + cardH)
-                    canvas.drawRoundRect(rect, cornerPx, cornerPx, cardPaint)
-
-                    val asset = assetsById[card.assetId] ?: continue
-                    val estTargetBox = max(cardW, cardH).roundToInt().coerceAtLeast(128)
-                    val bmp = processedCache.getOrPut(asset.id) {
-                        val raw = decodeBoundedAssetBitmap(asset.localBitmapPath, minRequiredPx = estTargetBox)
-                        if (raw != null) {
-                            try {
-                                EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
-                            } finally {
-                                if (!raw.isRecycled) raw.recycle()
-                            }
-                        } else {
-                            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-                        }
-                    }
-
-                    val resampledKey: String
-                    if (sc.templateStyle == ShowcaseTemplateStyle.DETAIL_LONG) {
-                        val eyeBox = cardH * 0.74f
-                        val eyeCx = left + cardW * 0.06f + eyeBox * 0.5f
-                        val eyeCy = top + cardH * 0.5f
-                        val dstRect = fitAspectRect(bmp.width, bmp.height, eyeCx, eyeCy, eyeBox)
-                        val targetW = dstRect.width().roundToInt().coerceAtLeast(16)
-                        val targetH = dstRect.height().roundToInt().coerceAtLeast(16)
-                        resampledKey = "${asset.id}_${targetW}x${targetH}"
-                        val crispBmp = getOrBuildResampled(bmp, resampledKey, targetW, targetH, resampledCache)
-                        canvas.drawBitmap(crispBmp, null, dstRect, cardBmpPaint)
-
-                        val tx = left + cardW * 0.06f + eyeBox + cardW * 0.06f
-                        labelPaint.textAlign = Paint.Align.LEFT
-                        badgePaint.textAlign = Paint.Align.LEFT
-                        canvas.drawText("${card.code}  ${card.name}", tx, top + cardH * 0.44f, labelPaint)
-                        if (sc.showSizeBadge) {
-                            canvas.drawText("规格参考: ${card.sizeLabel}  ·  虹膜比 ${(asset.irisRatio * 100).roundToInt()}%", tx, top + cardH * 0.64f, badgePaint)
-                        }
-                    } else {
-                        val eyeBox = min(cardW, cardH) * 0.64f
-                        val eyeCx = left + cardW * 0.5f
-                        val eyeCy = top + cardH * 0.09f + eyeBox * 0.5f
-                        val dstRect = fitAspectRect(bmp.width, bmp.height, eyeCx, eyeCy, eyeBox)
-                        val targetW = dstRect.width().roundToInt().coerceAtLeast(16)
-                        val targetH = dstRect.height().roundToInt().coerceAtLeast(16)
-                        resampledKey = "${asset.id}_${targetW}x${targetH}"
-                        val crispBmp = getOrBuildResampled(bmp, resampledKey, targetW, targetH, resampledCache)
-                        canvas.drawBitmap(crispBmp, null, dstRect, cardBmpPaint)
-
-                        labelPaint.textAlign = Paint.Align.CENTER
-                        badgePaint.textAlign = Paint.Align.CENTER
-                        val titleStr = buildString {
-                            if (sc.showItemCode && card.code.isNotBlank()) append("${card.code} ")
-                            append(card.name)
-                        }
-                        canvas.drawText(titleStr.take(14), left + cardW * 0.5f, top + cardH * 0.82f, labelPaint)
-                        if (sc.showSizeBadge) {
-                            canvas.drawText(card.sizeLabel, left + cardW * 0.5f, top + cardH * 0.93f, badgePaint)
-                        }
-                    }
-
-                    evictBitmapCacheIfOverBudget(processedCache, keepKey = asset.id, maxBytes = MAX_DRAW_CACHE_BYTES)
-                    evictBitmapCacheIfOverBudget(resampledCache, keepKey = resampledKey, maxBytes = MAX_DRAW_CACHE_BYTES)
-                }
-
-                if (sc.watermarkEnabled) {
-                    drawWatermarkOverlay(
-                        canvas = canvas,
-                        widthPx = w.toFloat(),
-                        heightPx = h.toFloat(),
-                        sc = sc,
-                        referenceBgArgb = bgArgb,
-                        paddingPx = padding
-                    )
-                }
+                drawShowcaseOnCanvas(
+                    context = context,
+                    canvas = canvas,
+                    widthPx = curW,
+                    heightPx = curH,
+                    plan = plan,
+                    assetsById = assetsById,
+                    config = config,
+                    processedCache = processedCache,
+                    resampledCache = resampledCache,
+                    pass = ShowcaseRenderPass.ALL
+                )
 
                 outputFile.parentFile?.mkdirs()
                 val ok = FileOutputStream(outputFile).use { fos ->
@@ -660,6 +779,461 @@ object SheetExporter {
         error("展示图导出未产生有效输出")
     }
 
+    /**
+     * Memory-guarded PSD export for Showcase color charts (supports RGB/8 & true CMYK/8,
+     * auto-separating into `背景与卡片层` / `眼底垫片层` / `眼柄图案层` / `文字与水印层` when eye base is active).
+     */
+    suspend fun <L> exportShowcasePsdWithWriter(
+        context: Context,
+        plan: ShowcasePlan,
+        assetsById: Map<String, EyeAsset>,
+        config: LayoutConfig,
+        outputFile: File,
+        writeSingleLayer: (bitmap: Bitmap, dpi: Double, layerName: String, colorMode: OutputColorMode, outFile: File) -> Unit,
+        encodePassLayer: (bitmap: Bitmap, layerName: String, colorMode: OutputColorMode) -> L,
+        writeMultiLayer: (mergedBitmap: Bitmap, encodedLayers: List<L>, dpi: Double, colorMode: OutputColorMode, outFile: File) -> Unit
+    ): ShowcasePsdExportResult = withContext(Dispatchers.IO) {
+        pruneOldExportCache(outputFile.parentFile, keepFile = outputFile)
+        val hasAnyEyeBase = plan.cards.any { card ->
+            val asset = assetsById[card.assetId]
+            asset != null && asset.isEyeBaseActive(config.eyeBase)
+        }
+        val reqW = plan.widthPx.coerceAtLeast(240)
+        val reqH = plan.heightPx.coerceAtLeast(240)
+        val baseMaxPixels = computeSafeMaxExportPixels(context)
+        val maxPixels = if (hasAnyEyeBase) min(baseMaxPixels * 0.62, 42_000_000.0) else min(baseMaxPixels * 0.85, 64_000_000.0)
+        var scale = 1.0
+        val reqPixels = reqW.toDouble() * reqH.toDouble()
+        if (reqPixels > maxPixels) {
+            scale = kotlin.math.sqrt(maxPixels / reqPixels)
+        }
+        val maxSide = max(reqW, reqH)
+        if (maxSide * scale > MAX_EXPORT_AXIS_PX) {
+            scale = min(scale, MAX_EXPORT_AXIS_PX.toDouble() / maxSide.toDouble())
+        }
+        var downgradeReason = if (scale < 0.995) "设备可用内存限制" else null
+        var curW = (reqW * scale).roundToInt().coerceAtLeast(240)
+        var curH = (reqH * scale).roundToInt().coerceAtLeast(240)
+
+        val renderConfig = if (config.colorMode == OutputColorMode.CMYK) {
+            config.copy(colorMode = OutputColorMode.RGB)
+        } else {
+            config
+        }
+
+        var attempt = 0
+        while (true) {
+            var singleOrMergedBmp: Bitmap? = null
+            var layerBmp: Bitmap? = null
+            val processedCache = LinkedHashMap<String, Bitmap>()
+            val resampledCache = LinkedHashMap<String, Bitmap>()
+            try {
+                outputFile.parentFile?.mkdirs()
+                val layerCount: Int
+                if (!hasAnyEyeBase) {
+                    singleOrMergedBmp = Bitmap.createBitmap(curW, curH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(singleOrMergedBmp)
+                    drawShowcaseOnCanvas(
+                        context = context,
+                        canvas = canvas,
+                        widthPx = curW,
+                        heightPx = curH,
+                        plan = plan,
+                        assetsById = assetsById,
+                        config = renderConfig,
+                        processedCache = processedCache,
+                        resampledCache = resampledCache,
+                        pass = ShowcaseRenderPass.ALL
+                    )
+                    recycleCacheMaps(processedCache, resampledCache)
+                    writeSingleLayer(
+                        singleOrMergedBmp,
+                        300.0,
+                        "璃瞳 展示色卡",
+                        config.colorMode,
+                        outputFile
+                    )
+                    layerCount = 1
+                } else {
+                    singleOrMergedBmp = Bitmap.createBitmap(curW, curH, Bitmap.Config.ARGB_8888)
+                    val mergedCanvas = Canvas(singleOrMergedBmp)
+                    layerBmp = Bitmap.createBitmap(curW, curH, Bitmap.Config.ARGB_8888)
+                    val layerCanvas = Canvas(layerBmp)
+                    val encodedLayers = ArrayList<L>(4)
+                    val compositePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+                    fun capturePass(pass: ShowcaseRenderPass, layerName: String) {
+                        layerBmp!!.eraseColor(Color.TRANSPARENT)
+                        drawShowcaseOnCanvas(
+                            context = context,
+                            canvas = layerCanvas,
+                            widthPx = curW,
+                            heightPx = curH,
+                            plan = plan,
+                            assetsById = assetsById,
+                            config = renderConfig,
+                            processedCache = processedCache,
+                            resampledCache = resampledCache,
+                            pass = pass
+                        )
+                        mergedCanvas.drawBitmap(layerBmp!!, 0f, 0f, compositePaint)
+                        encodedLayers += encodePassLayer(layerBmp!!, layerName, config.colorMode)
+                    }
+
+                    capturePass(ShowcaseRenderPass.BACKGROUND_AND_CARDS_ONLY, "背景与卡片层")
+                    capturePass(ShowcaseRenderPass.EYE_BASE_ONLY, "眼底垫片层")
+                    capturePass(ShowcaseRenderPass.STEM_ARTWORK_ONLY, "眼柄图案层")
+                    capturePass(ShowcaseRenderPass.TEXT_AND_WATERMARK_ONLY, "文字与水印层")
+
+                    if (!layerBmp.isRecycled) layerBmp.recycle()
+                    layerBmp = null
+                    recycleCacheMaps(processedCache, resampledCache)
+
+                    writeMultiLayer(
+                        singleOrMergedBmp,
+                        encodedLayers,
+                        300.0,
+                        config.colorMode,
+                        outputFile
+                    )
+                    layerCount = encodedLayers.size
+                }
+
+                if (!outputFile.exists() || outputFile.length() <= 0L) {
+                    error("色卡 PSD 文件写入失败（请检查剩余存储空间是否充足）")
+                }
+                val scaledDown = curW < reqW || curH < reqH
+                return@withContext ShowcasePsdExportResult(
+                    file = outputFile,
+                    requestedWidthPx = reqW,
+                    requestedHeightPx = reqH,
+                    actualWidthPx = curW,
+                    actualHeightPx = curH,
+                    layerCount = layerCount,
+                    colorMode = config.colorMode,
+                    wasScaledDown = scaledDown,
+                    downgradeReason = if (scaledDown) downgradeReason else null
+                )
+            } catch (t: Throwable) {
+                if (outputFile.exists()) outputFile.delete()
+                val isMem = isMemoryOrBitmapAllocFailure(t)
+                if (!isMem || max(curW, curH) <= 720 || attempt >= 5) {
+                    if (isMem) {
+                        throw IllegalStateException(
+                            "设备内存不足，展示色卡 PSD 无法按 ${curW}×${curH}px 导出，建议清理后台后重试",
+                            t
+                        )
+                    }
+                    throw t
+                }
+                attempt++
+                val prevW = curW
+                curW = (curW * 0.72f).roundToInt().coerceAtLeast(480)
+                curH = (curH * 0.72f).roundToInt().coerceAtLeast(480)
+                downgradeReason = "色卡 PSD 编码内存不足，已自动降低输出分辨率完成导出"
+                AppRuntimeDiagnostics.logWarning(
+                    "EXPORT_SHOWCASE_PSD",
+                    "第 $attempt 次色卡 PSD 内存降档：${prevW}px -> ${curW}px, 原因=${t.message ?: t.javaClass.simpleName}"
+                )
+                System.gc()
+            } finally {
+                recycleCacheMaps(processedCache, resampledCache)
+                if (layerBmp != null && !layerBmp.isRecycled) layerBmp.recycle()
+                if (singleOrMergedBmp != null && !singleOrMergedBmp.isRecycled) singleOrMergedBmp.recycle()
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("色卡 PSD 导出未产生有效输出")
+    }
+
+    private fun drawShowcaseOnCanvas(
+        context: Context,
+        canvas: Canvas,
+        widthPx: Int,
+        heightPx: Int,
+        plan: ShowcasePlan,
+        assetsById: Map<String, EyeAsset>,
+        config: LayoutConfig,
+        processedCache: LinkedHashMap<String, Bitmap>,
+        resampledCache: LinkedHashMap<String, Bitmap>,
+        pass: ShowcaseRenderPass
+    ) {
+        val drawBgCards = pass == ShowcaseRenderPass.ALL || pass == ShowcaseRenderPass.BACKGROUND_AND_CARDS_ONLY
+        val drawEyeBase = pass == ShowcaseRenderPass.ALL || pass == ShowcaseRenderPass.EYE_BASE_ONLY
+        val drawStem = pass == ShowcaseRenderPass.ALL || pass == ShowcaseRenderPass.STEM_ARTWORK_ONLY
+        val drawText = pass == ShowcaseRenderPass.ALL || pass == ShowcaseRenderPass.TEXT_AND_WATERMARK_ONLY
+
+        val sc = config.showcaseConfig
+        val eb = config.eyeBase
+        val w = widthPx
+        val h = heightPx
+        val bgArgb = EyeBitmapProcessor.proofArgbColor(sc.backgroundColorArgb, config.colorMode)
+        val cardArgb = EyeBitmapProcessor.proofArgbColor(sc.cardColorArgb, config.colorMode)
+
+        if (drawBgCards) {
+            canvas.drawColor(bgArgb)
+        }
+
+        val headerH = w * 0.14f
+        val padding = w * 0.04f
+        val gap = w * 0.025f
+        val cols = plan.columns.coerceAtLeast(1)
+        val cardW = (w - padding * 2f - gap * (cols - 1)) / cols.toFloat()
+        val cardH = when (sc.templateStyle) {
+            ShowcaseTemplateStyle.DETAIL_LONG -> cardW * 0.56f
+            ShowcaseTemplateStyle.COLOR_CHART -> cardW * 1.26f
+            ShowcaseTemplateStyle.GRID_CARD -> cardW * 1.18f
+        }
+        val cornerPx = sc.cornerRadiusMm * (w / 140f)
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = contrastTextColor(bgArgb)
+            textSize = w * 0.036f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = adjustAlpha(contrastTextColor(bgArgb), 0.65f)
+            textSize = w * 0.019f
+            textAlign = Paint.Align.CENTER
+        }
+        if (drawText) {
+            canvas.drawText(sc.headerTitle, w * 0.5f, headerH * 0.48f, titlePaint)
+            if (sc.subtitle.isNotBlank()) {
+                canvas.drawText(sc.subtitle, w * 0.5f, headerH * 0.74f, subPaint)
+            }
+        }
+
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardArgb }
+        if (sc.shadowEnabled) {
+            cardPaint.setShadowLayer(w * 0.012f, 0f, w * 0.005f, Color.argb(38, 0, 0, 0))
+        }
+
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = contrastTextColor(cardArgb)
+            textSize = cardW * 0.085f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = adjustAlpha(contrastTextColor(cardArgb), 0.6f)
+            textSize = cardW * 0.068f
+            textAlign = Paint.Align.CENTER
+        }
+        val cardBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+
+        fun drawCardSpecimen(asset: EyeAsset, eyeCx: Float, eyeCy: Float, eyeBox: Float) {
+            val hasBase = asset.isEyeBaseActive(eb)
+            if (!hasBase) {
+                if (!drawStem) return
+                val estTargetBox = eyeBox.roundToInt().coerceAtLeast(128)
+                val bmp = processedCache.getOrPut(asset.id) {
+                    val raw = decodeBoundedAssetBitmap(asset.localBitmapPath, minRequiredPx = estTargetBox)
+                    if (raw != null) {
+                        try {
+                            EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
+                        } finally {
+                            if (!raw.isRecycled) raw.recycle()
+                        }
+                    } else {
+                        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                    }
+                }
+                val dstRect = fitAspectRect(bmp.width, bmp.height, eyeCx, eyeCy, eyeBox)
+                val targetW = dstRect.width().roundToInt().coerceAtLeast(16)
+                val targetH = dstRect.height().roundToInt().coerceAtLeast(16)
+                val resampledKey = "${asset.id}_${targetW}x${targetH}"
+                val crispBmp = getOrBuildResampled(bmp, resampledKey, targetW, targetH, resampledCache)
+                canvas.drawBitmap(crispBmp, null, dstRect, cardBmpPaint)
+                evictBitmapCacheIfOverBudget(processedCache, keepKey = asset.id, maxBytes = MAX_DRAW_CACHE_BYTES)
+                evictBitmapCacheIfOverBudget(resampledCache, keepKey = resampledKey, maxBytes = MAX_DRAW_CACHE_BYTES)
+                return
+            }
+
+            val baseMm = asset.effectiveEyeBaseDiameterMm(eb)
+            val stemMaxMm = max(0.5f, max(asset.targetWidthMm, asset.targetHeightMm))
+            val outerMm = max(stemMaxMm, baseMm)
+            val baseRadPx = eyeBox * 0.5f * (baseMm / outerMm)
+            val stemWPx = max(4f, eyeBox * (asset.targetWidthMm / outerMm))
+            val stemHPx = max(4f, eyeBox * (asset.targetHeightMm / outerMm))
+            val unitPxPerMm = eyeBox / max(1f, outerMm)
+
+            if (drawEyeBase) {
+                drawConcentricEyeBase(
+                    canvas = canvas,
+                    cx = eyeCx,
+                    cy = eyeCy,
+                    baseRadius = baseRadPx,
+                    stemRadiusX = stemWPx * 0.5f,
+                    stemRadiusY = stemHPx * 0.5f,
+                    unitPerMm = unitPxPerMm,
+                    eyeBase = eb,
+                    colorMode = config.colorMode
+                )
+            }
+            if (drawStem) {
+                val estTargetBox = max(stemWPx, stemHPx).roundToInt().coerceAtLeast(128)
+                val bmp = processedCache.getOrPut(asset.id) {
+                    val raw = decodeBoundedAssetBitmap(asset.localBitmapPath, minRequiredPx = estTargetBox)
+                    if (raw != null) {
+                        try {
+                            EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
+                        } finally {
+                            if (!raw.isRecycled) raw.recycle()
+                        }
+                    } else {
+                        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                    }
+                }
+                val (fitW, fitH) = EyeMetrics.fitProportionalBox(
+                    bmpW = bmp.width,
+                    bmpH = bmp.height,
+                    boxW = stemWPx,
+                    boxH = stemHPx,
+                    lockAspectRatio = asset.lockAspectRatio
+                )
+                val dstRect = RectF(eyeCx - fitW * 0.5f, eyeCy - fitH * 0.5f, eyeCx + fitW * 0.5f, eyeCy + fitH * 0.5f)
+                val targetW = fitW.roundToInt().coerceAtLeast(16)
+                val targetH = fitH.roundToInt().coerceAtLeast(16)
+                val resampledKey = "${asset.id}_${targetW}x${targetH}"
+                val crispBmp = getOrBuildResampled(bmp, resampledKey, targetW, targetH, resampledCache)
+                canvas.drawBitmap(crispBmp, null, dstRect, cardBmpPaint)
+                evictBitmapCacheIfOverBudget(processedCache, keepKey = asset.id, maxBytes = MAX_DRAW_CACHE_BYTES)
+                evictBitmapCacheIfOverBudget(resampledCache, keepKey = resampledKey, maxBytes = MAX_DRAW_CACHE_BYTES)
+            }
+        }
+
+        for (card in plan.cards) {
+            val left = padding + card.col * (cardW + gap)
+            val top = headerH + padding * 0.5f + card.row * (cardH + gap)
+            val rect = RectF(left, top, left + cardW, top + cardH)
+            if (drawBgCards) {
+                canvas.drawRoundRect(rect, cornerPx, cornerPx, cardPaint)
+            }
+
+            val asset = assetsById[card.assetId] ?: continue
+
+            if (sc.templateStyle == ShowcaseTemplateStyle.DETAIL_LONG) {
+                val eyeBox = cardH * 0.74f
+                val eyeCx = left + cardW * 0.06f + eyeBox * 0.5f
+                val eyeCy = top + cardH * 0.5f
+                drawCardSpecimen(asset, eyeCx, eyeCy, eyeBox)
+
+                if (drawText) {
+                    val tx = left + cardW * 0.06f + eyeBox + cardW * 0.06f
+                    labelPaint.textAlign = Paint.Align.LEFT
+                    badgePaint.textAlign = Paint.Align.LEFT
+                    canvas.drawText("${card.code}  ${card.name}", tx, top + cardH * 0.44f, labelPaint)
+                    if (sc.showSizeBadge) {
+                        canvas.drawText(
+                            "规格参考: ${card.sizeLabel}  ·  虹膜比 ${(asset.irisRatio * 100).roundToInt()}%",
+                            tx,
+                            top + cardH * 0.64f,
+                            badgePaint
+                        )
+                    }
+                }
+            } else {
+                val eyeBox = min(cardW, cardH) * 0.64f
+                val eyeCx = left + cardW * 0.5f
+                val eyeCy = top + cardH * 0.09f + eyeBox * 0.5f
+                drawCardSpecimen(asset, eyeCx, eyeCy, eyeBox)
+
+                if (drawText) {
+                    labelPaint.textAlign = Paint.Align.CENTER
+                    badgePaint.textAlign = Paint.Align.CENTER
+                    val titleStr = buildString {
+                        if (sc.showItemCode && card.code.isNotBlank()) append("${card.code} ")
+                        append(card.name)
+                    }
+                    canvas.drawText(titleStr.take(14), left + cardW * 0.5f, top + cardH * 0.82f, labelPaint)
+                    if (sc.showSizeBadge) {
+                        canvas.drawText(card.sizeLabel, left + cardW * 0.5f, top + cardH * 0.93f, badgePaint)
+                    }
+                }
+            }
+        }
+
+        if (drawText && sc.watermarkEnabled) {
+            drawWatermarkOverlay(
+                canvas = canvas,
+                widthPx = w.toFloat(),
+                heightPx = h.toFloat(),
+                sc = sc,
+                referenceBgArgb = bgArgb,
+                paddingPx = padding
+            )
+        }
+    }
+
+    private fun drawConcentricEyeBase(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        baseRadius: Float,
+        stemRadiusX: Float,
+        stemRadiusY: Float,
+        unitPerMm: Float,
+        eyeBase: EyeBaseConfig,
+        colorMode: OutputColorMode
+    ) {
+        val safeRad = max(0.5f, baseRadius)
+        val baseColor = EyeBitmapProcessor.proofArgbColor(eyeBase.colorArgb, colorMode)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = baseColor
+        }
+        canvas.drawCircle(cx, cy, safeRad, fillPaint)
+
+        if (eyeBase.softRimShadowEnabled && eyeBase.softRimShadowStrength > 0.005f) {
+            val shadowArgb = EyeBitmapProcessor.proofArgbColor(eyeBase.softRimShadowColorArgb, colorMode)
+            val sr = (shadowArgb ushr 16) and 0xFF
+            val sg = (shadowArgb ushr 8) and 0xFF
+            val sb = shadowArgb and 0xFF
+            val strength = eyeBase.softRimShadowStrength.coerceIn(0f, 0.85f)
+
+            val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = RadialGradient(
+                    cx,
+                    cy,
+                    safeRad,
+                    intArrayOf(
+                        Color.argb(0, sr, sg, sb),
+                        Color.argb((strength * 115f).roundToInt().coerceIn(0, 255), sr, sg, sb),
+                        Color.argb((strength * 255f).roundToInt().coerceIn(0, 255), sr, sg, sb)
+                    ),
+                    floatArrayOf(0.66f, 0.88f, 1.0f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(cx, cy, safeRad, gradPaint)
+
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = max(0.35f, 0.09f * unitPerMm)
+                color = Color.argb((strength * 140f).roundToInt().coerceIn(0, 255), sr, sg, sb)
+            }
+            canvas.drawCircle(cx, cy, safeRad, rimPaint)
+        }
+
+        if (eyeBase.stemGuideEnabled && stemRadiusX > 0.2f && stemRadiusY > 0.2f) {
+            val guideColor = EyeBitmapProcessor.proofArgbColor(eyeBase.stemGuideColorArgb, colorMode)
+            val stemGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = guideColor
+                strokeWidth = max(0.35f, 0.14f * unitPerMm)
+                if (eyeBase.stemGuideStyle == CutLineStyle.DASHED) {
+                    pathEffect = DashPathEffect(floatArrayOf(1.0f * unitPerMm, 0.9f * unitPerMm), 0f)
+                }
+            }
+            canvas.drawOval(
+                RectF(cx - stemRadiusX, cy - stemRadiusY, cx + stemRadiusX, cy + stemRadiusY),
+                stemGuidePaint
+            )
+        }
+    }
+
     private fun drawPrintPageOnCanvas(
         context: Context,
         canvas: Canvas,
@@ -672,11 +1246,20 @@ object SheetExporter {
         maxItemBitmapSidePx: Int = 2200,
         externalProcessedCache: LinkedHashMap<String, Bitmap>? = null,
         externalResampledCache: LinkedHashMap<String, Bitmap>? = null,
-        deferBitmapRecycleInto: MutableList<Bitmap>? = null
+        deferBitmapRecycleInto: MutableList<Bitmap>? = null,
+        pass: PrintRenderPass = PrintRenderPass.ALL
     ) {
+        val drawBg = pass == PrintRenderPass.ALL || pass == PrintRenderPass.BACKGROUND_ONLY
+        val drawEyeBase = pass == PrintRenderPass.ALL || pass == PrintRenderPass.EYE_BASE_ONLY
+        val drawStem = pass == PrintRenderPass.ALL || pass == PrintRenderPass.STEM_ARTWORK_ONLY
+        val drawGuides = pass == PrintRenderPass.ALL || pass == PrintRenderPass.GUIDES_AND_OVERLAYS_ONLY
+
         val bgColor = EyeBitmapProcessor.proofArgbColor(config.backgroundColorArgb, config.colorMode)
-        if ((bgColor ushr 24) != 0) {
+        if (drawBg && (bgColor ushr 24) != 0) {
             canvas.drawColor(bgColor)
+        }
+        if (pass == PrintRenderPass.BACKGROUND_ONLY) {
+            return
         }
 
         val ownsCaches = externalProcessedCache == null || externalResampledCache == null
@@ -719,132 +1302,164 @@ object SheetExporter {
             for (item in page.items) {
                 if (item.deleted) continue
                 val asset = assetsById[item.assetId] ?: continue
-                val useRight = item.isRightEyeInPair && asset.isPairedAsset
-                val cacheKey = if (useRight) "${asset.id}_R" else "${asset.id}_L"
 
                 val cx = item.effectiveCenterXMm * pxPerMm
                 val cy = item.effectiveCenterYMm * pxPerMm
                 val wPx = item.printedWidthMm * pxPerMm
                 val hPx = item.printedHeightMm * pxPerMm
-                val bleedPx = config.guides.bleedMm.coerceAtLeast(0f) * pxPerMm
+                val bleedMm = config.guides.bleedMm.coerceAtLeast(0f)
+                val bleedPx = bleedMm * pxPerMm
 
-                val targetW = ((item.printedWidthMm + config.guides.bleedMm.coerceAtLeast(0f) * 2f) * targetPxPerMm)
-                    .roundToInt().coerceIn(32, maxItemBitmapSidePx)
-                val targetH = ((item.printedHeightMm + config.guides.bleedMm.coerceAtLeast(0f) * 2f) * targetPxPerMm)
-                    .roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                val hasBase = item.printedBaseDiameterMm > 0.01f
+                val stemWMm = item.effectiveStemPrintedWidthMm
+                val stemHMm = item.effectiveStemPrintedHeightMm
+                val wStemPx = stemWMm * pxPerMm
+                val hStemPx = stemHMm * pxPerMm
+                val baseCoversOuter = hasBase && item.printedBaseDiameterMm >= max(stemWMm, stemHMm) - 0.01f
+                val baseBleedPx = if (baseCoversOuter) bleedPx else 0f
+                val stemBleedMm = if (baseCoversOuter) 0f else bleedMm
+                val stemBleedPx = if (baseCoversOuter) 0f else bleedPx
 
-                val bmp = processedCache.getOrPut(cacheKey) {
-                    val rawPath = asset.bitmapPathFor(item.isRightEyeInPair)
-                    val raw = decodeBoundedAssetBitmap(
-                        path = rawPath,
-                        minRequiredPx = max(targetW, targetH)
+                if (drawEyeBase && hasBase) {
+                    drawConcentricEyeBase(
+                        canvas = canvas,
+                        cx = cx,
+                        cy = cy,
+                        baseRadius = item.printedBaseDiameterMm * pxPerMm * 0.5f + baseBleedPx,
+                        stemRadiusX = wStemPx * 0.5f,
+                        stemRadiusY = hStemPx * 0.5f,
+                        unitPerMm = pxPerMm,
+                        eyeBase = config.eyeBase,
+                        colorMode = config.colorMode
                     )
-                    if (raw != null) {
-                        try {
-                            EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
-                        } finally {
-                            if (!raw.isRecycled) raw.recycle()
-                        }
-                    } else {
-                        AppRuntimeDiagnostics.logWarning(
-                            "EXPORT_ASSET",
-                            "眼珠素材位图解码失败，已用空白占位: asset=${asset.name}, file=${AppRuntimeDiagnostics.sanitizeFileRef(rawPath)}"
+                }
+
+                if (drawStem) {
+                    val useRight = item.isRightEyeInPair && asset.isPairedAsset
+                    val cacheKey = if (useRight) "${asset.id}_R" else "${asset.id}_L"
+
+                    val targetW = ((stemWMm + stemBleedMm * 2f) * targetPxPerMm)
+                        .roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                    val targetH = ((stemHMm + stemBleedMm * 2f) * targetPxPerMm)
+                        .roundToInt().coerceIn(32, maxItemBitmapSidePx)
+
+                    val bmp = processedCache.getOrPut(cacheKey) {
+                        val rawPath = asset.bitmapPathFor(item.isRightEyeInPair)
+                        val raw = decodeBoundedAssetBitmap(
+                            path = rawPath,
+                            minRequiredPx = max(targetW, targetH)
                         )
-                        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                        if (raw != null) {
+                            try {
+                                EyeBitmapProcessor.processAssetBitmap(raw, asset, context, config.colorMode)
+                            } finally {
+                                if (!raw.isRecycled) raw.recycle()
+                            }
+                        } else {
+                            AppRuntimeDiagnostics.logWarning(
+                                "EXPORT_ASSET",
+                                "眼珠素材位图解码失败，已用空白占位: asset=${asset.name}, file=${AppRuntimeDiagnostics.sanitizeFileRef(rawPath)}"
+                            )
+                            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                        }
+                    }
+
+                    val boxW = (wStemPx + stemBleedPx * 2f).coerceAtLeast(1f)
+                    val boxH = (hStemPx + stemBleedPx * 2f).coerceAtLeast(1f)
+                    val (fitW, fitH) = EyeMetrics.fitProportionalBox(
+                        bmpW = bmp.width,
+                        bmpH = bmp.height,
+                        boxW = boxW,
+                        boxH = boxH,
+                        lockAspectRatio = asset.lockAspectRatio
+                    )
+                    val drawTargetW = ((fitW / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                    val drawTargetH = ((fitH / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
+                    val effectiveResampledKey = "${cacheKey}_${drawTargetW}x${drawTargetH}"
+                    val drawBmp = getOrBuildResampled(
+                        src = bmp,
+                        cacheKey = effectiveResampledKey,
+                        targetW = drawTargetW,
+                        targetH = drawTargetH,
+                        cache = resampledCache
+                    )
+
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    if (item.rotationDeg != 0f) canvas.rotate(item.rotationDeg)
+                    if (item.mirrorHorizontal) canvas.scale(-1f, 1f)
+
+                    val drawRect = RectF(
+                        -fitW * 0.5f,
+                        -fitH * 0.5f,
+                        fitW * 0.5f,
+                        fitH * 0.5f
+                    )
+                    canvas.drawBitmap(drawBmp, null, drawRect, bitmapPaint)
+                    canvas.restore()
+
+                    evictBitmapCacheIfOverBudget(processedCache, keepKey = cacheKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
+                    evictBitmapCacheIfOverBudget(resampledCache, keepKey = effectiveResampledKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
+                }
+
+                if (drawGuides) {
+                    if (config.guides.cutCircleEnabled) {
+                        canvas.drawOval(RectF(cx - wPx * 0.5f, cy - hPx * 0.5f, cx + wPx * 0.5f, cy + hPx * 0.5f), cutPaint)
+                    }
+
+                    if (includeIrisGuide && config.guides.irisGuideEnabled) {
+                        val iw = wStemPx * item.irisRatio
+                        val ih = hStemPx * item.irisRatio
+                        canvas.drawOval(RectF(cx - iw * 0.5f, cy - ih * 0.5f, cx + iw * 0.5f, cy + ih * 0.5f), irisPaint)
+                    }
+
+                    if (config.guides.crosshairEnabled) {
+                        val arm = min(wStemPx, hStemPx) * 0.14f
+                        canvas.drawLine(cx - arm, cy, cx + arm, cy, crossPaint)
+                        canvas.drawLine(cx, cy - arm, cx, cy + arm, crossPaint)
+                    }
+
+                    if (config.guides.labelEnabled && item.label.isNotBlank()) {
+                        val labelY = cy + hPx * 0.5f + bleedPx + 2.4f * pxPerMm
+                        canvas.drawText(item.label, cx, labelY, labelPaint)
                     }
                 }
-
-                val boxW = (wPx + bleedPx * 2f).coerceAtLeast(1f)
-                val boxH = (hPx + bleedPx * 2f).coerceAtLeast(1f)
-                val (fitW, fitH) = EyeMetrics.fitProportionalBox(
-                    bmpW = bmp.width,
-                    bmpH = bmp.height,
-                    boxW = boxW,
-                    boxH = boxH,
-                    lockAspectRatio = asset.lockAspectRatio
-                )
-                val drawTargetW = ((fitW / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
-                val drawTargetH = ((fitH / pxPerMm) * targetPxPerMm).roundToInt().coerceIn(32, maxItemBitmapSidePx)
-                val effectiveResampledKey = "${cacheKey}_${drawTargetW}x${drawTargetH}"
-                val drawBmp = getOrBuildResampled(
-                    src = bmp,
-                    cacheKey = effectiveResampledKey,
-                    targetW = drawTargetW,
-                    targetH = drawTargetH,
-                    cache = resampledCache
-                )
-
-                canvas.save()
-                canvas.translate(cx, cy)
-                if (item.rotationDeg != 0f) canvas.rotate(item.rotationDeg)
-                if (item.mirrorHorizontal) canvas.scale(-1f, 1f)
-
-                val drawRect = RectF(
-                    -fitW * 0.5f,
-                    -fitH * 0.5f,
-                    fitW * 0.5f,
-                    fitH * 0.5f
-                )
-                canvas.drawBitmap(drawBmp, null, drawRect, bitmapPaint)
-                canvas.restore()
-
-                evictBitmapCacheIfOverBudget(processedCache, keepKey = cacheKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
-                evictBitmapCacheIfOverBudget(resampledCache, keepKey = effectiveResampledKey, maxBytes = MAX_DRAW_CACHE_BYTES, deferRecycleInto = deferBitmapRecycleInto)
-
-                if (config.guides.cutCircleEnabled) {
-                    canvas.drawOval(RectF(cx - wPx * 0.5f, cy - hPx * 0.5f, cx + wPx * 0.5f, cy + hPx * 0.5f), cutPaint)
-                }
-
-                if (includeIrisGuide && config.guides.irisGuideEnabled) {
-                    val iw = wPx * item.irisRatio
-                    val ih = hPx * item.irisRatio
-                    canvas.drawOval(RectF(cx - iw * 0.5f, cy - ih * 0.5f, cx + iw * 0.5f, cy + ih * 0.5f), irisPaint)
-                }
-
-                if (config.guides.crosshairEnabled) {
-                    val arm = min(wPx, hPx) * 0.14f
-                    canvas.drawLine(cx - arm, cy, cx + arm, cy, crossPaint)
-                    canvas.drawLine(cx, cy - arm, cx, cy + arm, crossPaint)
-                }
-
-                if (config.guides.labelEnabled && item.label.isNotBlank()) {
-                    val labelY = cy + hPx * 0.5f + bleedPx + 2.4f * pxPerMm
-                    canvas.drawText(item.label, cx, labelY, labelPaint)
-                }
             }
 
-            if (config.guides.calibrationRulerEnabled) {
-                drawCalibrationRuler(
-                    canvas = canvas,
-                    paperW = page.widthMm,
-                    marginLeft = config.margins.left,
-                    marginTop = config.margins.top,
-                    pxPerMm = pxPerMm
-                )
-            }
+            if (drawGuides) {
+                if (config.guides.calibrationRulerEnabled) {
+                    drawCalibrationRuler(
+                        canvas = canvas,
+                        paperW = page.widthMm,
+                        marginLeft = config.margins.left,
+                        marginTop = config.margins.top,
+                        pxPerMm = pxPerMm
+                    )
+                }
 
-            if (config.guides.colorCalibrationBarEnabled) {
-                drawCalibrationBar(
-                    canvas = canvas,
-                    paperW = page.widthMm,
-                    paperH = page.heightMm,
-                    marginBottom = config.margins.bottom,
-                    pxPerMm = pxPerMm,
-                    colorMode = config.colorMode
-                )
-            }
+                if (config.guides.colorCalibrationBarEnabled) {
+                    drawCalibrationBar(
+                        canvas = canvas,
+                        paperW = page.widthMm,
+                        paperH = page.heightMm,
+                        marginBottom = config.margins.bottom,
+                        pxPerMm = pxPerMm,
+                        colorMode = config.colorMode
+                    )
+                }
 
-            if (config.guides.applyShowcaseWatermark && config.showcaseConfig.watermarkEnabled) {
-                val canvasW = page.widthMm * pxPerMm
-                val canvasH = page.heightMm * pxPerMm
-                drawWatermarkOverlay(
-                    canvas = canvas,
-                    widthPx = canvasW,
-                    heightPx = canvasH,
-                    sc = config.showcaseConfig,
-                    referenceBgArgb = if ((bgColor ushr 24) == 0) Color.WHITE else bgColor,
-                    paddingPx = canvasW * 0.04f
-                )
+                if (config.guides.applyShowcaseWatermark && config.showcaseConfig.watermarkEnabled) {
+                    val canvasW = page.widthMm * pxPerMm
+                    val canvasH = page.heightMm * pxPerMm
+                    drawWatermarkOverlay(
+                        canvas = canvas,
+                        widthPx = canvasW,
+                        heightPx = canvasH,
+                        sc = config.showcaseConfig,
+                        referenceBgArgb = if ((bgColor ushr 24) == 0) Color.WHITE else bgColor,
+                        paddingPx = canvasW * 0.04f
+                    )
+                }
             }
         } finally {
             if (ownsCaches) {

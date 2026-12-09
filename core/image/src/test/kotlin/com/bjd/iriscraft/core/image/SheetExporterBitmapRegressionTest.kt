@@ -7,14 +7,18 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeBaseConfig
 import com.bjd.iriscraft.core.model.EyeMetrics
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.MarginsMm
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PlacedEyeItem
 import com.bjd.iriscraft.core.model.PrintGuidesConfig
+import com.bjd.iriscraft.core.model.ShowcaseCardItem
+import com.bjd.iriscraft.core.model.ShowcasePlan
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -341,6 +345,236 @@ class SheetExporterBitmapRegressionTest {
             } finally {
                 rendered?.recycle()
             }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun imageMetadataHelper_parsesPngPhysAndJpegJfifAndPsdResolutionDpi() {
+        // Synthetic PNG with pHYs chunk = 23622 px/m (~600 DPI)
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+            0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x09, // length = 9
+            'p'.code.toByte(), 'H'.code.toByte(), 'Y'.code.toByte(), 's'.code.toByte(),
+            0x00, 0x00, 0x5C, 0x46, // 23622
+            0x00, 0x00, 0x5C, 0x46, // 23622
+            0x01,                   // unit = meter
+            0x00, 0x00, 0x00, 0x00  // dummy crc
+        )
+        val pngDpi = ImageMetadataHelper.readPhysicalDpi(pngBytes)
+        assertNotNull(pngDpi)
+        assertEquals(600.0, pngDpi!!.first, 0.5)
+        assertEquals(600.0, pngDpi.second, 0.5)
+
+        // Synthetic JPEG APP0 JFIF with 300 DPI (units = 1)
+        val jpegBytes = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(), 0xE0.toByte(),
+            0x00, 0x10, // length = 16
+            'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 0x00,
+            0x01, 0x01, // version 1.1
+            0x01,       // units = dots per inch
+            0x01, 0x2C, // Xdensity = 300
+            0x01, 0x2C, // Ydensity = 300
+            0x00, 0x00
+        )
+        val jpegDpi = ImageMetadataHelper.readPhysicalDpi(jpegBytes)
+        assertNotNull(jpegDpi)
+        assertEquals(300.0, jpegDpi!!.first, 0.1)
+        assertEquals(300.0, jpegDpi.second, 0.1)
+
+        // Synthetic PSD 8BPS with 0x03ED 900.0 PPI (900 * 65536 = 0x03840000)
+        val psdHeader = ByteArray(26 + 4 + 4 + 28)
+        psdHeader[0] = '8'.code.toByte(); psdHeader[1] = 'B'.code.toByte()
+        psdHeader[2] = 'P'.code.toByte(); psdHeader[3] = 'S'.code.toByte()
+        // colorModeLen = 0 at offset 26..29; resourcesLen = 28 at offset 30..33
+        psdHeader[33] = 28
+        var p = 34
+        psdHeader[p++] = '8'.code.toByte(); psdHeader[p++] = 'B'.code.toByte()
+        psdHeader[p++] = 'I'.code.toByte(); psdHeader[p++] = 'M'.code.toByte()
+        psdHeader[p++] = 0x03; psdHeader[p++] = 0xED.toByte()
+        psdHeader[p++] = 0; psdHeader[p++] = 0 // empty pascal name
+        psdHeader[p++] = 0; psdHeader[p++] = 0; psdHeader[p++] = 0; psdHeader[p++] = 16 // dataLen = 16
+        psdHeader[p++] = 0x03; psdHeader[p++] = 0x84.toByte(); psdHeader[p++] = 0x00; psdHeader[p++] = 0x00 // hRes = 900.0
+        psdHeader[p++] = 0x00; psdHeader[p++] = 0x01 // ppi
+        psdHeader[p++] = 0x00; psdHeader[p++] = 0x02 // cm
+        psdHeader[p++] = 0x03; psdHeader[p++] = 0x84.toByte(); psdHeader[p++] = 0x00; psdHeader[p++] = 0x00 // vRes = 900.0
+        psdHeader[p++] = 0x00; psdHeader[p++] = 0x01 // ppi
+        psdHeader[p++] = 0x00; psdHeader[p++] = 0x02 // cm
+        val psdDpi = ImageMetadataHelper.readPhysicalDpi(psdHeader)
+        assertNotNull(psdDpi)
+        assertEquals(900.0, psdDpi!!.first, 0.1)
+        assertEquals(900.0, psdDpi.second, 0.1)
+    }
+
+    @Test
+    fun exportPrintPng_withConcentricEyeBase_rendersFullPipelineAtExactPhysicalDimensions() = runBlocking {
+        val tempRoot = Files.createTempDirectory("lumi_eyebase_").toFile()
+        try {
+            val inputDir = File(tempRoot, "inputs")
+            val exportDir = File(tempRoot, "exports")
+            val eyeFile = createPaintedIrisFile(inputDir, "stem.png", 120, 120, Color.rgb(30, 90, 230))
+            val asset = makeSmallEyeAsset(eyeFile, 120, 120, diameterMm = 8f)
+
+            val config = LayoutConfig(
+                paperWidthMm = 40f,
+                paperHeightMm = 40f,
+                dpi = 300,
+                eyeBase = EyeBaseConfig(
+                    enabled = true,
+                    defaultDiameterMm = 18f,
+                    colorArgb = Color.rgb(255, 190, 220),
+                    softRimShadowEnabled = true,
+                    softRimShadowStrength = 0.3f,
+                    stemGuideEnabled = true
+                ),
+                guides = PrintGuidesConfig(
+                    cutCircleEnabled = true,
+                    crosshairEnabled = true,
+                    irisGuideEnabled = true,
+                    labelEnabled = true,
+                    colorCalibrationBarEnabled = false
+                )
+            )
+            val page = LayoutPage(
+                pageIndex = 0,
+                widthMm = 40f,
+                heightMm = 40f,
+                items = listOf(
+                    PlacedEyeItem(
+                        instanceId = "eb_1",
+                        assetId = asset.id,
+                        pageIndex = 0,
+                        centerXMm = 20f,
+                        centerYMm = 20f,
+                        printedWidthMm = 18f,
+                        printedHeightMm = 18f,
+                        targetWidthMm = 18f,
+                        targetHeightMm = 18f,
+                        stemPrintedWidthMm = 8f,
+                        stemPrintedHeightMm = 8f,
+                        printedBaseDiameterMm = 18f,
+                        label = "#01 8mm / 底18mm"
+                    )
+                )
+            )
+            val outFile = File(exportDir, "eyebase_sheet.png")
+            val result = SheetExporter.exportPrintPng(
+                context = RuntimeEnvironment.getApplication(),
+                page = page,
+                assetsById = mapOf(asset.id to asset),
+                config = config,
+                outputFile = outFile,
+                includeIrisGuide = true
+            )
+            assertTrue(result.file.exists() && result.file.length() > 0L)
+            assertEquals(300, result.actualDpi)
+            val rendered = BitmapFactory.decodeFile(result.file.absolutePath)
+            assertNotNull(rendered)
+            try {
+                // 40mm @ 300 DPI = 472px
+                assertEquals(472, rendered!!.width)
+                assertEquals(472, rendered.height)
+            } finally {
+                rendered?.recycle()
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportPrintAndShowcasePsdWithWriter_withEyeBase_emitsAllEditableLayers() = runBlocking {
+        val tempRoot = Files.createTempDirectory("lumi_psd_passes_").toFile()
+        try {
+            val inputDir = File(tempRoot, "inputs")
+            val exportDir = File(tempRoot, "exports")
+            val eyeFile = createPaintedIrisFile(inputDir, "psd_stem.png", 100, 100, Color.rgb(60, 150, 240))
+            val asset = makeSmallEyeAsset(eyeFile, 100, 100, diameterMm = 8f)
+
+            val config = LayoutConfig(
+                paperWidthMm = 40f,
+                paperHeightMm = 40f,
+                dpi = 150,
+                colorMode = OutputColorMode.CMYK,
+                eyeBase = EyeBaseConfig(enabled = true, defaultDiameterMm = 16f),
+                guides = PrintGuidesConfig(cutCircleEnabled = true, labelEnabled = false, colorCalibrationBarEnabled = false)
+            )
+            val page = LayoutPage(
+                pageIndex = 0,
+                widthMm = 40f,
+                heightMm = 40f,
+                items = listOf(
+                    PlacedEyeItem(
+                        instanceId = "p1",
+                        assetId = asset.id,
+                        centerXMm = 20f,
+                        centerYMm = 20f,
+                        printedWidthMm = 16f,
+                        printedHeightMm = 16f,
+                        targetWidthMm = 16f,
+                        targetHeightMm = 16f,
+                        stemPrintedWidthMm = 8f,
+                        stemPrintedHeightMm = 8f,
+                        printedBaseDiameterMm = 16f
+                    )
+                )
+            )
+            val capturedPrintLayers = mutableListOf<String>()
+            var capturedColorMode: OutputColorMode? = null
+            val printOut = File(exportDir, "print_multi.psd")
+            val printRes = SheetExporter.exportPrintPsdWithWriter(
+                context = RuntimeEnvironment.getApplication(),
+                page = page,
+                assetsById = mapOf(asset.id to asset),
+                config = config,
+                outputFile = printOut,
+                writeSingleLayer = { _, _, _, _, _ -> error("Should use multi-layer path when eye base is active") },
+                encodePassLayer = { bmp, name, mode ->
+                    assertTrue(!bmp.isRecycled)
+                    capturedPrintLayers += name
+                    capturedColorMode = mode
+                    name
+                },
+                writeMultiLayer = { merged, layers, _, _, outFile ->
+                    assertTrue(!merged.isRecycled)
+                    outFile.writeBytes("PSD_OK:${layers.joinToString(",")}".toByteArray())
+                }
+            )
+            assertEquals(4, printRes.layerCount)
+            assertEquals(OutputColorMode.CMYK, capturedColorMode)
+            assertEquals(listOf("画布底色层", "眼底垫片层", "眼柄图案层", "裁切与标号辅助层"), capturedPrintLayers)
+
+            val showcasePlan = ShowcasePlan(
+                widthPx = 600,
+                heightPx = 700,
+                columns = 1,
+                rows = 1,
+                cards = listOf(ShowcaseCardItem(asset.id, asset.name, asset.code, "8mm / 底16mm", 0, 0))
+            )
+            val capturedShowcaseLayers = mutableListOf<String>()
+            val showcaseOut = File(exportDir, "showcase_multi.psd")
+            val scRes = SheetExporter.exportShowcasePsdWithWriter(
+                context = RuntimeEnvironment.getApplication(),
+                plan = showcasePlan,
+                assetsById = mapOf(asset.id to asset),
+                config = config,
+                outputFile = showcaseOut,
+                writeSingleLayer = { _, _, _, _, _ -> error("Should use multi-layer path when eye base is active") },
+                encodePassLayer = { bmp, name, _ ->
+                    assertTrue(!bmp.isRecycled)
+                    capturedShowcaseLayers += name
+                    name
+                },
+                writeMultiLayer = { merged, layers, _, _, outFile ->
+                    assertTrue(!merged.isRecycled)
+                    outFile.writeBytes("SC_PSD_OK:${layers.joinToString(",")}".toByteArray())
+                }
+            )
+            assertEquals(4, scRes.layerCount)
+            assertEquals(listOf("背景与卡片层", "眼底垫片层", "眼柄图案层", "文字与水印层"), capturedShowcaseLayers)
         } finally {
             tempRoot.deleteRecursively()
         }
