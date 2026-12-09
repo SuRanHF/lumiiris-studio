@@ -14,9 +14,11 @@ data class AppStorageUsage(
     val psdTempBytes: Long,
     val updateApkBytes: Long,
     val exportCacheBytes: Long,
-    val projectAssetsBytes: Long
+    val projectAssetsBytes: Long,
+    val eyeLibraryBytes: Long = 0L
 ) {
     val totalCacheBytes: Long get() = psdTempBytes + updateApkBytes + exportCacheBytes
+    val totalPersistentBytes: Long get() = projectAssetsBytes + eyeLibraryBytes
 }
 
 class ProjectRepository(private val context: Context) {
@@ -73,7 +75,8 @@ class ProjectRepository(private val context: Context) {
             psdTempBytes = dirBytes(File(cacheDir, "psd_imports")),
             updateApkBytes = dirBytes(File(cacheDir, "updates")),
             exportCacheBytes = dirBytes(File(cacheDir, "exports")),
-            projectAssetsBytes = dirBytes(projectsDir)
+            projectAssetsBytes = dirBytes(projectsDir),
+            eyeLibraryBytes = dirBytes(File(context.filesDir, "eye_library"))
         )
     }
 
