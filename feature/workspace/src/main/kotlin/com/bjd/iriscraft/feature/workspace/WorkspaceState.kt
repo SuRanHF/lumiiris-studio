@@ -1,6 +1,7 @@
 package com.bjd.iriscraft.feature.workspace
 
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeLibraryGroup
 import com.bjd.iriscraft.core.model.EyeSourceType
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPlan
@@ -49,10 +50,43 @@ data class PendingMultiEyeSplit(
     val psdSourcePath: String?,
     val psdLayers: List<PsdLayerNode>,
     val psdGroupId: String? = null,
+    val sourceDpi: Float = 0f,
+    val importGroupId: String? = null,
+    val importGroupName: String? = null,
     val plan: EyeAutoSplitPlan,
     val candidates: List<DetectedEyeCandidate>,
     val colorVariantBatch: PendingColorVariantBatch? = null
 )
+
+data class WorkspaceAssetGroupSummary(
+    val groupId: String,
+    val name: String,
+    val assets: List<EyeAsset>
+) {
+    val enabledCount: Int get() = assets.count { it.enabled }
+    val allEnabled: Boolean get() = assets.isNotEmpty() && assets.all { it.enabled }
+    val avgWeight: Float get() = if (assets.isEmpty()) 1f else assets.map { it.effectiveLayoutWeight }.average().toFloat()
+}
+
+fun List<EyeAsset>.groupedByImportOrder(): List<WorkspaceAssetGroupSummary> {
+    if (isEmpty()) return emptyList()
+    val buckets = LinkedHashMap<String, MutableList<EyeAsset>>()
+    val names = HashMap<String, String>()
+    for (asset in this) {
+        val gid = asset.effectiveImportGroupId
+        buckets.getOrPut(gid) { mutableListOf() }.add(asset)
+        if (!names.containsKey(gid) || !asset.importGroupName.isNullOrBlank()) {
+            names[gid] = asset.effectiveImportGroupName
+        }
+    }
+    return buckets.entries.map { (gid, list) ->
+        WorkspaceAssetGroupSummary(
+            groupId = gid,
+            name = names[gid] ?: "默认素材组",
+            assets = list
+        )
+    }
+}
 
 data class ExportResultFeedback(
     val title: String,
@@ -89,5 +123,9 @@ data class WorkspaceUiState(
     val exportErrorMessage: String? = null,
     val tryOnConfig: TryOnConfig = TryOnConfig(),
     val savedDollHeads: List<SavedDollHeadProfile> = emptyList(),
-    val tryOnMaskVersion: Int = 0
+    val tryOnMaskVersion: Int = 0,
+    val eyeLibraryGroups: List<EyeLibraryGroup> = emptyList(),
+    val selectedImportGroupId: String? = null,
+    val isTopAssetRowExpanded: Boolean = true,
+    val showEyeLibrarySheet: Boolean = false
 )

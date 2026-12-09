@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
@@ -540,13 +541,17 @@ fun InteractiveSheetCanvas(
                 style = Stroke(width = 1.dp.toPx(), pathEffect = marginDashEffect)
             )
 
-            val cutColor = Color(config.guides.cutCircleColorArgb)
+            val cutColor = Color(EyeBitmapProcessor.proofArgbColor(config.guides.cutCircleColorArgb, config.colorMode))
             val cutStrokePx = (config.guides.cutCircleStrokeMm * pxPerMm).coerceAtLeast(1f)
             val cutEffect = if (config.guides.cutCircleStyle == CutLineStyle.DASHED) dashedCutEffect else null
-            val irisColor = Color(config.guides.irisGuideColorArgb)
+            val irisColor = Color(EyeBitmapProcessor.proofArgbColor(config.guides.irisGuideColorArgb, config.colorMode))
             val irisStrokePx = 1.2.dp.toPx()
             val crossStrokePx = 1.dp.toPx()
             val selStrokePx = 2.5.dp.toPx()
+            val eyeBaseFillColor = Color(EyeBitmapProcessor.proofArgbColor(config.eyeBase.colorArgb, config.colorMode))
+            val eyeBaseShadowBase = Color(EyeBitmapProcessor.proofArgbColor(config.eyeBase.softRimShadowColorArgb, config.colorMode))
+            val eyeBaseStemGuideColor = Color(EyeBitmapProcessor.proofArgbColor(config.eyeBase.stemGuideColorArgb, config.colorMode))
+            val eyeBaseStemEffect = if (config.eyeBase.stemGuideStyle == CutLineStyle.DASHED) irisDashEffect else null
             labelPaint.textSize = (2.3f * pxPerMm).coerceIn(14f, 40f)
 
             for (item in page.items) {
@@ -557,7 +562,8 @@ fun InteractiveSheetCanvas(
                 val cy = originY + item.effectiveCenterYMm * pxPerMm
                 val wPx = item.printedWidthMm * pxPerMm
                 val hPx = item.printedHeightMm * pxPerMm
-                val bleedPx = config.guides.bleedMm * pxPerMm
+                val bleedMm = config.guides.bleedMm.coerceAtLeast(0f)
+                val bleedPx = bleedMm * pxPerMm
 
                 // Viewport culling: skip off-screen items completely when zoomed in
                 val halfExtent = max(wPx, hPx) * 0.6f + bleedPx
@@ -567,6 +573,51 @@ fun InteractiveSheetCanvas(
                     continue
                 }
 
+                val hasBase = item.printedBaseDiameterMm > 0.01f
+                val stemWMm = item.effectiveStemPrintedWidthMm
+                val stemHMm = item.effectiveStemPrintedHeightMm
+                val wStemPx = stemWMm * pxPerMm
+                val hStemPx = stemHMm * pxPerMm
+                val baseCoversOuter = hasBase && item.printedBaseDiameterMm >= max(stemWMm, stemHMm) - 0.01f
+                val baseBleedPx = if (baseCoversOuter) bleedPx else 0f
+                val stemBleedPx = if (baseCoversOuter) 0f else bleedPx
+
+                if (hasBase) {
+                    val baseRadius = (item.printedBaseDiameterMm * pxPerMm * 0.5f + baseBleedPx).coerceAtLeast(1f)
+                    val center = Offset(cx, cy)
+                    drawCircle(color = eyeBaseFillColor, radius = baseRadius, center = center)
+                    if (config.eyeBase.softRimShadowEnabled && config.eyeBase.softRimShadowStrength > 0.005f) {
+                        val s = config.eyeBase.softRimShadowStrength.coerceIn(0f, 0.85f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.66f to eyeBaseShadowBase.copy(alpha = 0f),
+                                    0.88f to eyeBaseShadowBase.copy(alpha = (s * 0.45f).coerceIn(0f, 1f)),
+                                    1.0f to eyeBaseShadowBase.copy(alpha = s)
+                                ),
+                                center = center,
+                                radius = baseRadius
+                            ),
+                            radius = baseRadius,
+                            center = center
+                        )
+                        drawCircle(
+                            color = eyeBaseShadowBase.copy(alpha = (s * 0.55f).coerceIn(0f, 1f)),
+                            radius = baseRadius,
+                            center = center,
+                            style = Stroke(width = max(0.8f, 0.09f * pxPerMm))
+                        )
+                    }
+                    if (config.eyeBase.stemGuideEnabled && wStemPx > 1f && hStemPx > 1f) {
+                        drawOval(
+                            color = eyeBaseStemGuideColor,
+                            topLeft = Offset(cx - wStemPx * 0.5f, cy - hStemPx * 0.5f),
+                            size = Size(wStemPx, hStemPx),
+                            style = Stroke(width = max(0.8f, 0.14f * pxPerMm), pathEffect = eyeBaseStemEffect)
+                        )
+                    }
+                }
+
                 val useRight = item.isRightEyeInPair && asset.isPairedAsset
                 val sideTag = if (useRight) "R" else "L"
                 val sidePath = asset.bitmapPathFor(item.isRightEyeInPair)
@@ -574,8 +625,8 @@ fun InteractiveSheetCanvas(
                 val bmp = bitmapCache[key]
 
                 if (bmp != null) {
-                    val boxW = (wPx + bleedPx * 2f).coerceAtLeast(1f)
-                    val boxH = (hPx + bleedPx * 2f).coerceAtLeast(1f)
+                    val boxW = (wStemPx + stemBleedPx * 2f).coerceAtLeast(1f)
+                    val boxH = (hStemPx + stemBleedPx * 2f).coerceAtLeast(1f)
                     val (fitW, fitH) = EyeMetrics.fitProportionalBox(
                         bmpW = bmp.width,
                         bmpH = bmp.height,
@@ -607,8 +658,8 @@ fun InteractiveSheetCanvas(
                 } else {
                     drawOval(
                         color = palette.primary.copy(alpha = 0.25f),
-                        topLeft = Offset(cx - wPx * 0.5f, cy - hPx * 0.5f),
-                        size = Size(wPx, hPx)
+                        topLeft = Offset(cx - wStemPx * 0.5f, cy - hStemPx * 0.5f),
+                        size = Size(wStemPx, hStemPx)
                     )
                 }
 
@@ -622,8 +673,8 @@ fun InteractiveSheetCanvas(
                 }
 
                 if (config.guides.irisGuideEnabled) {
-                    val iw = wPx * item.irisRatio
-                    val ih = hPx * item.irisRatio
+                    val iw = wStemPx * item.irisRatio
+                    val ih = hStemPx * item.irisRatio
                     drawOval(
                         color = irisColor,
                         topLeft = Offset(cx - iw * 0.5f, cy - ih * 0.5f),
@@ -633,7 +684,7 @@ fun InteractiveSheetCanvas(
                 }
 
                 if (config.guides.crosshairEnabled) {
-                    val arm = min(wPx, hPx) * 0.16f
+                    val arm = min(wStemPx, hStemPx) * 0.16f
                     drawLine(cutColor, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth = crossStrokePx)
                     drawLine(cutColor, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth = crossStrokePx)
                 }

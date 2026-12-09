@@ -77,7 +77,11 @@ class MainActivity : ComponentActivity() {
                 factory = object : ViewModelProvider.Factory {
                     @Suppress("UNCHECKED_CAST")
                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        return WorkspaceViewModel(applicationContext, container.projectRepository) as T
+                        return WorkspaceViewModel(
+                            appContext = applicationContext,
+                            projectRepository = container.projectRepository,
+                            eyeLibraryRepository = container.eyeLibraryRepository
+                        ) as T
                     }
                 }
             )

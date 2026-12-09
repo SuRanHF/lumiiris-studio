@@ -473,7 +473,12 @@ fun SettingsScreen(
                         color = palette.textSecondary
                     )
                     Text(
-                        "已保存工程与素材占用：${fmtMb(usage.projectAssetsBytes)}（清理缓存不会影响已保存工程与当前工作台素材）",
+                        "已保存工程草稿占用：${fmtMb(usage.projectAssetsBytes)} · 眼珠库持久素材：${fmtMb(usage.eyeLibraryBytes)}",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        "清理临时缓存绝不会影响已保存工程、当前工作台素材或眼珠库内的常驻眼珠。",
                         fontSize = 11.sp,
                         color = palette.textSecondary
                     )

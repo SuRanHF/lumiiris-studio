@@ -53,7 +53,10 @@ internal object WorkspaceAssetFactory {
         widthPx: Int,
         heightPx: Int,
         verticalContentRatio: Float,
-        targetVerticalMm: Float
+        targetVerticalMm: Float,
+        sourceDpi: Float = 0f,
+        importGroupId: String? = null,
+        importGroupName: String? = null
     ): EyeAsset = EyeMetrics.applyCalibratedVerticalDiameter(
         EyeAsset(
             id = id,
@@ -67,7 +70,10 @@ internal object WorkspaceAssetFactory {
             psdGroupId = psdGroupId,
             originalWidthPx = widthPx,
             originalHeightPx = heightPx,
-            verticalContentRatio = verticalContentRatio
+            verticalContentRatio = verticalContentRatio,
+            sourceDpi = sourceDpi,
+            importGroupId = importGroupId,
+            importGroupName = importGroupName
         ),
         targetVerticalMm
     )
@@ -84,7 +90,10 @@ internal object WorkspaceAssetFactory {
         widthPx: Int,
         heightPx: Int,
         verticalContentRatio: Float,
-        targetVerticalMm: Float
+        targetVerticalMm: Float,
+        sourceDpi: Float = 0f,
+        importGroupId: String? = null,
+        importGroupName: String? = null
     ): EyeAsset = EyeMetrics.applyCalibratedVerticalDiameter(
         EyeAsset(
             id = "${idPrefix}_${UUID.randomUUID().toString().take(8)}",
@@ -97,7 +106,10 @@ internal object WorkspaceAssetFactory {
             psdGroupId = psdGroupId,
             originalWidthPx = widthPx,
             originalHeightPx = heightPx,
-            verticalContentRatio = verticalContentRatio
+            verticalContentRatio = verticalContentRatio,
+            sourceDpi = sourceDpi,
+            importGroupId = importGroupId,
+            importGroupName = importGroupName
         ),
         targetVerticalMm
     )

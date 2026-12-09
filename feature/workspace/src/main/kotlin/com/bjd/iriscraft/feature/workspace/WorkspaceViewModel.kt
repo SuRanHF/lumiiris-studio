@@ -13,6 +13,7 @@ import com.bjd.iriscraft.core.image.DollHeadAiDetector
 import com.bjd.iriscraft.core.image.DollHeadSocketAnalyzer
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
+import com.bjd.iriscraft.core.image.ImageMetadataHelper
 import com.bjd.iriscraft.core.image.SheetExporter
 import com.bjd.iriscraft.core.layout.DefaultPrintLayoutEngine
 import com.bjd.iriscraft.core.layout.DefaultShowcaseLayoutEngine
@@ -20,6 +21,7 @@ import com.bjd.iriscraft.core.layout.PrintLayoutEngine
 import com.bjd.iriscraft.core.layout.ShowcaseLayoutEngine
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeLibraryGroup
 import com.bjd.iriscraft.core.model.EyeSourceType
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.IrisProject
@@ -33,9 +35,11 @@ import com.bjd.iriscraft.core.model.SocketCutoutToolMode
 import com.bjd.iriscraft.core.model.TryOnConfig
 import com.bjd.iriscraft.core.model.TryOnSubMode
 import com.bjd.iriscraft.core.model.WorkMode
+import com.bjd.iriscraft.core.project.EyeLibraryRepository
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.psd.EyeSheetTopology
 import com.bjd.iriscraft.core.psd.PsdAndroidDecoder
+import com.bjd.iriscraft.core.psd.PsdAndroidExporter
 import com.bjd.iriscraft.core.psd.PsdColorVariantsAnalysis
 import com.bjd.iriscraft.core.psd.PsdLayerClassifier
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +87,7 @@ private data class WorkspaceHistorySnapshot(
 class WorkspaceViewModel(
     private val appContext: Context,
     private val projectRepository: ProjectRepository,
+    private val eyeLibraryRepository: EyeLibraryRepository = EyeLibraryRepository(appContext),
     private val printEngine: PrintLayoutEngine = DefaultPrintLayoutEngine(),
     private val showcaseEngine: ShowcaseLayoutEngine = DefaultShowcaseLayoutEngine(),
     private val psdDecoder: PsdAndroidDecoder = PsdAndroidDecoder()
@@ -168,6 +173,7 @@ class WorkspaceViewModel(
         viewModelScope.launch {
             val presets = projectRepository.listPresets()
             val dollHeads = projectRepository.listDollHeads()
+            val libraryGroups = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
             val existing = projectRepository.listProjects().firstOrNull()
             if (existing != null) {
                 val restoredPlan = if (existing.plan.pages.isEmpty() && existing.assets.isNotEmpty()) {
@@ -187,6 +193,7 @@ class WorkspaceViewModel(
                         showcasePlan = showcaseEngine.generateShowcase(existing.assets, existing.config),
                         savedPresets = presets,
                         savedDollHeads = dollHeads,
+                        eyeLibraryGroups = libraryGroups,
                         tryOnConfig = if (firstAsset != null) {
                             it.tryOnConfig.copy(
                                 previewDiameterMm = firstAsset.nominalDiameterMm,
@@ -198,7 +205,13 @@ class WorkspaceViewModel(
                     )
                 }
             } else {
-                _uiState.update { it.copy(savedPresets = presets, savedDollHeads = dollHeads) }
+                _uiState.update {
+                    it.copy(
+                        savedPresets = presets,
+                        savedDollHeads = dollHeads,
+                        eyeLibraryGroups = libraryGroups
+                    )
+                }
             }
             startAutoSaveObserver()
         }
@@ -254,7 +267,8 @@ class WorkspaceViewModel(
             }
             val newPlan = printEngine.generatePlan(state.assets, newCfg, state.selectedAssetId)
             val showcaseChanged = newCfg.workMode == WorkMode.SHOWCASE ||
-                newCfg.showcaseConfig != state.config.showcaseConfig
+                newCfg.showcaseConfig != state.config.showcaseConfig ||
+                newCfg.eyeBase != state.config.eyeBase
             val newShowcase = if (showcaseChanged) {
                 showcaseEngine.generateShowcase(state.assets, newCfg)
             } else {
@@ -433,6 +447,9 @@ class WorkspaceViewModel(
             val pendingSplits = mutableListOf<PendingMultiEyeSplit>()
             var lastImportedAsset: EyeAsset? = null
             val targetInitMm = defaultImportVerticalMm()
+            val batchGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+            val firstCleanName = resolveFileName(uris.first()).substringBeforeLast('.').take(16).ifBlank { "导入素材" }
+            val batchGroupName = if (uris.size > 1) "$firstCleanName 等${uris.size}张" else firstCleanName
 
             for (uri in uris) {
                 val fileName = resolveFileName(uri)
@@ -469,6 +486,9 @@ class WorkspaceViewModel(
                     }
                 } else {
                     runCatching {
+                        val detectedDpi = withContext(Dispatchers.IO) {
+                            ImageMetadataHelper.readPhysicalDpi(appContext, uri)?.second?.toFloat() ?: 0f
+                        }
                         val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 4096)
                         val pendingSplit = tryPrepareMultiEyeSplit(
                             bmp = bmp,
@@ -477,7 +497,10 @@ class WorkspaceViewModel(
                             baseName = fileName.substringBeforeLast('.').take(18),
                             sourceType = EyeSourceType.IMAGE,
                             psdSourcePath = null,
-                            psdLayers = emptyList()
+                            psdLayers = emptyList(),
+                            sourceDpi = detectedDpi,
+                            importGroupId = batchGroupId,
+                            importGroupName = batchGroupName
                         )
                         if (pendingSplit != null) {
                             pendingSplits.add(pendingSplit)
@@ -499,7 +522,10 @@ class WorkspaceViewModel(
                                 localBitmapPath = dest.absolutePath,
                                 originalWidthPx = metrics.widthPx,
                                 originalHeightPx = metrics.heightPx,
-                                verticalContentRatio = metrics.verticalContentRatio
+                                verticalContentRatio = metrics.verticalContentRatio,
+                                sourceDpi = detectedDpi,
+                                importGroupId = batchGroupId,
+                                importGroupName = batchGroupName
                             ),
                             targetInitMm
                         )
@@ -551,20 +577,31 @@ class WorkspaceViewModel(
         desiredCount: Int,
         unitMode: LayoutUnitMode,
         hGapMm: Float,
-        vGapMm: Float
+        vGapMm: Float,
+        useOriginalDpi1to1: Boolean = false,
+        alsoSaveToLibrary: Boolean = false,
+        customGroupName: String? = null
     ) {
+        val batchSet = _uiState.value.pendingQuickImportAssetIds.ifEmpty { listOf(asset.id) }.toSet()
+        val cleanGroupName = customGroupName?.trim()?.takeIf { it.isNotBlank() }
+        var savedBatchAssets: List<EyeAsset> = emptyList()
+
         _uiState.update { state ->
-            val batchSet = state.pendingQuickImportAssetIds.ifEmpty { listOf(asset.id) }.toSet()
+            pushUndoSnapshot(state)
             val updatedAssets = state.assets.map { item ->
                 if (item.id in batchSet) {
-                    EyeMetrics.applyCalibratedVerticalDiameter(
-                        item.copy(irisRatio = irisRatio, desiredCount = desiredCount),
-                        diameterMm
-                    )
+                    val renamed = if (cleanGroupName != null) item.copy(importGroupName = cleanGroupName) else item
+                    val configured = renamed.copy(irisRatio = irisRatio, desiredCount = desiredCount)
+                    if (useOriginalDpi1to1) {
+                        EyeMetrics.applyOriginalPhysicalSize(configured)
+                    } else {
+                        EyeMetrics.applyCalibratedVerticalDiameter(configured, diameterMm)
+                    }
                 } else {
                     item
                 }
             }
+            savedBatchAssets = updatedAssets.filter { it.id in batchSet }
             val newCfg = state.config.copy(
                 fillStrategy = fillStrategy,
                 unitMode = unitMode,
@@ -573,6 +610,7 @@ class WorkspaceViewModel(
             )
             val newPlan = printEngine.generatePlan(updatedAssets, newCfg, asset.id)
             val newShowcase = showcaseEngine.generateShowcase(updatedAssets, newCfg)
+            val sizeSummary = if (useOriginalDpi1to1) "原图 1:1 物理尺寸" else "真实高度 ${"%.1f".format(diameterMm)}mm"
             state.copy(
                 assets = updatedAssets,
                 config = newCfg,
@@ -583,11 +621,29 @@ class WorkspaceViewModel(
                 pendingQuickImportAssetIds = emptyList(),
                 hasManualFillStrategyOverride = (fillStrategy == FillStrategy.MIXED_BATCH),
                 currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 layoutPulseNonce = state.layoutPulseNonce + 1,
-                statusMessage = "已按真实高度 ${"%.1f".format(diameterMm)}mm 排好 ${batchSet.size} 组共 ${newPlan.statistics.totalActiveItems} 颗（${newPlan.statistics.pageCount} 页）"
+                statusMessage = "已按$sizeSummary 排好 ${batchSet.size} 款共 ${newPlan.statistics.totalActiveItems} 颗（${newPlan.statistics.pageCount} 页）"
             )
         }
         flushProjectSaveNow()
+        if (alsoSaveToLibrary && savedBatchAssets.isNotEmpty()) {
+            val libGroupName = cleanGroupName ?: savedBatchAssets.first().effectiveImportGroupName
+            viewModelScope.launch {
+                runCatching {
+                    eyeLibraryRepository.saveGroupFromAssets(libGroupName, savedBatchAssets)
+                }.onSuccess { savedGroup ->
+                    val allGroups = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(_uiState.value.eyeLibraryGroups)
+                    _uiState.update {
+                        it.copy(
+                            eyeLibraryGroups = allGroups,
+                            statusMessage = "${it.statusMessage.orEmpty()} · 已同步存入眼珠库「${savedGroup.name}」"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -740,6 +796,9 @@ class WorkspaceViewModel(
                 val firstAnalysis = withContext(Dispatchers.IO) { psdDecoder.extractMultiEyeCrops(firstBmp) }
 
                 // A2: If colorway #1 contains 2+ pairs (4+ eyes), ask user once which pair(s) to extract and batch apply to all colors!
+                val psdImportGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+                val psdImportGroupName = session.sourceFileName.substringBeforeLast('.').take(20).ifBlank { "PSD 配色组" }
+                val psdDpi = session.document.header.dpi.toFloat()
                 if (firstAnalysis.plan.pairGroups.size >= 2 && firstAnalysis.crops.size >= 2) {
                     val firstRawFile = File(assetDir, "colorbatch_raw_${UUID.randomUUID().toString().take(8)}.png")
                     withContext(Dispatchers.IO) {
@@ -771,6 +830,9 @@ class WorkspaceViewModel(
                         unsplitHeightPx = 0,
                         psdSourcePath = session.localTempPsdFile.absolutePath,
                         psdLayers = layersSnapshot,
+                        sourceDpi = psdDpi,
+                        importGroupId = psdImportGroupId,
+                        importGroupName = psdImportGroupName,
                         plan = firstAnalysis.plan,
                         candidates = candidates,
                         colorVariantBatch = PendingColorVariantBatch(
@@ -823,7 +885,10 @@ class WorkspaceViewModel(
                                 psdGroupId = designGroupId,
                                 originalWidthPx = pairMetrics.widthPx,
                                 originalHeightPx = pairMetrics.heightPx,
-                                verticalContentRatio = pairMetrics.verticalContentRatio
+                                verticalContentRatio = pairMetrics.verticalContentRatio,
+                                sourceDpi = psdDpi,
+                                importGroupId = psdImportGroupId,
+                                importGroupName = psdImportGroupName
                             ),
                             targetInitMm
                         )
@@ -854,7 +919,10 @@ class WorkspaceViewModel(
                                 psdGroupId = designGroupId,
                                 originalWidthPx = metrics.widthPx,
                                 originalHeightPx = metrics.heightPx,
-                                verticalContentRatio = metrics.verticalContentRatio
+                                verticalContentRatio = metrics.verticalContentRatio,
+                                sourceDpi = psdDpi,
+                                importGroupId = psdImportGroupId,
+                                importGroupName = psdImportGroupName
                             ),
                             targetInitMm
                         )
@@ -932,6 +1000,9 @@ class WorkspaceViewModel(
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val baseName = session.sourceFileName.substringBeforeLast('.')
                 val layers = session.document.layersTopToBottom.map { it.node }
+                val psdDpi = session.document.header.dpi.toFloat()
+                val psdGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+                val psdGroupName = baseName.take(20).ifBlank { "PSD 合并图" }
 
                 val pendingSplit = tryPrepareMultiEyeSplit(
                     bmp = bmp,
@@ -940,7 +1011,10 @@ class WorkspaceViewModel(
                     baseName = baseName,
                     sourceType = EyeSourceType.PSD_COMPOSITE,
                     psdSourcePath = session.localTempPsdFile.absolutePath,
-                    psdLayers = layers
+                    psdLayers = layers,
+                    sourceDpi = psdDpi,
+                    importGroupId = psdGroupId,
+                    importGroupName = psdGroupName
                 )
                 if (pendingSplit != null) {
                     return@runCatching pendingSplit to null
@@ -963,7 +1037,10 @@ class WorkspaceViewModel(
                         psdLayers = layers,
                         originalWidthPx = metrics.widthPx,
                         originalHeightPx = metrics.heightPx,
-                        verticalContentRatio = metrics.verticalContentRatio
+                        verticalContentRatio = metrics.verticalContentRatio,
+                        sourceDpi = psdDpi,
+                        importGroupId = psdGroupId,
+                        importGroupName = psdGroupName
                     ),
                     defaultImportVerticalMm()
                 )
@@ -1019,6 +1096,9 @@ class WorkspaceViewModel(
                 }
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
                 val baseName = "${session.sourceFileName.substringBeforeLast('.')}·图层合成"
+                val psdDpi = session.document.header.dpi.toFloat()
+                val psdGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+                val psdGroupName = session.sourceFileName.substringBeforeLast('.').take(20).ifBlank { "PSD 图层合成" }
 
                 val pendingSplit = tryPrepareMultiEyeSplit(
                     bmp = bmp,
@@ -1027,7 +1107,10 @@ class WorkspaceViewModel(
                     baseName = baseName,
                     sourceType = EyeSourceType.PSD_LAYER_COMPOSE,
                     psdSourcePath = session.localTempPsdFile.absolutePath,
-                    psdLayers = editedNodes
+                    psdLayers = editedNodes,
+                    sourceDpi = psdDpi,
+                    importGroupId = psdGroupId,
+                    importGroupName = psdGroupName
                 )
                 if (pendingSplit != null) {
                     return@runCatching pendingSplit to null
@@ -1050,7 +1133,10 @@ class WorkspaceViewModel(
                         psdLayers = editedNodes,
                         originalWidthPx = metrics.widthPx,
                         originalHeightPx = metrics.heightPx,
-                        verticalContentRatio = metrics.verticalContentRatio
+                        verticalContentRatio = metrics.verticalContentRatio,
+                        sourceDpi = psdDpi,
+                        importGroupId = psdGroupId,
+                        importGroupName = psdGroupName
                     ),
                     defaultImportVerticalMm()
                 )
@@ -1114,6 +1200,9 @@ class WorkspaceViewModel(
                 }
 
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val psdDpi = session.document.header.dpi.toFloat()
+                val splitImportGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+                val splitImportGroupName = session.sourceFileName.substringBeforeLast('.').take(20).ifBlank { "PSD 拆分" }
                 if (resolvedBitmaps.size >= 2) {
                     val splitPlan = psdDecoder.analyzePreSegmentedBitmaps(resolvedBitmaps.map { it.third })
                     val recSet = splitPlan.recommendedIndices.toSet()
@@ -1139,6 +1228,9 @@ class WorkspaceViewModel(
                         unsplitHeightPx = 0,
                         psdSourcePath = session.localTempPsdFile.absolutePath,
                         psdLayers = session.document.layersTopToBottom.map { it.node },
+                        sourceDpi = psdDpi,
+                        importGroupId = splitImportGroupId,
+                        importGroupName = splitImportGroupName,
                         plan = splitPlan,
                         candidates = candidates
                     )
@@ -1161,7 +1253,10 @@ class WorkspaceViewModel(
                             psdGroupId = gid,
                             originalWidthPx = metrics.widthPx,
                             originalHeightPx = metrics.heightPx,
-                            verticalContentRatio = metrics.verticalContentRatio
+                            verticalContentRatio = metrics.verticalContentRatio,
+                            sourceDpi = psdDpi,
+                            importGroupId = splitImportGroupId,
+                            importGroupName = splitImportGroupName
                         ),
                         defaultImportVerticalMm()
                     )
@@ -1261,7 +1356,10 @@ class WorkspaceViewModel(
                 widthPx = measured?.widthPx ?: pending.unsplitWidthPx,
                 heightPx = measured?.heightPx ?: pending.unsplitHeightPx,
                 verticalContentRatio = measured?.verticalContentRatio ?: 1.0f,
-                targetVerticalMm = defaultImportVerticalMm()
+                targetVerticalMm = defaultImportVerticalMm(),
+                sourceDpi = pending.sourceDpi,
+                importGroupId = pending.importGroupId ?: "igrp_${UUID.randomUUID().toString().take(8)}",
+                importGroupName = pending.importGroupName ?: pending.sourceFileName.substringBeforeLast('.').take(18)
             )
             addAssetAndRelayout(asset)
             _uiState.update { state ->
@@ -1332,7 +1430,10 @@ class WorkspaceViewModel(
                                 psdGroupId = "${batchDesignPrefix}_pair_$seq",
                                 originalWidthPx = pairMetrics?.widthPx ?: lc.widthPx,
                                 originalHeightPx = pairMetrics?.heightPx ?: lc.heightPx,
-                                verticalContentRatio = pairMetrics?.verticalContentRatio ?: lc.verticalContentRatio
+                                verticalContentRatio = pairMetrics?.verticalContentRatio ?: lc.verticalContentRatio,
+                                sourceDpi = pending.sourceDpi,
+                                importGroupId = pending.importGroupId ?: "igrp_$batchDesignPrefix",
+                                importGroupName = pending.importGroupName ?: pending.sourceFileName.substringBeforeLast('.').take(18)
                             ),
                             targetInitMm
                         )
@@ -1400,7 +1501,10 @@ class WorkspaceViewModel(
                                     widthPx = pairMetrics.widthPx,
                                     heightPx = pairMetrics.heightPx,
                                     verticalContentRatio = pairMetrics.verticalContentRatio,
-                                    targetVerticalMm = targetInitMm
+                                    targetVerticalMm = targetInitMm,
+                                    sourceDpi = pending.sourceDpi,
+                                    importGroupId = pending.importGroupId ?: "igrp_$batchDesignPrefix",
+                                    importGroupName = pending.importGroupName ?: pending.sourceFileName.substringBeforeLast('.').take(18)
                                 )
                             )
                         }
@@ -1484,7 +1588,10 @@ class WorkspaceViewModel(
                     widthPx = pairMetrics?.widthPx ?: leftCand.widthPx,
                     heightPx = pairMetrics?.heightPx ?: leftCand.heightPx,
                     verticalContentRatio = pairMetrics?.verticalContentRatio ?: leftCand.verticalContentRatio,
-                    targetVerticalMm = targetInitMm
+                    targetVerticalMm = targetInitMm,
+                    sourceDpi = pending.sourceDpi,
+                    importGroupId = pending.importGroupId ?: "igrp_$splitDesignPrefix",
+                    importGroupName = pending.importGroupName ?: baseName
                 )
                 addedAssets.add(asset)
             }
@@ -1551,7 +1658,10 @@ class WorkspaceViewModel(
                     widthPx = cand.widthPx,
                     heightPx = cand.heightPx,
                     verticalContentRatio = cand.verticalContentRatio,
-                    targetVerticalMm = targetInitMm
+                    targetVerticalMm = targetInitMm,
+                    sourceDpi = pending.sourceDpi,
+                    importGroupId = pending.importGroupId ?: "igrp_${UUID.randomUUID().toString().take(8)}",
+                    importGroupName = pending.importGroupName ?: baseName
                 )
                 addedAssets.add(asset)
             }
@@ -1633,7 +1743,10 @@ class WorkspaceViewModel(
         sourceType: EyeSourceType,
         psdSourcePath: String?,
         psdLayers: List<PsdLayerNode>,
-        psdGroupId: String? = null
+        psdGroupId: String? = null,
+        sourceDpi: Float = 0f,
+        importGroupId: String? = null,
+        importGroupName: String? = null
     ): PendingMultiEyeSplit? = withContext(Dispatchers.IO) {
         val plan = psdDecoder.analyzeMultiEyeBitmap(bmp)
         if (plan.regions.size < 2) {
@@ -1681,6 +1794,9 @@ class WorkspaceViewModel(
             psdSourcePath = psdSourcePath,
             psdLayers = psdLayers,
             psdGroupId = psdGroupId,
+            sourceDpi = sourceDpi,
+            importGroupId = importGroupId,
+            importGroupName = importGroupName ?: baseName,
             plan = plan,
             candidates = candidates
         )
@@ -1695,7 +1811,13 @@ class WorkspaceViewModel(
             _uiState.update { it.copy(isBusy = true, editingAssetForFission = null, statusMessage = "正在生成多色号裂变...") }
             runCatching {
                 val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
-                EyeBitmapProcessor.generateColorVariants(baseAsset, assetDir, useCurated, count)
+                EyeBitmapProcessor.generateColorVariants(baseAsset, assetDir, useCurated, count).map { variant ->
+                    variant.copy(
+                        sourceDpi = baseAsset.sourceDpi,
+                        importGroupId = baseAsset.effectiveImportGroupId,
+                        importGroupName = baseAsset.effectiveImportGroupName
+                    )
+                }
             }.onSuccess { variants ->
                 _uiState.update { state ->
                     pushUndoSnapshot(state)
@@ -2038,6 +2160,654 @@ class WorkspaceViewModel(
                     )
                 }
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 1:1 PC Parity: Multi-Layer RGB/8 & True CMYK/8 PSD Export (Print & Showcase)
+    // -----------------------------------------------------------------------
+
+    fun exportCurrentPrintPsd() {
+        val state = _uiState.value
+        val page = state.plan.pages.getOrNull(state.currentPageIndex)
+        if (page == null) {
+            val msg = "当前没有可导出的排版页，请先导入眼珠并排布"
+            _uiState.update { it.copy(exportErrorMessage = msg, statusMessage = msg) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在生成 1:1 物理尺寸 PSD（${state.config.dpi} DPI · ${state.config.colorMode.displayName}）..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_PRINT_PSD",
+                "page=${page.pageIndex + 1}/${state.plan.pages.size}, dpi=${state.config.dpi}, color=${state.config.colorMode.name}, eyeBase=${state.config.eyeBase.enabled}"
+            )
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val modeTag = if (state.config.colorMode == com.bjd.iriscraft.core.model.OutputColorMode.CMYK) "CMYK" else "RGB"
+                val file = File(outDir, "LumiIris_P${page.pageIndex + 1}_${modeTag}_${System.currentTimeMillis()}.psd")
+                SheetExporter.exportPrintPsdWithWriter(
+                    context = appContext,
+                    page = page,
+                    assetsById = state.assets.associateBy { it.id },
+                    config = state.config,
+                    outputFile = file,
+                    writeSingleLayer = { bmp, dpi, layerName, colorMode, outFile ->
+                        PsdAndroidExporter.writeSingleLayerPsd(bmp, outFile, dpi, layerName, colorMode)
+                    },
+                    encodePassLayer = { bmp, layerName, colorMode ->
+                        PsdAndroidExporter.encodeLayer(bmp, layerName, colorMode)
+                    },
+                    writeMultiLayer = { mergedBmp, encodedLayers, dpi, colorMode, outFile ->
+                        PsdAndroidExporter.writeMultiLayerPsd(mergedBmp, encodedLayers, outFile, dpi, colorMode)
+                    }
+                )
+            }.onSuccess { res ->
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_PRINT_PSD",
+                    "dpi=${res.requestedDpi}->${res.actualDpi}, layers=${res.layerCount}, color=${res.colorMode.name}, bytes=${res.file.length()}"
+                )
+                val colorTag = if (res.colorMode == com.bjd.iriscraft.core.model.OutputColorMode.CMYK) "真 CMYK/8" else "RGB/8"
+                val layerTag = if (res.layerCount > 1) "${res.layerCount} 个可编辑图层" else "单层"
+                val title = "1:1 PSD 已就绪 (${res.actualDpi} DPI · $colorTag · $layerTag)"
+                val note = buildString {
+                    if (res.wasDowngraded) {
+                        append("原设定 ${res.requestedDpi} DPI 因${res.downgradeReason ?: "设备内存限制"}，已自动降档至 ${res.actualDpi} DPI 导出（${res.widthPx}×${res.heightPx}px）。")
+                    }
+                    if (res.layerCount > 1) {
+                        if (isNotEmpty()) append("\n")
+                        append("包含可编辑图层：底色层 / 眼底垫片层 / 眼柄图案层 / 裁切辅助层，Photoshop 中可直接调色或微调。")
+                    }
+                }.ifBlank { null }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = null,
+                        lastExport = ExportResultFeedback(title, res.file, "application/octet-stream", note = note),
+                        statusMessage = "已生成 $colorTag $layerTag PSD（${res.actualDpi} DPI · ${res.widthPx}×${res.heightPx}px）"
+                    )
+                }
+            }.onFailure { err ->
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出打印 PSD",
+                    detail = "dpi=${state.config.dpi}, color=${state.config.colorMode.name}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "PSD 导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "PSD 导出失败：$reason"
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportShowcasePsd() {
+        val state = _uiState.value
+        val freshPlan = showcaseEngine.generateShowcase(state.assets, state.config)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showcasePlan = freshPlan,
+                    isBusy = true,
+                    exportErrorMessage = null,
+                    statusMessage = "正在生成色卡 PSD（${state.config.colorMode.displayName}）..."
+                )
+            }
+            AppRuntimeDiagnostics.beginOperation(
+                "EXPORT_SHOWCASE_PSD",
+                "size=${freshPlan.widthPx}x${freshPlan.heightPx}, cards=${freshPlan.cards.size}, color=${state.config.colorMode.name}"
+            )
+            runCatching {
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val modeTag = if (state.config.colorMode == com.bjd.iriscraft.core.model.OutputColorMode.CMYK) "CMYK" else "RGB"
+                val file = File(outDir, "LumiIris_Showcase_${modeTag}_${System.currentTimeMillis()}.psd")
+                SheetExporter.exportShowcasePsdWithWriter(
+                    context = appContext,
+                    plan = freshPlan,
+                    assetsById = state.assets.associateBy { it.id },
+                    config = state.config,
+                    outputFile = file,
+                    writeSingleLayer = { bmp, dpi, layerName, colorMode, outFile ->
+                        PsdAndroidExporter.writeSingleLayerPsd(bmp, outFile, dpi, layerName, colorMode)
+                    },
+                    encodePassLayer = { bmp, layerName, colorMode ->
+                        PsdAndroidExporter.encodeLayer(bmp, layerName, colorMode)
+                    },
+                    writeMultiLayer = { mergedBmp, encodedLayers, dpi, colorMode, outFile ->
+                        PsdAndroidExporter.writeMultiLayerPsd(mergedBmp, encodedLayers, outFile, dpi, colorMode)
+                    }
+                )
+            }.onSuccess { res ->
+                AppRuntimeDiagnostics.endOperationSuccess(
+                    "EXPORT_SHOWCASE_PSD",
+                    "px=${res.actualWidthPx}x${res.actualHeightPx}, layers=${res.layerCount}, bytes=${res.file.length()}"
+                )
+                val colorTag = if (res.colorMode == com.bjd.iriscraft.core.model.OutputColorMode.CMYK) "真 CMYK/8" else "RGB/8"
+                val layerTag = if (res.layerCount > 1) "${res.layerCount} 层分层" else "单层"
+                val title = "展示色卡 PSD 已就绪 ($colorTag · $layerTag)"
+                val note = if (res.wasScaledDown) {
+                    "因${res.downgradeReason ?: "内存限制"}，已自动调整至 ${res.actualWidthPx}×${res.actualHeightPx}px 导出。"
+                } else null
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = null,
+                        lastExport = ExportResultFeedback(title, res.file, "application/octet-stream", note = note),
+                        statusMessage = "色卡 PSD 已生成（${res.actualWidthPx}×${res.actualHeightPx}px · $colorTag）"
+                    )
+                }
+            }.onFailure { err ->
+                val diag = AppRuntimeDiagnostics.recordExportFailure(
+                    stage = "导出展示色卡 PSD",
+                    detail = "req=${freshPlan.widthPx}x${freshPlan.heightPx}",
+                    throwable = err
+                )
+                val reason = formatExportFailureReason(err).ifBlank { diag.plainReason }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        exportErrorMessage = "色卡 PSD 导出失败：$reason\n\n排查建议：${diag.suggestion}",
+                        statusMessage = "色卡 PSD 导出失败：$reason"
+                    )
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Asset Grouping, Per-Eye/Group Weights, Original DPI 1:1 & Eye Base Overrides
+    // -----------------------------------------------------------------------
+
+    fun selectImportGroupFilter(groupId: String?) {
+        _uiState.update { it.copy(selectedImportGroupId = groupId) }
+    }
+
+    fun toggleTopAssetRowExpanded() {
+        _uiState.update { it.copy(isTopAssetRowExpanded = !it.isTopAssetRowExpanded) }
+    }
+
+    fun renameImportGroup(groupId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) {
+                    a.copy(importGroupId = groupId, importGroupName = clean)
+                } else a
+            }
+            state.copy(
+                assets = updated,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已将分组重命名为「$clean」"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun toggleImportGroupEnabled(groupId: String) {
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            val groupItems = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (groupItems.isEmpty()) return@update state
+            val nextEnabled = !groupItems.all { it.enabled }
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) a.copy(enabled = nextEnabled) else a
+            }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            val gName = groupItems.first().effectiveImportGroupName
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0)),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = if (nextEnabled) "已启用分组「$gName」参与排版" else "已暂停分组「$gName」排版"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun removeImportGroup(groupId: String) {
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            val removed = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (removed.isEmpty()) return@update state
+            val gName = removed.first().effectiveImportGroupName
+            val remaining = state.assets.filterNot { it.effectiveImportGroupId == groupId }
+            val newSel = if (state.selectedAssetId in removed.map { it.id }) remaining.firstOrNull()?.id else state.selectedAssetId
+            val newFilter = if (state.selectedImportGroupId == groupId) null else state.selectedImportGroupId
+            val newPlan = printEngine.generatePlan(remaining, state.config, newSel)
+            val newShowcase = showcaseEngine.generateShowcase(remaining, state.config)
+            state.copy(
+                assets = remaining,
+                selectedAssetId = newSel,
+                selectedImportGroupId = newFilter,
+                selectedPlacedInstanceId = null,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已删除分组「$gName」（共 ${removed.size} 款）"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun toggleAssetEnabled(assetId: String) {
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            val target = state.assets.firstOrNull { it.id == assetId } ?: return@update state
+            val nextEnabled = !target.enabled
+            val updated = state.assets.map { if (it.id == assetId) it.copy(enabled = nextEnabled) else it }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0)),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = if (nextEnabled) "已恢复「${target.name}」排版" else "已暂停「${target.name}」排版"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun adjustAssetWeight(assetId: String, delta: Float) {
+        _uiState.update { state ->
+            val target = state.assets.firstOrNull { it.id == assetId } ?: return@update state
+            val rawNext = ((target.effectiveLayoutWeight + delta) * 2f).let { kotlin.math.round(it) / 2f }
+            val clamped = rawNext.coerceIn(0.5f, 5.0f)
+            if (kotlin.math.abs(clamped - target.effectiveLayoutWeight) < 0.01f) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { if (it.id == assetId) it.copy(layoutWeight = clamped) else it }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val weightText = if (clamped % 1f == 0f) "${clamped.toInt()}×" else "${"%.1f".format(clamped)}×"
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "「${target.name}」铺满权重已调至 $weightText"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun adjustImportGroupWeight(groupId: String, delta: Float) {
+        _uiState.update { state ->
+            val groupItems = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (groupItems.isEmpty()) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) {
+                    val rawNext = ((a.effectiveLayoutWeight + delta) * 2f).let { kotlin.math.round(it) / 2f }
+                    a.copy(layoutWeight = rawNext.coerceIn(0.5f, 5.0f))
+                } else a
+            }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val gName = groupItems.first().effectiveImportGroupName
+            val avg = updated.filter { it.effectiveImportGroupId == groupId }.map { it.effectiveLayoutWeight }.average()
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "分组「$gName」整体权重已调至均值 ${"%.1f".format(avg)}×"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun resizeImportGroup(groupId: String, verticalHeightMm: Float) {
+        _uiState.update { state ->
+            val groupItems = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (groupItems.isEmpty()) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) {
+                    EyeMetrics.applyCalibratedVerticalDiameter(a, verticalHeightMm)
+                } else a
+            }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            val gName = groupItems.first().effectiveImportGroupName
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已将分组「$gName」全部 ${groupItems.size} 款设为 ${"%.1f".format(verticalHeightMm)}mm"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun restoreAssetOriginalPhysicalSize(assetId: String) {
+        _uiState.update { state ->
+            val target = state.assets.firstOrNull { it.id == assetId } ?: return@update state
+            pushUndoSnapshot(state)
+            val restored = EyeMetrics.applyOriginalPhysicalSize(target)
+            val updated = state.assets.map { if (it.id == assetId) restored else it }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已按 ${restored.sourceDpi.toInt()} DPI 恢复「${restored.name}」1:1 原寸（${"%.1f".format(restored.nominalDiameterMm)}mm）"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun restoreImportGroupOriginalPhysicalSize(groupId: String) {
+        _uiState.update { state ->
+            val groupItems = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (groupItems.isEmpty()) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) EyeMetrics.applyOriginalPhysicalSize(a) else a
+            }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            val gName = groupItems.first().effectiveImportGroupName
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已按原图 DPI 恢复分组「$gName」全部 ${groupItems.size} 款 1:1 物理尺寸"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun restoreAllAssetsOriginalPhysicalSize() {
+        _uiState.update { state ->
+            if (state.assets.isEmpty()) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { EyeMetrics.applyOriginalPhysicalSize(it) }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = 0,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "已按原图物理 DPI 恢复全部 ${updated.size} 款 1:1 尺寸"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun setImportGroupEyeBaseOverride(
+        groupId: String,
+        enabledOverride: Boolean?,
+        diameterMmOverride: Float?
+    ) {
+        _uiState.update { state ->
+            val groupItems = state.assets.filter { it.effectiveImportGroupId == groupId }
+            if (groupItems.isEmpty()) return@update state
+            pushUndoSnapshot(state)
+            val updated = state.assets.map { a ->
+                if (a.effectiveImportGroupId == groupId) {
+                    a.copy(
+                        eyeBaseEnabledOverride = enabledOverride,
+                        eyeBaseDiameterMmOverride = diameterMmOverride
+                    )
+                } else a
+            }
+            val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
+            val newShowcase = showcaseEngine.generateShowcase(updated, state.config)
+            val gName = groupItems.first().effectiveImportGroupName
+            val desc = when (enabledOverride) {
+                true -> "强制开启眼底${diameterMmOverride?.let { " (${"%.1f".format(it)}mm)" } ?: ""}"
+                false -> "关闭眼底"
+                null -> "跟随全局眼底设置"
+            }
+            state.copy(
+                assets = updated,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                statusMessage = "分组「$gName」眼底已设为：$desc"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    // -----------------------------------------------------------------------
+    // Independent Persistent Eye Library (filesDir/eye_library/)
+    // -----------------------------------------------------------------------
+
+    fun setShowEyeLibrarySheet(show: Boolean) {
+        _uiState.update { it.copy(showEyeLibrarySheet = show) }
+        if (show) refreshEyeLibrary()
+    }
+
+    fun refreshEyeLibrary() {
+        viewModelScope.launch {
+            val groups = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(eyeLibraryGroups = groups) }
+        }
+    }
+
+    fun saveImportGroupToEyeLibrary(groupId: String, customName: String? = null) {
+        val groupItems = _uiState.value.assets.filter { it.effectiveImportGroupId == groupId }
+        if (groupItems.isEmpty()) return
+        val groupName = customName?.trim()?.takeIf { it.isNotBlank() } ?: groupItems.first().effectiveImportGroupName
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在存入眼珠库「$groupName」...") }
+            runCatching {
+                eyeLibraryRepository.saveGroupFromAssets(groupName, groupItems)
+            }.onSuccess { saved ->
+                val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        eyeLibraryGroups = all,
+                        statusMessage = "已存入眼珠库「${saved.name}」（共 ${saved.items.size} 款，独立持久化保存）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "存入眼珠库失败：${err.message}") }
+            }
+        }
+    }
+
+    fun saveSingleAssetToEyeLibrary(asset: EyeAsset, customName: String? = null) {
+        val groupName = customName?.trim()?.takeIf { it.isNotBlank() } ?: asset.name
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在存入眼珠库「$groupName」...") }
+            runCatching {
+                eyeLibraryRepository.saveGroupFromAssets(groupName, listOf(asset))
+            }.onSuccess { saved ->
+                val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        eyeLibraryGroups = all,
+                        statusMessage = "已将「${asset.name}」存入眼珠库「${saved.name}」"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "存入眼珠库失败：${err.message}") }
+            }
+        }
+    }
+
+    fun renameEyeLibraryGroup(libraryGroupId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val ok = runCatching { eyeLibraryRepository.renameGroup(libraryGroupId, clean) }.getOrDefault(false)
+            val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(_uiState.value.eyeLibraryGroups)
+            _uiState.update {
+                it.copy(
+                    eyeLibraryGroups = all,
+                    statusMessage = if (ok) "眼珠库分组已改名为「$clean」" else "改名失败"
+                )
+            }
+        }
+    }
+
+    fun deleteEyeLibraryGroup(libraryGroupId: String) {
+        viewModelScope.launch {
+            runCatching { eyeLibraryRepository.deleteGroup(libraryGroupId) }
+            val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    eyeLibraryGroups = all,
+                    statusMessage = "已从眼珠库删除该分组"
+                )
+            }
+        }
+    }
+
+    fun deleteEyeLibraryItem(libraryGroupId: String, itemId: String) {
+        viewModelScope.launch {
+            runCatching { eyeLibraryRepository.deleteItemFromGroup(libraryGroupId, itemId) }
+            val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    eyeLibraryGroups = all,
+                    statusMessage = "已从眼珠库移除该款眼珠"
+                )
+            }
+        }
+    }
+
+    fun importFromEyeLibrary(group: EyeLibraryGroup, itemIds: Set<String>? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, showEyeLibrarySheet = false, statusMessage = "正在从眼珠库导入「${group.name}」...") }
+            runCatching {
+                val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
+                val newImportGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
+                val materialized = eyeLibraryRepository.materializeAssetsIntoProject(
+                    group = group,
+                    itemIds = itemIds,
+                    targetProjectAssetDir = assetDir,
+                    assignedImportGroupId = newImportGroupId,
+                    assignedImportGroupName = group.name
+                )
+                if (materialized.isEmpty()) error("眼珠库中未找到可用素材文件")
+                val baseIdx = _uiState.value.assets.size
+                materialized.mapIndexed { idx, a -> a.copy(code = "#%02d".format(baseIdx + idx + 1)) }
+            }.onSuccess { imported ->
+                _uiState.update { state ->
+                    pushUndoSnapshot(state)
+                    val newAssets = state.assets + imported
+                    val effectiveCfg = if (!state.hasManualFillStrategyOverride) {
+                        state.config.copy(fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
+                    } else state.config
+                    val anchorId = imported.last().id
+                    val newPlan = printEngine.generatePlan(newAssets, effectiveCfg, anchorId)
+                    val newShowcase = showcaseEngine.generateShowcase(newAssets, effectiveCfg)
+                    state.copy(
+                        isBusy = false,
+                        assets = newAssets,
+                        config = effectiveCfg,
+                        selectedAssetId = anchorId,
+                        plan = newPlan,
+                        showcasePlan = newShowcase,
+                        currentPageIndex = 0,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        layoutPulseNonce = state.layoutPulseNonce + 1,
+                        statusMessage = "已从眼珠库导入「${group.name}」${imported.size} 款（共 ${newPlan.statistics.totalActiveItems} 颗）"
+                    )
+                }
+                flushProjectSaveNow()
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "从眼珠库导入失败：${err.message}") }
+            }
+        }
+    }
+
+    fun importImageUrisDirectlyToEyeLibrary(uris: List<Uri>, customGroupName: String? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在直接导入 ${uris.size} 张图片到眼珠库...") }
+            val tempDir = File(appContext.cacheDir, "eye_lib_staging_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
+            runCatching {
+                val staged = mutableListOf<EyeAsset>()
+                val firstBase = resolveFileName(uris.first()).substringBeforeLast('.').take(16).ifBlank { "眼珠库素材" }
+                val groupName = customGroupName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: if (uris.size > 1) "$firstBase 等${uris.size}款" else firstBase
+                uris.forEachIndexed { idx, uri ->
+                    val fileName = resolveFileName(uri)
+                    if (fileName.endsWith(".psd", ignoreCase = true) || fileName.endsWith(".psb", ignoreCase = true)) {
+                        return@forEachIndexed
+                    }
+                    val detectedDpi = withContext(Dispatchers.IO) {
+                        ImageMetadataHelper.readPhysicalDpi(appContext, uri)?.second?.toFloat() ?: 0f
+                    }
+                    val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 3200)
+                    val outFile = File(tempDir, "stage_$idx.png")
+                    val metrics = measureSaveBitmap(bmp, outFile, trimTransparent = true)
+                    bmp.recycle()
+                    staged += EyeMetrics.applyCalibratedVerticalDiameter(
+                        EyeAsset(
+                            id = "stg_$idx",
+                            name = fileName.substringBeforeLast('.').take(18),
+                            code = "#%02d".format(idx + 1),
+                            sourceType = EyeSourceType.IMAGE,
+                            localBitmapPath = outFile.absolutePath,
+                            originalWidthPx = metrics.widthPx,
+                            originalHeightPx = metrics.heightPx,
+                            verticalContentRatio = metrics.verticalContentRatio,
+                            sourceDpi = detectedDpi
+                        ),
+                        14f
+                    )
+                }
+                if (staged.isEmpty()) error("请选择 PNG/JPG/WebP 图片文件（PSD 请先在工作台拆解后再一键存入眼珠库）")
+                eyeLibraryRepository.saveGroupFromAssets(groupName, staged)
+            }.onSuccess { saved ->
+                val all = runCatching { eyeLibraryRepository.listGroups() }.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        eyeLibraryGroups = all,
+                        statusMessage = "已导入 ${saved.items.size} 款到眼珠库「${saved.name}」"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "导入眼珠库失败：${err.message}") }
+            }
+            withContext(Dispatchers.IO) { runCatching { tempDir.deleteRecursively() } }
         }
     }
 

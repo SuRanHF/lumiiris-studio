@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import com.bjd.iriscraft.core.designsystem.StudioChip
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
+import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.model.BjdEyePresets
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeMetrics
@@ -66,7 +68,10 @@ fun QuickImportConfirmDialog(
         desiredCount: Int,
         unitMode: LayoutUnitMode,
         hGapMm: Float,
-        vGapMm: Float
+        vGapMm: Float,
+        useOriginalDpi1to1: Boolean,
+        alsoSaveToLibrary: Boolean,
+        customGroupName: String
     ) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -79,9 +84,14 @@ fun QuickImportConfirmDialog(
     var unitMode by remember(currentConfig) { mutableStateOf(currentConfig.unitMode) }
     var hGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.horizontalGapMm) }
     var vGapMm by remember(currentConfig) { mutableFloatStateOf(currentConfig.verticalGapMm) }
-    val previewCalibrated = remember(asset, diameterMm) {
-        EyeMetrics.applyCalibratedVerticalDiameter(asset, diameterMm)
+    var useOriginalDpi by remember(asset) { mutableStateOf(false) }
+    var alsoSaveToLibrary by remember(asset) { mutableStateOf(false) }
+    var groupNameInput by remember(asset) { mutableStateOf(asset.effectiveImportGroupName) }
+    val previewCalibrated = remember(asset, diameterMm, useOriginalDpi) {
+        if (useOriginalDpi) EyeMetrics.applyOriginalPhysicalSize(asset)
+        else EyeMetrics.applyCalibratedVerticalDiameter(asset, diameterMm)
     }
+    val effectiveDpiLabel = if (asset.sourceDpi > 1f) "${asset.sourceDpi.toInt()} DPI" else "默认 300 DPI"
 
     val context = LocalContext.current
     val previewReq = remember(asset.localBitmapPath) {
@@ -123,20 +133,36 @@ fun QuickImportConfirmDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                OutlinedTextField(
+                    value = groupNameInput,
+                    onValueChange = { groupNameInput = it },
+                    label = { Text("本次导入分组名称（随时可改）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Text(BjdEyePresets.SECTION_LABEL, fontSize = 12.sp, color = palette.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    StudioChip(
+                        label = "原图 1:1 (${"%.1f".format(asset.originalPhysicalHeightMm)}mm · $effectiveDpiLabel)",
+                        selected = useOriginalDpi,
+                        onClick = {
+                            useOriginalDpi = true
+                            diameterMm = asset.originalPhysicalHeightMm.coerceIn(3f, 100f)
+                        }
+                    )
                     BjdEyePresets.all.forEach { p ->
                         StudioChip(
                             label = p.label,
-                            selected = kotlin.math.abs(diameterMm - p.diameterMm) < 0.1f,
+                            selected = !useOriginalDpi && kotlin.math.abs(diameterMm - p.diameterMm) < 0.1f,
                             onClick = {
+                                useOriginalDpi = false
                                 diameterMm = p.diameterMm
                                 irisRatio = p.defaultIrisRatio
                             }
@@ -148,17 +174,29 @@ fun QuickImportConfirmDialog(
                     valueText = "${"%.1f".format(diameterMm)} mm",
                     value = diameterMm,
                     valueRange = 3f..100f,
-                    onValueChange = { diameterMm = it }
+                    onValueChange = {
+                        useOriginalDpi = false
+                        diameterMm = it
+                    }
                 )
                 Text(
                     buildString {
                         append("实测等比输出：${"%.1f".format(previewCalibrated.targetWidthMm)} × ${"%.1f".format(previewCalibrated.targetHeightMm)} mm")
-                        if (asset.verticalContentRatio < 0.99f) {
+                        if (useOriginalDpi) {
+                            append("（原图 $effectiveDpiLabel 1:1 物理还原）")
+                        } else if (asset.verticalContentRatio < 0.99f) {
                             append("（已按内部圆点占比 ${(asset.verticalContentRatio * 100).toInt()}% 自动补偿）")
                         }
                     },
                     fontSize = 11.sp,
                     color = palette.primary
+                )
+
+                StudioSwitchRow(
+                    title = "同时存入常驻眼珠库",
+                    subtitle = "独立持久化保存，以后随时顺手导入免再找原文件",
+                    checked = alsoSaveToLibrary,
+                    onCheckedChange = { alsoSaveToLibrary = it }
                 )
 
                 StudioSegmentedSelector(
@@ -214,7 +252,10 @@ fun QuickImportConfirmDialog(
                         desiredCount,
                         unitMode,
                         hGapMm,
-                        vGapMm
+                        vGapMm,
+                        useOriginalDpi,
+                        alsoSaveToLibrary,
+                        groupNameInput
                     )
                 }
             )

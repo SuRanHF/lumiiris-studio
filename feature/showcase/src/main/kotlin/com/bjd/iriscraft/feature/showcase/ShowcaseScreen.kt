@@ -47,7 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -93,8 +96,9 @@ fun ShowcaseScreen(
 ) {
     val palette = LocalStudioPalette.current
     val sc = state.config.showcaseConfig
+    val enabledCount = remember(state.assets) { state.assets.count { it.enabled } }
 
-    LaunchedEffect(state.assets.size, sc) {
+    LaunchedEffect(state.assets, sc, state.config.eyeBase) {
         viewModel.refreshShowcasePlan()
     }
 
@@ -105,12 +109,19 @@ fun ShowcaseScreen(
     ) {
         StudioTopBar(
             title = "展示图与色卡",
-            subtitle = "${sc.templateStyle.displayName} · 共 ${state.assets.size} 款素材",
+            subtitle = "${sc.templateStyle.displayName} · 共 $enabledCount 款启用",
             actions = {
-                StudioPrimaryButton(
-                    text = "导出色卡图",
-                    onClick = { viewModel.exportShowcasePng() }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudioPrimaryButton(
+                        text = "导出 PSD",
+                        secondary = true,
+                        onClick = { viewModel.exportShowcasePsd() }
+                    )
+                    StudioPrimaryButton(
+                        text = "导出 PNG",
+                        onClick = { viewModel.exportShowcasePng() }
+                    )
+                }
             }
         )
 
@@ -261,10 +272,11 @@ private fun ShowcasePreviewCardBoard(
                 }
                 Spacer(Modifier.height(12.dp))
 
-                if (state.assets.isEmpty()) {
+                val enabledAssets = remember(state.assets) { state.assets.filter { it.enabled } }
+                if (enabledAssets.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
-                            "请先在「排版」页导入眼珠 PNG 或 PSD",
+                            if (state.assets.isEmpty()) "请先在「排版」页导入眼珠 PNG 或 PSD" else "当前全部眼珠处于暂停状态，请在排版页启用",
                             color = Color.Gray,
                             fontSize = 13.sp
                         )
@@ -272,19 +284,28 @@ private fun ShowcasePreviewCardBoard(
                 } else {
                     val context = LocalContext.current
                     val itemShape = remember(sc.cornerRadiusMm) { RoundedCornerShape(sc.cornerRadiusMm.dp * 2) }
+                    val eb = state.config.eyeBase
+                    val baseFillCol = Color(EyeBitmapProcessor.proofArgbColor(eb.colorArgb, state.config.colorMode))
+                    val baseShadowCol = Color(EyeBitmapProcessor.proofArgbColor(eb.softRimShadowColorArgb, state.config.colorMode))
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(state.showcasePlan.columns.coerceAtLeast(1)),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        items(state.assets, key = { it.id }) { asset ->
+                        items(enabledAssets, key = { it.id }) { asset ->
                             val req = remember(asset.localBitmapPath) {
                                 ImageRequest.Builder(context)
                                     .data(File(asset.localBitmapPath))
                                     .size(640)
                                     .build()
                             }
+                            val hasBase = asset.isEyeBaseActive(eb)
+                            val baseMm = asset.effectiveEyeBaseDiameterMm(eb)
+                            val stemMaxMm = max(0.5f, max(asset.targetWidthMm, asset.targetHeightMm))
+                            val outerMm = if (hasBase) max(stemMaxMm, baseMm) else stemMaxMm
+                            val stemScale = if (hasBase) (stemMaxMm / outerMm).coerceIn(0.25f, 1f) else 1f
+                            val baseScale = if (hasBase) (baseMm / outerMm).coerceIn(0.25f, 1f) else 1f
                             Surface(
                                 shape = itemShape,
                                 color = cardCol,
@@ -296,12 +317,46 @@ private fun ShowcasePreviewCardBoard(
                                     modifier = Modifier.padding(10.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    AsyncImage(
-                                        model = req,
-                                        contentDescription = asset.name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.size(64.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier.size(64.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (hasBase) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val r = (size.minDimension * 0.5f * baseScale).coerceAtLeast(2f)
+                                                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                                                drawCircle(color = baseFillCol, radius = r, center = c)
+                                                if (eb.softRimShadowEnabled && eb.softRimShadowStrength > 0.005f) {
+                                                    val s = eb.softRimShadowStrength.coerceIn(0f, 0.85f)
+                                                    drawCircle(
+                                                        brush = Brush.radialGradient(
+                                                            colorStops = arrayOf(
+                                                                0.66f to baseShadowCol.copy(alpha = 0f),
+                                                                0.88f to baseShadowCol.copy(alpha = s * 0.45f),
+                                                                1.0f to baseShadowCol.copy(alpha = s)
+                                                            ),
+                                                            center = c,
+                                                            radius = r
+                                                        ),
+                                                        radius = r,
+                                                        center = c
+                                                    )
+                                                    drawCircle(
+                                                        color = baseShadowCol.copy(alpha = s * 0.55f),
+                                                        radius = r,
+                                                        center = c,
+                                                        style = Stroke(width = 1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        AsyncImage(
+                                            model = req,
+                                            contentDescription = asset.name,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size((64f * stemScale).dp)
+                                        )
+                                    }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         text = buildString {
@@ -316,8 +371,12 @@ private fun ShowcasePreviewCardBoard(
                                     if (sc.showSizeBadge) {
                                         val d = asset.nominalDiameterMm
                                         val dLabel = if (abs(d - round(d)) < 0.05f) "${d.roundToInt()}mm" else "${"%.1f".format(d)}mm"
+                                        val fullLabel = if (hasBase) {
+                                            val bLabel = if (abs(baseMm - round(baseMm)) < 0.05f) "${baseMm.roundToInt()}mm" else "${"%.1f".format(baseMm)}mm"
+                                            "$dLabel / 底$bLabel"
+                                        } else dLabel
                                         Text(
-                                            text = dLabel,
+                                            text = fullLabel,
                                             fontSize = 10.sp,
                                             color = Color.Gray
                                         )

@@ -35,16 +35,19 @@ import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.image.HighlightOverlayProvider
 import com.bjd.iriscraft.core.model.BjdEyePresets
 import com.bjd.iriscraft.core.model.EyeAsset
+import com.bjd.iriscraft.core.model.EyeBaseConfig
 import com.bjd.iriscraft.core.model.EyeMetrics
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssetDetailAndFissionDialog(
     asset: EyeAsset,
+    globalEyeBase: EyeBaseConfig = EyeBaseConfig(),
     onDismiss: () -> Unit,
     onApplyAssetEdit: (EyeAsset) -> Unit,
     onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit,
     onGenerateMultiSizes: (sizesMm: List<Float>, countPerSize: Int) -> Unit = { _, _ -> },
+    onSaveToLibrary: () -> Unit = {},
     onDeleteAsset: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -108,6 +111,14 @@ fun AssetDetailAndFissionDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val dpiText = if (edited.sourceDpi > 1f) "${edited.sourceDpi.toInt()}DPI" else "300DPI"
+                        StudioChip(
+                            label = "1:1 原寸 (${"%.1f".format(edited.originalPhysicalHeightMm)}mm · $dpiText)",
+                            selected = kotlin.math.abs(edited.nominalDiameterMm - edited.originalPhysicalHeightMm) < 0.08f,
+                            onClick = {
+                                edited = EyeMetrics.applyOriginalPhysicalSize(edited)
+                            }
+                        )
                         BjdEyePresets.all.forEach { preset ->
                             StudioChip(
                                 label = preset.label,
@@ -119,6 +130,68 @@ fun AssetDetailAndFissionDialog(
                             )
                         }
                     }
+
+                    StudioSwitchRow(
+                        title = "参与排版（取消则暂停）",
+                        checked = edited.enabled,
+                        onCheckedChange = { edited = edited.copy(enabled = it) }
+                    )
+
+                    StudioSliderRow(
+                        label = "铺满占比权重（越高排得越多）",
+                        valueText = "${"%.1f".format(edited.effectiveLayoutWeight)}×",
+                        value = edited.effectiveLayoutWeight,
+                        valueRange = 0.5f..5.0f,
+                        onValueChange = { w ->
+                            val snapped = (kotlin.math.round(w * 2f) / 2f).coerceIn(0.5f, 5.0f)
+                            edited = edited.copy(layoutWeight = snapped)
+                        }
+                    )
+
+                    Text("单款眼底垫片覆盖", fontSize = 11.sp, color = palette.textSecondary)
+                    val baseModeIdx = when (edited.eyeBaseEnabledOverride) {
+                        null -> 0
+                        true -> 1
+                        false -> 2
+                    }
+                    StudioSegmentedSelector(
+                        options = listOf(0, 1, 2),
+                        selected = baseModeIdx,
+                        labelOf = {
+                            when (it) {
+                                0 -> "跟随全局(${if (globalEyeBase.enabled) "开" else "关"})"
+                                1 -> "单独开启"
+                                else -> "单独关闭"
+                            }
+                        },
+                        onSelect = { idx ->
+                            edited = when (idx) {
+                                0 -> edited.copy(eyeBaseEnabledOverride = null, eyeBaseDiameterMmOverride = null)
+                                1 -> edited.copy(
+                                    eyeBaseEnabledOverride = true,
+                                    eyeBaseDiameterMmOverride = edited.eyeBaseDiameterMmOverride ?: globalEyeBase.defaultDiameterMm
+                                )
+                                else -> edited.copy(eyeBaseEnabledOverride = false)
+                            }
+                        }
+                    )
+                    if (edited.isEyeBaseActive(globalEyeBase)) {
+                        val curBaseMm = edited.effectiveEyeBaseDiameterMm(globalEyeBase)
+                        StudioSliderRow(
+                            label = "此款眼底直径",
+                            valueText = "${"%.1f".format(curBaseMm)} mm",
+                            value = curBaseMm,
+                            valueRange = 4f..30f,
+                            onValueChange = { d -> edited = edited.copy(eyeBaseDiameterMmOverride = d) }
+                        )
+                    }
+
+                    StudioPrimaryButton(
+                        text = "存入常驻眼珠库",
+                        secondary = true,
+                        onClick = onSaveToLibrary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     StudioSwitchRow(
                         title = "锁定原图宽高比例",
@@ -336,6 +409,9 @@ fun AssetDetailAndFissionDialog(
 fun BatchResizeAllEyesDialog(
     assetCount: Int,
     initialHeightMm: Float,
+    title: String = "统一修改全部眼珠大小",
+    confirmLabel: String = "覆盖全部 ($assetCount)",
+    onRestoreOriginalDpi: (() -> Unit)? = null,
     onConfirm: (Float) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -345,7 +421,7 @@ fun BatchResizeAllEyesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("统一修改全部眼珠大小") },
+        title = { Text(title) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -355,10 +431,18 @@ fun BatchResizeAllEyesDialog(
                     .verticalScroll(androidx.compose.foundation.rememberScrollState())
             ) {
                 Text(
-                    text = "将按每张图的实际有效图案上下高度实时重测，并保持原图宽高比例，一键覆盖当前全部 $assetCount 组眼珠。",
+                    text = "将按每张图的实际有效图案上下高度实时重测，并保持原图宽高比例，一键覆盖所选 $assetCount 款眼珠。",
                     fontSize = 12.sp,
                     color = LocalStudioPalette.current.textSecondary
                 )
+                if (onRestoreOriginalDpi != null) {
+                    StudioPrimaryButton(
+                        text = "一键按原图 DPI 恢复 1:1 物理尺寸",
+                        secondary = true,
+                        onClick = onRestoreOriginalDpi,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
                     text = BjdEyePresets.SECTION_LABEL,
                     fontSize = 12.sp,
@@ -389,7 +473,7 @@ fun BatchResizeAllEyesDialog(
         },
         confirmButton = {
             StudioPrimaryButton(
-                text = "覆盖全部 ($assetCount)",
+                text = confirmLabel,
                 onClick = { onConfirm(targetHeightState.floatValue) }
             )
         },

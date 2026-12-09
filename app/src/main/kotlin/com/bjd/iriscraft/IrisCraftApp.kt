@@ -6,6 +6,7 @@ import android.os.Build
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.network.AppPreferencesStore
 import com.bjd.iriscraft.core.network.RemoteApiClient
+import com.bjd.iriscraft.core.project.EyeLibraryRepository
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.push.AliyunEmasPushAdapter
 import com.bjd.iriscraft.core.push.InAppPushAndResourceManager
@@ -25,6 +26,7 @@ class AppContainer(context: Context) {
     val prefsStore = AppPreferencesStore(appContext)
     val apiClient = RemoteApiClient()
     val projectRepository = ProjectRepository(appContext)
+    val eyeLibraryRepository = EyeLibraryRepository(appContext)
     val updateManager = UpdateManager(appContext, apiClient)
     val pushAndResourceManager = InAppPushAndResourceManager(appContext, apiClient, prefsStore)
     val systemPushProvider: SystemPushProvider = AliyunEmasPushAdapter()

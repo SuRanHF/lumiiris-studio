@@ -44,6 +44,7 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
+import com.bjd.iriscraft.core.model.MarginAlignmentMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
 import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PaperPresets
@@ -285,6 +286,31 @@ fun InspectorPanel(
                         }
                     )
 
+                    Spacer(Modifier.height(4.dp))
+                    Text("页边距对齐方式", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(3.dp))
+                    StudioSegmentedSelector(
+                        options = MarginAlignmentMode.entries,
+                        selected = config.marginAlignment,
+                        labelOf = { it.displayName },
+                        onSelect = { align ->
+                            onUpdateConfig(false) { it.copy(marginAlignment = align) }
+                        }
+                    )
+
+                    StudioSwitchRow(
+                        title = "安全间距守护（防压边/防重叠）",
+                        subtitle = if (config.safeSpacingGuardEnabled) {
+                            "当前有效底线：间距 ≥ ${"%.1f".format(config.effectiveGapMm(0f))}mm · 边距 ≥ ${"%.1f".format(config.effectiveMarginMm(0f))}mm"
+                        } else {
+                            "已关闭，允许 0mm 零间距紧贴排版"
+                        },
+                        checked = config.safeSpacingGuardEnabled,
+                        onCheckedChange = { guard ->
+                            onUpdateConfig(false) { it.copy(safeSpacingGuardEnabled = guard) }
+                        }
+                    )
+
                     StudioSwitchRow(
                         title = "放不下时自动分页",
                         subtitle = "关闭则保留单页并提示溢出数量",
@@ -295,6 +321,100 @@ fun InspectorPanel(
             }
 
             1 -> {
+                StudioCard(title = "同心眼底垫片（兼容小眼柄）") {
+                    val eb = config.eyeBase
+                    StudioSwitchRow(
+                        title = "启用同心眼底垫片",
+                        subtitle = "为小尺寸眼柄自动叠加圆形底色垫片；导出 PSD 自动分离为独立可编辑图层",
+                        checked = eb.enabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(enabled = en)) }
+                        }
+                    )
+                    if (eb.enabled) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(10f, 12f, 14f, 16f, 18f, 20f).forEach { d ->
+                                StudioChip(
+                                    label = "${d.toInt()}mm底",
+                                    selected = kotlin.math.abs(eb.defaultDiameterMm - d) < 0.1f,
+                                    onClick = {
+                                        onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(defaultDiameterMm = d)) }
+                                    }
+                                )
+                            }
+                        }
+                        StudioSliderRow(
+                            label = "全局眼底直径",
+                            valueText = "${"%.1f".format(eb.defaultDiameterMm)} mm",
+                            value = eb.defaultDiameterMm,
+                            valueRange = 4f..30f,
+                            onValueChange = { d ->
+                                onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(defaultDiameterMm = d)) }
+                            }
+                        )
+                        StudioColorSwatchRow(
+                            label = "眼底垫片底色",
+                            colorArgb = eb.colorArgb,
+                            onColorSelected = { col ->
+                                onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(colorArgb = col)) }
+                            }
+                        )
+                        StudioSwitchRow(
+                            title = "柔和外缘暗角阴影",
+                            subtitle = "模拟眼白边缘自然立体阴影",
+                            checked = eb.softRimShadowEnabled,
+                            onCheckedChange = { en ->
+                                onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(softRimShadowEnabled = en)) }
+                            }
+                        )
+                        if (eb.softRimShadowEnabled) {
+                            StudioSliderRow(
+                                label = "暗角阴影强度",
+                                valueText = "${(eb.softRimShadowStrength * 100).toInt()}%",
+                                value = eb.softRimShadowStrength,
+                                valueRange = 0.05f..0.75f,
+                                onValueChange = { s ->
+                                    onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(softRimShadowStrength = s)) }
+                                }
+                            )
+                            StudioColorSwatchRow(
+                                label = "阴影色相",
+                                colorArgb = eb.softRimShadowColorArgb,
+                                onColorSelected = { col ->
+                                    onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(softRimShadowColorArgb = col)) }
+                                }
+                            )
+                        }
+                        StudioSwitchRow(
+                            title = "内部眼柄定位参考线",
+                            checked = eb.stemGuideEnabled,
+                            onCheckedChange = { en ->
+                                onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(stemGuideEnabled = en)) }
+                            }
+                        )
+                        if (eb.stemGuideEnabled) {
+                            StudioSegmentedSelector(
+                                options = CutLineStyle.entries,
+                                selected = eb.stemGuideStyle,
+                                labelOf = { it.displayName },
+                                onSelect = { s ->
+                                    onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(stemGuideStyle = s)) }
+                                }
+                            )
+                            StudioColorSwatchRow(
+                                label = "定位线颜色",
+                                colorArgb = eb.stemGuideColorArgb,
+                                onColorSelected = { col ->
+                                    onUpdateConfig(false) { it.copy(eyeBase = it.eyeBase.copy(stemGuideColorArgb = col)) }
+                                }
+                            )
+                        }
+                    }
+                }
+
                 StudioCard(title = "BJD 玻璃/滴胶折射补偿") {
                     StudioSwitchRow(
                         title = "启用光学放大补偿",
