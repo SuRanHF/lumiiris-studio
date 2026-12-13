@@ -1,0 +1,494 @@
+package com.bjd.iriscraft.feature.workspace
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.model.EyeAsset
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.round
+
+/**
+ * Clean, spacious bottom sheet consolidating all asset group management, per-eye weight steppers,
+ * batch resize, 1:1 DPI restore, eye-base overrides, Eye Library saving, and clearing —
+ * keeping the main workspace canvas completely uncluttered without removing a single feature.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun WorkspaceAssetGroupSheet(
+    groups: List<WorkspaceAssetGroupSummary>,
+    totalAssetCount: Int,
+    selectedAssetId: String?,
+    eyeLibraryGroupCount: Int,
+    onDismiss: () -> Unit,
+    onImportFiles: () -> Unit,
+    onOpenEyeLibrary: () -> Unit,
+    onBatchResizeAll: () -> Unit,
+    onClearAll: () -> Unit,
+    onSelectAsset: (String) -> Unit,
+    onToggleAssetEnabled: (String) -> Unit,
+    onAssetWeightDelta: (String, Float) -> Unit,
+    onEditAsset: (EyeAsset) -> Unit,
+    onRemoveAsset: (String) -> Unit,
+    onRenameGroup: (WorkspaceAssetGroupSummary) -> Unit,
+    onToggleGroupEnabled: (String) -> Unit,
+    onGroupWeightDelta: (String, Float) -> Unit,
+    onResizeGroup: (WorkspaceAssetGroupSummary) -> Unit,
+    onEditGroupEyeBase: (WorkspaceAssetGroupSummary) -> Unit,
+    onSaveGroupToLibrary: (String) -> Unit,
+    onDeleteGroup: (String) -> Unit
+) {
+    val palette = LocalStudioPalette.current
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.84f)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "素材分组与权重（${groups.size} 组 · $totalAssetCount 款）",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "点击头像暂停/恢复，点 ± 调整铺满占比，点 ⋮ 管理整组",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = palette.textSecondary)
+                }
+            }
+
+            // Consolidated Top Action Row (zero duplication on main canvas)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.primary.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            onDismiss()
+                            onImportFiles()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("导入", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.primary)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.primary.copy(alpha = 0.10f),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .clickable {
+                            onDismiss()
+                            onOpenEyeLibrary()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (eyeLibraryGroupCount > 0) "眼珠库($eyeLibraryGroupCount)" else "眼珠库",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primary
+                        )
+                    }
+                }
+                if (totalAssetCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surfaceElevated,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onDismiss()
+                                onBatchResizeAll()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("改大小", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFEF4444).copy(alpha = 0.12f),
+                        modifier = Modifier.clickable {
+                            onDismiss()
+                            onClearAll()
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "一键清空", tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            if (groups.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("还没有导入眼珠素材", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                        StudioPrimaryButton(
+                            text = "导入图片 / PSD",
+                            onClick = {
+                                onDismiss()
+                                onImportFiles()
+                            }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(groups, key = { it.groupId }) { group ->
+                        AssetGroupCardInSheet(
+                            group = group,
+                            selectedAssetId = selectedAssetId,
+                            onSelectAsset = {
+                                onSelectAsset(it)
+                                onDismiss()
+                            },
+                            onToggleAssetEnabled = onToggleAssetEnabled,
+                            onAssetWeightDelta = onAssetWeightDelta,
+                            onEditAsset = { asset ->
+                                onDismiss()
+                                onEditAsset(asset)
+                            },
+                            onRemoveAsset = onRemoveAsset,
+                            onRenameGroup = { onRenameGroup(group) },
+                            onToggleGroupEnabled = { onToggleGroupEnabled(group.groupId) },
+                            onGroupWeightDelta = { delta -> onGroupWeightDelta(group.groupId, delta) },
+                            onResizeGroup = {
+                                onDismiss()
+                                onResizeGroup(group)
+                            },
+                            onEditGroupEyeBase = {
+                                onDismiss()
+                                onEditGroupEyeBase(group)
+                            },
+                            onSaveGroupToLibrary = { onSaveGroupToLibrary(group.groupId) },
+                            onDeleteGroup = { onDeleteGroup(group.groupId) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetGroupCardInSheet(
+    group: WorkspaceAssetGroupSummary,
+    selectedAssetId: String?,
+    onSelectAsset: (String) -> Unit,
+    onToggleAssetEnabled: (String) -> Unit,
+    onAssetWeightDelta: (String, Float) -> Unit,
+    onEditAsset: (EyeAsset) -> Unit,
+    onRemoveAsset: (String) -> Unit,
+    onRenameGroup: () -> Unit,
+    onToggleGroupEnabled: () -> Unit,
+    onGroupWeightDelta: (Float) -> Unit,
+    onResizeGroup: () -> Unit,
+    onEditGroupEyeBase: () -> Unit,
+    onSaveGroupToLibrary: () -> Unit,
+    onDeleteGroup: () -> Unit
+) {
+    val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.cardBackground,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.6.dp, palette.divider, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${group.enabledCount}/${group.assets.size} 启用 · 均值 ${formatSheetWeight(group.avgWeight)}",
+                        fontSize = 10.sp,
+                        color = palette.textSecondary
+                    )
+                }
+                IconButton(onClick = onSaveGroupToLibrary, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = "存入眼珠库", tint = palette.primary, modifier = Modifier.size(17.dp))
+                }
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "分组操作", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("重命名分组") }, onClick = { menuExpanded = false; onRenameGroup() })
+                        DropdownMenuItem(
+                            text = { Text(if (group.allEnabled) "暂停本组排版" else "恢复本组排版") },
+                            onClick = { menuExpanded = false; onToggleGroupEnabled() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("本组权重 +0.5×") },
+                            onClick = { menuExpanded = false; onGroupWeightDelta(0.5f) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("本组权重 -0.5×") },
+                            onClick = { menuExpanded = false; onGroupWeightDelta(-0.5f) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("本组改大小 / 1:1 原图尺寸") },
+                            onClick = { menuExpanded = false; onResizeGroup() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("本组同心眼底设置") },
+                            onClick = { menuExpanded = false; onEditGroupEyeBase() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("存入常驻眼珠库") },
+                            onClick = { menuExpanded = false; onSaveGroupToLibrary() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除整组 (${group.assets.size}款)", color = Color(0xFFDC2626)) },
+                            onClick = { menuExpanded = false; onDeleteGroup() }
+                        )
+                    }
+                }
+            }
+
+            group.assets.forEach { asset ->
+                val isSelected = asset.id == selectedAssetId
+                val thumbReq = remember(asset.localBitmapPath) {
+                    ImageRequest.Builder(context)
+                        .data(File(asset.localBitmapPath))
+                        .size(128)
+                        .build()
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (isSelected) palette.primary.copy(alpha = 0.11f)
+                            else palette.surfaceElevated.copy(alpha = 0.52f)
+                        )
+                        .alpha(if (asset.enabled) 1f else 0.48f)
+                        .clickable { onSelectAsset(asset.id) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(palette.cardBackground)
+                            .clickable { onToggleAssetEnabled(asset.id) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = thumbReq,
+                            contentDescription = asset.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(34.dp).clip(CircleShape)
+                        )
+                        if (!asset.enabled) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(Color.Black.copy(alpha = 0.42f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${asset.code} ${asset.name}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}" +
+                                if (!asset.enabled) " · 已暂停" else "",
+                            fontSize = 10.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+
+                    // Spacious tactile weight stepper
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.cardBackground,
+                        modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(10.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Remove,
+                                contentDescription = "降权重",
+                                tint = palette.textSecondary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { onAssetWeightDelta(asset.id, -0.5f) }
+                            )
+                            Text(
+                                text = formatSheetWeight(asset.effectiveLayoutWeight),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (asset.effectiveLayoutWeight > 1.01f) palette.primary else palette.textPrimary
+                            )
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = "加权重",
+                                tint = palette.primary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { onAssetWeightDelta(asset.id, 0.5f) }
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = { onEditAsset(asset) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = "编辑/调色/裂变", tint = palette.primary, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = { onRemoveAsset(asset.id) }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "删除眼珠", tint = Color(0xFFEF4444), modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSheetWeight(w: Float): String {
+    val snapped = round(w * 2f) / 2f
+    return if (abs(snapped - round(snapped)) < 0.05f) "${snapped.toInt()}×" else "${"%.1f".format(snapped)}×"
+}
+
+private fun formatSheetMm(mm: Float): String {
+    val rounded = round(mm)
+    return if (abs(mm - rounded) < 0.05f) "${rounded.toInt()}mm" else "${"%.1f".format(mm)}mm"
+}

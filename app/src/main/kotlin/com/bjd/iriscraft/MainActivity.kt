@@ -238,14 +238,17 @@ private fun MainShell(
         // Style-authentic Bottom Navigation (Docked iOS TabBar for Cupertino; Floating Capsule/Droplet/Toolbar for others)
         StudioFloatingBottomBar(
             items = listOf(
-                FloatingNavItem("workspace", "排版工作台", Icons.Rounded.AutoAwesomeMosaic),
-                FloatingNavItem("tryon", "试戴室", Icons.Rounded.Visibility),
-                FloatingNavItem("showcase", "展示色卡", Icons.Rounded.GridView),
-                FloatingNavItem("settings", "风格与推送", Icons.Rounded.Tune, badgeCount = badgeCount)
+                FloatingNavItem("workspace", "排版", Icons.Rounded.AutoAwesomeMosaic),
+                FloatingNavItem("tryon", "试戴", Icons.Rounded.Visibility),
+                FloatingNavItem("showcase", "色卡", Icons.Rounded.GridView),
+                FloatingNavItem("settings", "设置", Icons.Rounded.Tune, badgeCount = badgeCount)
             ),
             selectedId = currentTab,
             onSelect = { next ->
                 if (next != currentTab) {
+                    if (next == "tryon") {
+                        workspaceVm.prepareAssetForTryOn(workspaceState.selectedAssetId)
+                    }
                     previousTab = currentTab
                     currentTab = next
                     if (next == "settings") {
