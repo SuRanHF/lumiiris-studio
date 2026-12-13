@@ -549,7 +549,7 @@ internal fun ClassicPhoneWorkspaceBody(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
-                onReorderAssets = viewModel::reorderAssetsFromCanvas,
+                onReorderSlot = viewModel::reorderCanvasSlot,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 62.dp,
                 modifier = Modifier.fillMaxSize()
@@ -922,7 +922,7 @@ internal fun CanvasFirstPhoneWorkspace(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
-                onReorderAssets = viewModel::reorderAssetsFromCanvas,
+                onReorderSlot = viewModel::reorderCanvasSlot,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = if (activeTool != null) 78.dp else 16.dp,
                 modifier = Modifier.fillMaxSize()
@@ -1375,7 +1375,7 @@ internal fun DarkroomProPhoneWorkspace(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
-                onReorderAssets = viewModel::reorderAssetsFromCanvas,
+                onReorderSlot = viewModel::reorderCanvasSlot,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = 14.dp,
                 modifier = Modifier.fillMaxSize()

@@ -375,7 +375,7 @@ fun WorkspaceScreen(
                             onDeletePlacedInstance = viewModel::deletePlacedItem,
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                             onPageChange = viewModel::selectPage,
-                            onReorderAssets = viewModel::reorderAssetsFromCanvas,
+                            onReorderSlot = viewModel::reorderCanvasSlot,
                             onInteractingChange = onCanvasInteractingChange
                         )
                         if (state.config.workMode == WorkMode.SHOWCASE) {
@@ -592,7 +592,7 @@ fun WorkspaceScreen(
                             onDeletePlacedInstance = viewModel::deletePlacedItem,
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                             onPageChange = viewModel::selectPage,
-                            onReorderAssets = viewModel::reorderAssetsFromCanvas,
+                            onReorderSlot = viewModel::reorderCanvasSlot,
                             onInteractingChange = onCanvasInteractingChange,
                             bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 58.dp,
                             modifier = Modifier.fillMaxSize()

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -86,15 +87,17 @@ import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
-import com.bjd.iriscraft.core.layout.AssetReorderPlanner
-import com.bjd.iriscraft.core.layout.CanvasReorderDropAction
+import com.bjd.iriscraft.core.layout.CanvasDragActionMode
+import com.bjd.iriscraft.core.layout.CanvasDragScopeMode
+import com.bjd.iriscraft.core.layout.CanvasSlotReorderEngine
+import com.bjd.iriscraft.core.layout.CanvasSlotUnit
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeMetrics
-import com.bjd.iriscraft.core.model.GroupSplitDirection
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
+import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.PlacedEyeItem
 import com.bjd.iriscraft.core.model.UnitConverter
 import kotlinx.coroutines.CoroutineStart
@@ -122,50 +125,30 @@ private class SheetViewportMetrics {
     var sheetH: Float = 0f
 }
 
-private data class CanvasDragTargetHit(
-    val targetAssetId: String,
-    val targetGroupKey: String,
-    val targetLabel: String,
-    val action: CanvasReorderDropAction,
-    val isCrossGroup: Boolean,
-    val highlightMinXMm: Float,
-    val highlightMaxXMm: Float,
-    val highlightMinYMm: Float,
-    val highlightMaxYMm: Float,
-    val horizontalBeam: Boolean
-)
-
-private data class CanvasDragReorderState(
+private data class CanvasLiveDragState(
+    val sourceUnitKey: String,
     val sourceAssetId: String,
-    val sourceGroupKey: String,
-    val sourceBitmapKey: String?,
+    val sourcePageIndex: Int,
+    val isPairUnit: Boolean,
+    val leftBitmapKey: String?,
+    val rightBitmapKey: String?,
     val sourceLabel: String,
-    val sourceGroupLabel: String,
-    val sourceGroupSize: Int,
+    val actionMode: CanvasDragActionMode,
+    val scopeMode: CanvasDragScopeMode,
     val fingerScreen: Offset,
-    val targetHit: CanvasDragTargetHit? = null,
+    val targetUnitKey: String?,
+    val targetAssetId: String?,
+    val targetLabel: String?,
+    val previewItems: List<PlacedEyeItem>,
+    val dropSlot: CanvasSlotUnit?,
     val edgePageDir: Int = 0,
     val edgePageProgress: Float = 0f
 )
 
-private data class PlacedUnitBoundsMm(
-    val assetId: String,
-    val groupKey: String,
-    val minX: Float,
-    val maxX: Float,
-    val minY: Float,
-    val maxY: Float
-) {
-    val centerX: Float get() = (minX + maxX) * 0.5f
-    val centerY: Float get() = (minY + maxY) * 0.5f
-    val halfW: Float get() = ((maxX - minX) * 0.5f).coerceAtLeast(1f)
-    val halfH: Float get() = ((maxY - minY) * 0.5f).coerceAtLeast(1f)
-}
-
 /**
  * 60-120fps Interactive zoomable, pannable print sheet canvas.
  * Zero per-frame Paint/PathEffect allocations and stable `rememberUpdatedState` gesture handlers
- * ensure smooth pinch-zoom, item nudging, and long-press drag-to-reorder even with 80+ placed eyes.
+ * ensure smooth pinch-zoom, item nudging, and iOS-style live-shifting drag-to-reorder.
  */
 @Composable
 fun InteractiveSheetCanvas(
@@ -180,7 +163,7 @@ fun InteractiveSheetCanvas(
     onDeletePlacedInstance: (String) -> Unit,
     onReplacePlacedInstance: (String) -> Unit,
     onPageChange: (Int) -> Unit,
-    onReorderAssets: (String, String, CanvasReorderDropAction) -> Unit = { _, _, _ -> },
+    onReorderSlot: (String, String, CanvasDragActionMode, CanvasDragScopeMode) -> Unit = { _, _, _, _ -> },
     onInteractingChange: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
@@ -300,19 +283,27 @@ fun InteractiveSheetCanvas(
 
     val metrics = remember { SheetViewportMetrics() }
     var flingJob by remember { mutableStateOf<Job?>(null) }
-    var dragReorderState by remember { mutableStateOf<CanvasDragReorderState?>(null) }
+    var dragActionMode by remember { mutableStateOf(CanvasDragActionMode.INSERT) }
+    var dragScopeMode by remember { mutableStateOf(CanvasDragScopeMode.SINGLE_SLOT) }
+    var dragReorderState by remember { mutableStateOf<CanvasLiveDragState?>(null) }
+
+    // Pre-extract fixed physical grid units for the current page (stable anchor grid -> zero oscillation during live preview!)
+    val pageBaseUnits = remember(page) { CanvasSlotReorderEngine.extractPageUnits(page) }
 
     // Keep latest references without restarting pointerInput mid-drag!
     val latestPage by rememberUpdatedState(page)
+    val latestPageUnits by rememberUpdatedState(pageBaseUnits)
     val latestTotalPages by rememberUpdatedState(totalPages)
     val latestAssets by rememberUpdatedState(assets)
     val latestAssetsById by rememberUpdatedState(assetsById)
     val latestConfig by rememberUpdatedState(config)
+    val latestDragActionMode by rememberUpdatedState(dragActionMode)
+    val latestDragScopeMode by rememberUpdatedState(dragScopeMode)
     val latestSelectedId by rememberUpdatedState(selectedPlacedInstanceId)
     val latestOnSelect by rememberUpdatedState(onSelectPlacedInstance)
     val latestOnNudge by rememberUpdatedState(onNudgePlacedInstance)
     val latestOnPageChange by rememberUpdatedState(onPageChange)
-    val latestOnReorderAssets by rememberUpdatedState(onReorderAssets)
+    val latestOnReorderSlot by rememberUpdatedState(onReorderSlot)
     val latestOnInteracting by rememberUpdatedState(onInteractingChange)
     val latestStyle by rememberUpdatedState(style)
 
@@ -326,144 +317,69 @@ fun InteractiveSheetCanvas(
         }
     }
 
-    fun buildPlacedUnitsForPage(pageNow: LayoutPage, mapById: Map<String, EyeAsset>): List<PlacedUnitBoundsMm> {
-        val groupedByPair = LinkedHashMap<String, MutableList<PlacedEyeItem>>()
-        val solo = mutableListOf<PlacedEyeItem>()
-        for (item in pageNow.items) {
-            if (item.deleted) continue
-            val pg = item.pairGroupId
-            if (!pg.isNullOrBlank()) {
-                groupedByPair.getOrPut(pg) { mutableListOf() }.add(item)
-            } else {
-                solo.add(item)
-            }
-        }
-        val out = ArrayList<PlacedUnitBoundsMm>(groupedByPair.size + solo.size)
-        for (pairItems in groupedByPair.values) {
-            val first = pairItems.first()
-            val asset = mapById[first.assetId] ?: continue
-            val gk = AssetReorderPlanner.designGroupKey(asset)
-            var minX = Float.POSITIVE_INFINITY
-            var maxX = Float.NEGATIVE_INFINITY
-            var minY = Float.POSITIVE_INFINITY
-            var maxY = Float.NEGATIVE_INFINITY
-            for (it in pairItems) {
-                minX = min(minX, it.effectiveCenterXMm - it.printedWidthMm * 0.5f)
-                maxX = max(maxX, it.effectiveCenterXMm + it.printedWidthMm * 0.5f)
-                minY = min(minY, it.effectiveCenterYMm - it.printedHeightMm * 0.5f)
-                maxY = max(maxY, it.effectiveCenterYMm + it.printedHeightMm * 0.5f)
-            }
-            out.add(PlacedUnitBoundsMm(first.assetId, gk, minX, maxX, minY, maxY))
-        }
-        for (it in solo) {
-            val asset = mapById[it.assetId] ?: continue
-            val gk = AssetReorderPlanner.designGroupKey(asset)
-            out.add(
-                PlacedUnitBoundsMm(
-                    assetId = it.assetId,
-                    groupKey = gk,
-                    minX = it.effectiveCenterXMm - it.printedWidthMm * 0.5f,
-                    maxX = it.effectiveCenterXMm + it.printedWidthMm * 0.5f,
-                    minY = it.effectiveCenterYMm - it.printedHeightMm * 0.5f,
-                    maxY = it.effectiveCenterYMm + it.printedHeightMm * 0.5f
-                )
-            )
-        }
-        return out
-    }
-
-    fun resolveDragTargetHit(
-        drag: CanvasDragReorderState,
+    fun updateLiveDragForPointer(
+        cur: CanvasLiveDragState,
         fingerScreen: Offset,
-        prevHit: CanvasDragTargetHit?
-    ): CanvasDragTargetHit? {
+        edgeDir: Int = cur.edgePageDir,
+        edgeProgress: Float = cur.edgePageProgress
+    ): CanvasLiveDragState {
         val pxMm = metrics.pxPerMm
-        if (pxMm <= 0.01f) return null
         val pageNow = latestPage
-        val mapById = latestAssetsById
-        val cfgNow = latestConfig
+        val units = latestPageUnits
+        if (pxMm <= 0.01f || units.isEmpty()) {
+            return cur.copy(fingerScreen = fingerScreen, edgePageDir = edgeDir, edgePageProgress = edgeProgress)
+        }
         val fingerMmX = (fingerScreen.x - metrics.originX) / pxMm
         val fingerMmY = (fingerScreen.y - metrics.originY) / pxMm
+        val insideSheet = fingerMmX in -10f..(pageNow.widthMm + 10f) &&
+            fingerMmY in -10f..(pageNow.heightMm + 10f)
 
-        val units = buildPlacedUnitsForPage(pageNow, mapById)
-        val extraMarginMm = max(3.5f, with(density) { 18.dp.toPx() } / pxMm)
-        var bestUnit: PlacedUnitBoundsMm? = null
-        var bestDist = Float.POSITIVE_INFINITY
-        for (u in units) {
-            if (u.assetId == drag.sourceAssetId) continue
-            if (fingerMmX < u.minX - extraMarginMm || fingerMmX > u.maxX + extraMarginMm ||
-                fingerMmY < u.minY - extraMarginMm || fingerMmY > u.maxY + extraMarginMm
-            ) continue
-            val d = hypot(fingerMmX - u.centerX, fingerMmY - u.centerY)
-            if (d < bestDist) {
-                bestDist = d
-                bestUnit = u
-            }
-        }
-        val targetUnit = bestUnit ?: return null
-        val targetAsset = mapById[targetUnit.assetId] ?: return null
-        val isCrossGroup = targetUnit.groupKey != drag.sourceGroupKey
-        val minHalfMm = max(4f, with(density) { 14.dp.toPx() } / pxMm)
-        val effHalfW = max(targetUnit.halfW, minHalfMm)
-        val effHalfH = max(targetUnit.halfH, minHalfMm)
-        val relX = (fingerMmX - targetUnit.centerX) / effHalfW
-        val relY = (fingerMmY - targetUnit.centerY) / effHalfH
-
-        val sameTargetAsPrev = prevHit != null && prevHit.targetAssetId == targetUnit.assetId
-        val swapThreshold = if (sameTargetAsPrev && prevHit.action == CanvasReorderDropAction.SWAP) 0.57f
-        else if (sameTargetAsPrev) 0.46f
-        else 0.52f
-
-        val isTopBottomCrossGroup = isCrossGroup && cfgNow.groupSplitDirection == GroupSplitDirection.TOP_BOTTOM
-        val action = if (isTopBottomCrossGroup) {
-            when {
-                abs(relY) > swapThreshold && abs(relY) >= abs(relX) ->
-                    if (relY < 0f) CanvasReorderDropAction.INSERT_BEFORE else CanvasReorderDropAction.INSERT_AFTER
-                abs(relX) > swapThreshold ->
-                    if (relX < 0f) CanvasReorderDropAction.INSERT_BEFORE else CanvasReorderDropAction.INSERT_AFTER
-                else -> CanvasReorderDropAction.SWAP
-            }
+        val hoveredUnit: CanvasSlotUnit? = if (!insideSheet) {
+            null
         } else {
-            when {
-                relX < -swapThreshold -> CanvasReorderDropAction.INSERT_BEFORE
-                relX > swapThreshold -> CanvasReorderDropAction.INSERT_AFTER
-                else -> CanvasReorderDropAction.SWAP
+            val snapPadMm = max(6f, with(density) { 22.dp.toPx() } / pxMm)
+            var best: CanvasSlotUnit? = null
+            var bestDist = Float.POSITIVE_INFINITY
+            for (u in units) {
+                if (fingerMmX < u.minXMm - snapPadMm || fingerMmX > u.maxXMm + snapPadMm ||
+                    fingerMmY < u.minYMm - snapPadMm || fingerMmY > u.maxYMm + snapPadMm
+                ) continue
+                val d = hypot(fingerMmX - u.anchorXMm, fingerMmY - u.anchorYMm)
+                if (d < bestDist) {
+                    bestDist = d
+                    best = u
+                }
             }
+            best
         }
 
-        // Compute highlight bounds: full group band for cross-group drag, or target unit for same-group drag
-        var hMinX = targetUnit.minX
-        var hMaxX = targetUnit.maxX
-        var hMinY = targetUnit.minY
-        var hMaxY = targetUnit.maxY
-        if (isCrossGroup) {
-            val groupUnits = units.filter { it.groupKey == targetUnit.groupKey }
-            if (groupUnits.isNotEmpty()) {
-                hMinX = groupUnits.minOf { it.minX }
-                hMaxX = groupUnits.maxOf { it.maxX }
-                hMinY = groupUnits.minOf { it.minY }
-                hMaxY = groupUnits.maxOf { it.maxY }
-            }
+        // In WHOLE_STYLE mode, hovering another occurrence of the same style behaves like hovering original spot
+        val effectiveTargetKey = when {
+            hoveredUnit == null -> null
+            cur.scopeMode == CanvasDragScopeMode.WHOLE_STYLE && hoveredUnit.assetId == cur.sourceAssetId -> cur.sourceUnitKey
+            else -> hoveredUnit.unitKey
         }
+        val targetAsset = hoveredUnit?.let { latestAssetsById[it.assetId] }
+        val targetLabel = targetAsset?.let { it.name.ifBlank { it.code.ifBlank { "眼珠" } } }
 
-        val targetGroupAssets = latestAssets.filter { AssetReorderPlanner.designGroupKey(it) == targetUnit.groupKey }
-        val targetLabel = if (isCrossGroup && (targetGroupAssets.size > 1 || drag.sourceGroupSize > 1)) {
-            AssetReorderPlanner.groupDisplayName(targetGroupAssets)
-        } else {
-            targetAsset.name.ifBlank { targetAsset.code.ifBlank { "眼珠" } }
-        }
+        val (previewItems, dropSlot) = CanvasSlotReorderEngine.buildSinglePagePreview(
+            pageUnits = units,
+            sourceUnitKey = cur.sourceUnitKey,
+            sourceAssetId = cur.sourceAssetId,
+            targetUnitKey = effectiveTargetKey,
+            actionMode = cur.actionMode,
+            scopeMode = cur.scopeMode
+        )
 
-        return CanvasDragTargetHit(
-            targetAssetId = targetUnit.assetId,
-            targetGroupKey = targetUnit.groupKey,
+        return cur.copy(
+            fingerScreen = fingerScreen,
+            targetUnitKey = effectiveTargetKey,
+            targetAssetId = hoveredUnit?.assetId,
             targetLabel = targetLabel,
-            action = action,
-            isCrossGroup = isCrossGroup,
-            highlightMinXMm = hMinX,
-            highlightMaxXMm = hMaxX,
-            highlightMinYMm = hMinY,
-            highlightMaxYMm = hMaxY,
-            horizontalBeam = isTopBottomCrossGroup
+            previewItems = previewItems,
+            dropSlot = if (hoveredUnit != null) dropSlot else null,
+            edgePageDir = edgeDir,
+            edgePageProgress = edgeProgress
         )
     }
 
@@ -493,6 +409,7 @@ fun InteractiveSheetCanvas(
         var edgeDir = 0
         var dwellSec = 0f
         var cooldownSec = 0f
+        var lastSeenPageIdx = latestPage.pageIndex
 
         while (true) {
             val nowNs = withFrameNanos { it }
@@ -537,6 +454,9 @@ fun InteractiveSheetCanvas(
             var newProgress = 0f
             val totalPg = latestTotalPages
             val curPgIdx = latestPage.pageIndex
+            val pageChanged = curPgIdx != lastSeenPageIdx
+            if (pageChanged) lastSeenPageIdx = curPgIdx
+
             if (totalPg > 1 && !pannedHorizontally && cooldownSec <= 0f) {
                 val wantDir = when {
                     finger.x <= pageZonePx + rulerGuardPx * 0.5f && curPgIdx > 0 -> -1
@@ -571,17 +491,12 @@ fun InteractiveSheetCanvas(
                 dwellSec = 0f
             }
 
-            val refreshedHit = if (pannedAny || cur.edgePageDir != newEdgeDir) {
-                resolveDragTargetHit(cur, finger, cur.targetHit)
-            } else {
-                cur.targetHit
-            }
-            if (refreshedHit != cur.targetHit || cur.edgePageDir != newEdgeDir || abs(cur.edgePageProgress - newProgress) > 0.02f) {
-                dragReorderState = cur.copy(
-                    targetHit = refreshedHit,
-                    edgePageDir = newEdgeDir,
-                    edgePageProgress = newProgress
-                )
+            if (pannedAny || pageChanged || cur.edgePageDir != newEdgeDir || abs(cur.edgePageProgress - newProgress) > 0.02f) {
+                val updated = updateLiveDragForPointer(cur, finger, newEdgeDir, newProgress)
+                if (updated.targetUnitKey != cur.targetUnitKey && updated.targetUnitKey != null) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                dragReorderState = updated
             }
         }
     }
@@ -664,19 +579,27 @@ fun InteractiveSheetCanvas(
                         val velocityTracker = VelocityTracker()
                         velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
 
-                        // Long-press (~300ms within touchSlop) on any eye lifts it for Swap/Insert reordering
-                        val distinctAssetsCount = latestAssets.count { it.enabled }
-                        val longPressJob = if (hitDownItem != null && distinctAssetsCount >= 2) {
+                        // Snappy long-press (~220ms with thumb micro-jitter tolerance) lifts the eye/pair into live-shifting reorder
+                        val canReorderOnCanvas = latestPageUnits.size >= 2 || latestTotalPages > 1
+                        val longPressSlop = if (hitDownItem != null && canReorderOnCanvas) slop * 1.35f else slop
+                        val longPressJob = if (hitDownItem != null && canReorderOnCanvas) {
                             scope.launch {
-                                delay(300L)
+                                delay(220L)
                                 if (pointerStillDown && !pastSlop && !usedMultiTouch) {
-                                    val srcAsset = latestAssetsById[hitDownItem.assetId] ?: return@launch
-                                    val srcGroupKey = AssetReorderPlanner.designGroupKey(srcAsset)
-                                    val srcGroupAssets = latestAssets.filter { AssetReorderPlanner.designGroupKey(it) == srcGroupKey }
-                                    val useRight = hitDownItem.isRightEyeInPair && srcAsset.isPairedAsset
-                                    val sideTag = if (useRight) "R" else "L"
-                                    val sidePath = srcAsset.bitmapPathFor(hitDownItem.isRightEyeInPair)
-                                    val bmpKey = "${srcAsset.id}_${sideTag}_${sidePath}_${srcAsset.colorAdjustment}_${srcAsset.whiteBgRemoval}_${srcAsset.circularCrop}_${srcAsset.overlay}_${latestConfig.colorMode}"
+                                    val srcUnitKey = CanvasSlotReorderEngine.unitKeyFor(hitDownItem)
+                                    val srcUnit = latestPageUnits.firstOrNull { it.unitKey == srcUnitKey } ?: return@launch
+                                    val srcAsset = latestAssetsById[srcUnit.assetId] ?: return@launch
+                                    val mode = latestDragActionMode
+                                    val scopeMode = latestDragScopeMode
+                                    val leftItem = srcUnit.items.first()
+                                    val rightItem = srcUnit.items.getOrNull(1)
+
+                                    fun bmpKeyFor(it: PlacedEyeItem): String {
+                                        val useR = it.isRightEyeInPair && srcAsset.isPairedAsset
+                                        val sideTag = if (useR) "R" else "L"
+                                        val sidePath = srcAsset.bitmapPathFor(it.isRightEyeInPair)
+                                        return "${srcAsset.id}_${sideTag}_${sidePath}_${srcAsset.colorAdjustment}_${srcAsset.whiteBgRemoval}_${srcAsset.circularCrop}_${srcAsset.overlay}_${latestConfig.colorMode}"
+                                    }
 
                                     reorderDragActive = true
                                     draggingSelectedId = null
@@ -685,16 +608,31 @@ fun InteractiveSheetCanvas(
                                         latestOnInteracting(true)
                                     }
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val initialState = CanvasDragReorderState(
+                                    val (initialPreview, initialDrop) = CanvasSlotReorderEngine.buildSinglePagePreview(
+                                        pageUnits = latestPageUnits,
+                                        sourceUnitKey = srcUnitKey,
                                         sourceAssetId = srcAsset.id,
-                                        sourceGroupKey = srcGroupKey,
-                                        sourceBitmapKey = bmpKey,
-                                        sourceLabel = srcAsset.name.ifBlank { srcAsset.code.ifBlank { "眼珠" } },
-                                        sourceGroupLabel = AssetReorderPlanner.groupDisplayName(srcGroupAssets),
-                                        sourceGroupSize = srcGroupAssets.size,
-                                        fingerScreen = currentPointerPos
+                                        targetUnitKey = srcUnitKey,
+                                        actionMode = mode,
+                                        scopeMode = scopeMode
                                     )
-                                    dragReorderState = initialState
+                                    dragReorderState = CanvasLiveDragState(
+                                        sourceUnitKey = srcUnitKey,
+                                        sourceAssetId = srcAsset.id,
+                                        sourcePageIndex = latestPage.pageIndex,
+                                        isPairUnit = srcUnit.items.size >= 2,
+                                        leftBitmapKey = bmpKeyFor(leftItem),
+                                        rightBitmapKey = rightItem?.let { bmpKeyFor(it) },
+                                        sourceLabel = srcAsset.name.ifBlank { srcAsset.code.ifBlank { "眼珠" } },
+                                        actionMode = mode,
+                                        scopeMode = scopeMode,
+                                        fingerScreen = currentPointerPos,
+                                        targetUnitKey = srcUnitKey,
+                                        targetAssetId = srcAsset.id,
+                                        targetLabel = srcAsset.name.ifBlank { srcAsset.code.ifBlank { "眼珠" } },
+                                        previewItems = initialPreview,
+                                        dropSlot = initialDrop
+                                    )
                                 }
                             }
                         } else {
@@ -731,16 +669,11 @@ fun InteractiveSheetCanvas(
                                     currentPointerPos = single.position
                                     val curDrag = dragReorderState
                                     if (curDrag != null) {
-                                        val nextHit = resolveDragTargetHit(curDrag, single.position, curDrag.targetHit)
-                                        val hitChanged = nextHit?.targetAssetId != curDrag.targetHit?.targetAssetId ||
-                                            nextHit?.action != curDrag.targetHit?.action
-                                        if (hitChanged && nextHit != null) {
+                                        val nextDrag = updateLiveDragForPointer(curDrag, single.position)
+                                        if (nextDrag.targetUnitKey != curDrag.targetUnitKey && nextDrag.targetUnitKey != null) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
-                                        dragReorderState = curDrag.copy(
-                                            fingerScreen = single.position,
-                                            targetHit = nextHit
-                                        )
+                                        dragReorderState = nextDrag
                                     }
                                     event.changes.forEach { it.consume() }
                                     continue
@@ -753,7 +686,8 @@ fun InteractiveSheetCanvas(
                                     val centroidSize = if (pressed.size >= 2) 120f else 0f
                                     val zoomMotion = abs(1f - zoomAccum) * centroidSize
                                     val panMotion = panAccum.getDistance()
-                                    if (pressed.size >= 2 && (zoomMotion > slop || panMotion > slop) || panMotion > slop) {
+                                    val effSlop = if (pressed.size >= 2) slop else longPressSlop
+                                    if (pressed.size >= 2 && (zoomMotion > slop || panMotion > slop) || panMotion > effSlop) {
                                         pastSlop = true
                                         longPressJob?.cancel()
                                     }
@@ -808,10 +742,15 @@ fun InteractiveSheetCanvas(
                             val finalDrag = dragReorderState
                             dragReorderState = null
                             latestOnInteracting(false)
-                            val hit = finalDrag?.targetHit
-                            if (finalDrag != null && hit != null) {
+                            val dstKey = finalDrag?.targetUnitKey
+                            if (finalDrag != null && dstKey != null && dstKey != finalDrag.sourceUnitKey) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnReorderAssets(finalDrag.sourceAssetId, hit.targetAssetId, hit.action)
+                                latestOnReorderSlot(
+                                    finalDrag.sourceUnitKey,
+                                    dstKey,
+                                    finalDrag.actionMode,
+                                    finalDrag.scopeMode
+                                )
                             }
                         } else if (pastSlop) {
                             if (!usedMultiTouch && draggingSelectedId == null) {
@@ -970,16 +909,12 @@ fun InteractiveSheetCanvas(
             labelPaint.textSize = (2.3f * pxPerMm).coerceIn(14f, 40f)
             val activeDrag = dragReorderState
             val dragHighlightColor = palette.primary
+            val itemsToRender = activeDrag?.previewItems ?: page.items
 
-            for (item in page.items) {
+            for (item in itemsToRender) {
                 if (item.deleted) continue
                 val asset = assetsById[item.assetId] ?: continue
-                val isGhostSource = activeDrag != null && (
-                    item.assetId == activeDrag.sourceAssetId ||
-                        (activeDrag.targetHit?.isCrossGroup == true &&
-                            AssetReorderPlanner.designGroupKey(asset) == activeDrag.sourceGroupKey)
-                    )
-                val itemAlpha = if (isGhostSource) 0.28f else 1f
+                val itemAlpha = 1f
 
                 val cx = originX + item.effectiveCenterXMm * pxPerMm
                 val cy = originY + item.effectiveCenterYMm * pxPerMm
@@ -1250,154 +1185,136 @@ fun InteractiveSheetCanvas(
                 }
             }
 
-            // Canvas Long-Press Drag-to-Reorder visuals (target highlight / insertion beam + floating lifted eye)
+            // iOS-style live-shifting drop slot highlight + floating lifted eye/pair capsule
             if (activeDrag != null) {
-                val hit = activeDrag.targetHit
-                if (hit != null) {
-                    val padPx = 3.dp.toPx()
-                    val leftPx = originX + hit.highlightMinXMm * pxPerMm - padPx
-                    val rightPx = originX + hit.highlightMaxXMm * pxPerMm + padPx
-                    val topPx = originY + hit.highlightMinYMm * pxPerMm - padPx
-                    val bottomPx = originY + hit.highlightMaxYMm * pxPerMm + padPx
+                val dropSlot = activeDrag.dropSlot
+                if (dropSlot != null) {
+                    val padPx = 2.5.dp.toPx()
+                    val leftPx = originX + dropSlot.minXMm * pxPerMm - padPx
+                    val rightPx = originX + dropSlot.maxXMm * pxPerMm + padPx
+                    val topPx = originY + dropSlot.minYMm * pxPerMm - padPx
+                    val bottomPx = originY + dropSlot.maxYMm * pxPerMm + padPx
                     val boxW = (rightPx - leftPx).coerceAtLeast(12f)
                     val boxH = (bottomPx - topPx).coerceAtLeast(12f)
                     val cr = CornerRadius(10.dp.toPx(), 10.dp.toPx())
 
-                    when (hit.action) {
-                        CanvasReorderDropAction.SWAP -> {
-                            drawRoundRect(
-                                color = dragHighlightColor.copy(alpha = 0.16f),
-                                topLeft = Offset(leftPx, topPx),
-                                size = Size(boxW, boxH),
-                                cornerRadius = cr
-                            )
-                            drawRoundRect(
-                                color = dragHighlightColor,
-                                topLeft = Offset(leftPx, topPx),
-                                size = Size(boxW, boxH),
-                                cornerRadius = cr,
-                                style = Stroke(width = 2.6.dp.toPx())
-                            )
-                            val badgeCenter = Offset((leftPx + rightPx) * 0.5f, (topPx + bottomPx) * 0.5f)
-                            val badgeR = 13.dp.toPx()
-                            drawCircle(color = dragHighlightColor, radius = badgeR, center = badgeCenter)
-                            drawCircle(color = Color.White, radius = badgeR, center = badgeCenter, style = Stroke(width = 1.6.dp.toPx()))
-                            drawIntoCanvas { canvas ->
-                                val fm = swapBadgePaint.fontMetrics
-                                val shift = -(fm.ascent + fm.descent) * 0.5f
-                                canvas.nativeCanvas.drawText("⇄", badgeCenter.x, badgeCenter.y + shift, swapBadgePaint)
-                            }
-                        }
-                        CanvasReorderDropAction.INSERT_BEFORE,
-                        CanvasReorderDropAction.INSERT_AFTER -> {
-                            drawRoundRect(
-                                color = dragHighlightColor.copy(alpha = 0.08f),
-                                topLeft = Offset(leftPx, topPx),
-                                size = Size(boxW, boxH),
-                                cornerRadius = cr
-                            )
-                            val beamStroke = 3.6.dp.toPx()
-                            val capR = 4.5.dp.toPx()
-                            if (hit.horizontalBeam) {
-                                val yLine = if (hit.action == CanvasReorderDropAction.INSERT_BEFORE) topPx - 2.dp.toPx() else bottomPx + 2.dp.toPx()
-                                drawLine(
-                                    color = dragHighlightColor.copy(alpha = 0.30f),
-                                    start = Offset(leftPx, yLine),
-                                    end = Offset(rightPx, yLine),
-                                    strokeWidth = beamStroke * 2.2f,
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    color = dragHighlightColor,
-                                    start = Offset(leftPx, yLine),
-                                    end = Offset(rightPx, yLine),
-                                    strokeWidth = beamStroke,
-                                    cap = StrokeCap.Round
-                                )
-                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(leftPx, yLine))
-                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(rightPx, yLine))
-                            } else {
-                                val xLine = if (hit.action == CanvasReorderDropAction.INSERT_BEFORE) leftPx - 2.dp.toPx() else rightPx + 2.dp.toPx()
-                                drawLine(
-                                    color = dragHighlightColor.copy(alpha = 0.30f),
-                                    start = Offset(xLine, topPx),
-                                    end = Offset(xLine, bottomPx),
-                                    strokeWidth = beamStroke * 2.2f,
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    color = dragHighlightColor,
-                                    start = Offset(xLine, topPx),
-                                    end = Offset(xLine, bottomPx),
-                                    strokeWidth = beamStroke,
-                                    cap = StrokeCap.Round
-                                )
-                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(xLine, topPx))
-                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(xLine, bottomPx))
-                            }
+                    val isOriginSpot = activeDrag.targetUnitKey == activeDrag.sourceUnitKey
+                    val isSwapActive = activeDrag.actionMode == CanvasDragActionMode.SWAP && !isOriginSpot
+                    drawRoundRect(
+                        color = dragHighlightColor.copy(alpha = if (isOriginSpot) 0.08f else 0.16f),
+                        topLeft = Offset(leftPx, topPx),
+                        size = Size(boxW, boxH),
+                        cornerRadius = cr
+                    )
+                    drawRoundRect(
+                        color = if (isOriginSpot) dragHighlightColor.copy(alpha = 0.55f) else dragHighlightColor,
+                        topLeft = Offset(leftPx, topPx),
+                        size = Size(boxW, boxH),
+                        cornerRadius = cr,
+                        style = Stroke(
+                            width = if (isOriginSpot) 1.8.dp.toPx() else 2.6.dp.toPx(),
+                            pathEffect = if (isSwapActive) null else dashedCutEffect
+                        )
+                    )
+                    if (isSwapActive) {
+                        val badgeCenter = Offset((leftPx + rightPx) * 0.5f, (topPx + bottomPx) * 0.5f)
+                        val badgeR = 11.dp.toPx()
+                        drawCircle(color = dragHighlightColor, radius = badgeR, center = badgeCenter)
+                        drawCircle(color = Color.White, radius = badgeR, center = badgeCenter, style = Stroke(width = 1.5.dp.toPx()))
+                        drawIntoCanvas { canvas ->
+                            val fm = swapBadgePaint.fontMetrics
+                            val shift = -(fm.ascent + fm.descent) * 0.5f
+                            canvas.nativeCanvas.drawText("⇄", badgeCenter.x, badgeCenter.y + shift, swapBadgePaint)
                         }
                     }
                 }
 
-                // Floating lifted eye thumbnail elevated above the fingertip so thumb never obscures drop target
+                // Floating lifted eye / eye-pair capsule hovering cleanly above the fingertip (1.18x pop)
                 val finger = activeDrag.fingerScreen
-                val liftOffsetPx = 54.dp.toPx()
-                val previewR = 23.dp.toPx()
+                val liftOffsetPx = 52.dp.toPx()
+                val singleR = 22.dp.toPx()
+                val isPairCapsule = activeDrag.isPairUnit && activeDrag.rightBitmapKey != null
+                val capsuleHalfW = if (isPairCapsule) singleR * 2.05f else singleR + 3.dp.toPx()
+                val capsuleHalfH = singleR + 3.dp.toPx()
                 val previewCenter = Offset(
-                    x = finger.x.coerceIn(previewR + 8.dp.toPx(), (size.width - previewR - 8.dp.toPx()).coerceAtLeast(previewR + 8.dp.toPx())),
-                    y = (finger.y - liftOffsetPx).coerceAtLeast(previewR + 30.dp.toPx())
+                    x = finger.x.coerceIn(
+                        capsuleHalfW + 8.dp.toPx(),
+                        (size.width - capsuleHalfW - 8.dp.toPx()).coerceAtLeast(capsuleHalfW + 8.dp.toPx())
+                    ),
+                    y = (finger.y - liftOffsetPx).coerceAtLeast(capsuleHalfH + 34.dp.toPx())
                 )
-                // Aim dot under finger + light tether line
+
+                // Soft aim dot at actual finger point + light tether
                 drawLine(
-                    color = dragHighlightColor.copy(alpha = 0.55f),
-                    start = Offset(previewCenter.x, previewCenter.y + previewR),
+                    color = dragHighlightColor.copy(alpha = 0.45f),
+                    start = Offset(previewCenter.x, previewCenter.y + capsuleHalfH),
                     end = finger,
-                    strokeWidth = 1.6.dp.toPx(),
+                    strokeWidth = 1.4.dp.toPx(),
                     pathEffect = irisDashEffect
                 )
-                drawCircle(color = dragHighlightColor.copy(alpha = 0.22f), radius = 10.dp.toPx(), center = finger)
-                drawCircle(color = dragHighlightColor, radius = 4.dp.toPx(), center = finger)
+                drawCircle(color = dragHighlightColor.copy(alpha = 0.22f), radius = 8.dp.toPx(), center = finger)
+                drawCircle(color = dragHighlightColor, radius = 3.5.dp.toPx(), center = finger)
 
-                // Soft elevation shadow + white/primary halo ring
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.24f),
-                    radius = previewR + 3.dp.toPx(),
-                    center = Offset(previewCenter.x, previewCenter.y + 4.dp.toPx())
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = previewR + 2.5.dp.toPx(),
-                    center = previewCenter
-                )
-                val previewBmp = activeDrag.sourceBitmapKey?.let { bitmapCache[it] }
-                if (previewBmp != null) {
-                    val clipOval = Path().apply {
-                        addOval(
-                            Rect(
-                                left = previewCenter.x - previewR,
-                                top = previewCenter.y - previewR,
-                                right = previewCenter.x + previewR,
-                                bottom = previewCenter.y + previewR
+                fun drawCircularEye(bmp: ImageBitmap?, cxEye: Float, cyEye: Float, r: Float) {
+                    if (bmp != null) {
+                        val clipOval = Path().apply {
+                            addOval(Rect(cxEye - r, cyEye - r, cxEye + r, cyEye + r))
+                        }
+                        clipPath(clipOval) {
+                            val d = (r * 2f).roundToInt().coerceAtLeast(2)
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset((cxEye - r).roundToInt(), (cyEye - r).roundToInt()),
+                                dstSize = IntSize(d, d)
                             )
-                        )
+                        }
+                    } else {
+                        drawCircle(color = dragHighlightColor.copy(alpha = 0.35f), radius = r, center = Offset(cxEye, cyEye))
                     }
-                    clipPath(clipOval) {
-                        val d = (previewR * 2f).roundToInt().coerceAtLeast(2)
-                        drawImage(
-                            image = previewBmp,
-                            dstOffset = IntOffset((previewCenter.x - previewR).roundToInt(), (previewCenter.y - previewR).roundToInt()),
-                            dstSize = IntSize(d, d)
-                        )
-                    }
-                } else {
-                    drawCircle(color = dragHighlightColor.copy(alpha = 0.35f), radius = previewR, center = previewCenter)
                 }
-                drawCircle(
-                    color = dragHighlightColor,
-                    radius = previewR + 2.5.dp.toPx(),
-                    center = previewCenter,
-                    style = Stroke(width = 2.2.dp.toPx())
-                )
+
+                if (isPairCapsule) {
+                    val cW = capsuleHalfW * 2f
+                    val cH = capsuleHalfH * 2f
+                    val pillRadius = CornerRadius(capsuleHalfH, capsuleHalfH)
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.26f),
+                        topLeft = Offset(previewCenter.x - capsuleHalfW, previewCenter.y - capsuleHalfH + 4.dp.toPx()),
+                        size = Size(cW, cH),
+                        cornerRadius = pillRadius
+                    )
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(previewCenter.x - capsuleHalfW, previewCenter.y - capsuleHalfH),
+                        size = Size(cW, cH),
+                        cornerRadius = pillRadius
+                    )
+                    val eyeR = singleR * 0.92f
+                    val offsetEye = eyeR + 2.dp.toPx()
+                    drawCircularEye(activeDrag.leftBitmapKey?.let { bitmapCache[it] }, previewCenter.x - offsetEye, previewCenter.y, eyeR)
+                    drawCircularEye(activeDrag.rightBitmapKey?.let { bitmapCache[it] }, previewCenter.x + offsetEye, previewCenter.y, eyeR)
+                    drawRoundRect(
+                        color = dragHighlightColor,
+                        topLeft = Offset(previewCenter.x - capsuleHalfW, previewCenter.y - capsuleHalfH),
+                        size = Size(cW, cH),
+                        cornerRadius = pillRadius,
+                        style = Stroke(width = 2.2.dp.toPx())
+                    )
+                } else {
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.26f),
+                        radius = singleR + 3.dp.toPx(),
+                        center = Offset(previewCenter.x, previewCenter.y + 4.dp.toPx())
+                    )
+                    drawCircle(color = Color.White, radius = singleR + 2.5.dp.toPx(), center = previewCenter)
+                    drawCircularEye(activeDrag.leftBitmapKey?.let { bitmapCache[it] }, previewCenter.x, previewCenter.y, singleR)
+                    drawCircle(
+                        color = dragHighlightColor,
+                        radius = singleR + 2.5.dp.toPx(),
+                        center = previewCenter,
+                        style = Stroke(width = 2.2.dp.toPx())
+                    )
+                }
             }
         }
 
@@ -1527,23 +1444,100 @@ fun InteractiveSheetCanvas(
         }
 
         val liveDrag = dragReorderState
+        if (liveDrag == null && selectedPlacedInstanceId == null && (pageBaseUnits.size >= 2 || totalPages > 1)) {
+            // Compact Top-Left Long-Press Drag Mode & Scope Toggle Pill (↳插队/⇄互换 · 单对/整款)
+            val singleLabel = if (config.unitMode == LayoutUnitMode.PAIR) "单对" else "单颗"
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = palette.cardBackground.copy(alpha = 0.92f),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 30.dp, start = 30.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.primary.copy(alpha = 0.14f),
+                        modifier = Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dragActionMode = if (dragActionMode == CanvasDragActionMode.INSERT) {
+                                CanvasDragActionMode.SWAP
+                            } else {
+                                CanvasDragActionMode.INSERT
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (dragActionMode == CanvasDragActionMode.INSERT) "↳ 插队" else "⇄ 互换",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (dragScopeMode == CanvasDragScopeMode.WHOLE_STYLE) {
+                            palette.primary.copy(alpha = 0.14f)
+                        } else {
+                            palette.surfaceElevated.copy(alpha = 0.85f)
+                        },
+                        modifier = Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            dragScopeMode = if (dragScopeMode == CanvasDragScopeMode.SINGLE_SLOT) {
+                                CanvasDragScopeMode.WHOLE_STYLE
+                            } else {
+                                CanvasDragScopeMode.SINGLE_SLOT
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (dragScopeMode == CanvasDragScopeMode.SINGLE_SLOT) singleLabel else "整款",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (dragScopeMode == CanvasDragScopeMode.WHOLE_STYLE) palette.primary else palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         if (liveDrag != null) {
-            val hit = liveDrag.targetHit
-            val hintText = if (hit == null) {
-                "拖到其他眼珠上（中心=互换 · 边缘=插队 · 空白松手取消）"
+            val scopeWord = if (liveDrag.scopeMode == CanvasDragScopeMode.WHOLE_STYLE) {
+                "整款"
+            } else if (liveDrag.isPairUnit) {
+                "单对"
             } else {
-                val multiGroupMove = hit.isCrossGroup && (liveDrag.sourceGroupSize > 1 || assets.count { AssetReorderPlanner.designGroupKey(it) == hit.targetGroupKey } > 1)
-                val scopeWord = if (multiGroupMove) "整组" else "款式"
-                val srcName = if (multiGroupMove) liveDrag.sourceGroupLabel else liveDrag.sourceLabel
-                when (hit.action) {
-                    CanvasReorderDropAction.SWAP -> "⇄ 互换$scopeWord：$srcName ↔ ${hit.targetLabel}"
-                    CanvasReorderDropAction.INSERT_BEFORE -> "┃ 将$scopeWord「$srcName」插队到「${hit.targetLabel}」之前"
-                    CanvasReorderDropAction.INSERT_AFTER -> "┃ 将$scopeWord「$srcName」插队到「${hit.targetLabel}」之后"
+                "单颗"
+            }
+            val isCrossPage = liveDrag.sourcePageIndex != page.pageIndex
+            val isOrigin = liveDrag.targetUnitKey == liveDrag.sourceUnitKey
+            val hasValidDrop = liveDrag.targetUnitKey != null && !isOrigin
+            val hintText = when {
+                liveDrag.targetUnitKey == null -> "已移出纸面 · 松手取消"
+                isOrigin -> "长按拖动到目标格（放回原位取消）"
+                liveDrag.actionMode == CanvasDragActionMode.SWAP -> {
+                    val cp = if (isCrossPage) "跨页" else ""
+                    "⇄ ${cp}互换$scopeWord：${liveDrag.sourceLabel} ↔ ${liveDrag.targetLabel.orEmpty()}"
+                }
+                else -> {
+                    val cp = if (isCrossPage) "跨页" else ""
+                    "↳ ${cp}实时插队（$scopeWord）· 松手落位"
                 }
             }
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = if (hit != null) palette.primary else palette.cardBackground.copy(alpha = 0.96f),
+                color = if (hasValidDrop) palette.primary else palette.cardBackground.copy(alpha = 0.96f),
                 shadowElevation = 8.dp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1553,7 +1547,9 @@ fun InteractiveSheetCanvas(
                     text = hintText,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (hit != null) palette.onPrimary else palette.textPrimary,
+                    color = if (hasValidDrop) palette.onPrimary else palette.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
