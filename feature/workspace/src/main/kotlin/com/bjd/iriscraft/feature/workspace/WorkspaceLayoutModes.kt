@@ -818,9 +818,9 @@ internal fun CanvasFirstPhoneWorkspace(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -828,17 +828,19 @@ internal fun CanvasFirstPhoneWorkspace(
                         modifier = Modifier.studioBounceClick(onClick = onOpenGroupSheet)
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
                             Text(
-                                text = "${assetGroups.size}组 · ${state.plan.statistics.totalActiveItems}颗",
-                                fontSize = 12.sp,
+                                text = "${assetGroups.size}组·${state.plan.statistics.totalActiveItems}颗",
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = palette.textPrimary
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                            Icon(Icons.Rounded.ExpandMore, contentDescription = "管理分组", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.ExpandMore, contentDescription = "管理分组", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
                         }
                     }
 
@@ -849,20 +851,20 @@ internal fun CanvasFirstPhoneWorkspace(
 
                     Spacer(Modifier.weight(1f))
 
-                    IconButton(onClick = viewModel::undo, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = viewModel::undo, enabled = state.canUndo, modifier = Modifier.size(28.dp)) {
                         Icon(
                             Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "撤销",
                             tint = if (state.canUndo) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
-                    IconButton(onClick = viewModel::redo, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = viewModel::redo, enabled = state.canRedo, modifier = Modifier.size(28.dp)) {
                         Icon(
                             Icons.AutoMirrored.Rounded.Redo,
                             contentDescription = "重做",
                             tint = if (state.canRedo) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     Surface(
@@ -875,10 +877,12 @@ internal fun CanvasFirstPhoneWorkspace(
                     ) {
                         Text(
                             text = "排好",
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.primary,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         )
                     }
                     Surface(
@@ -888,10 +892,12 @@ internal fun CanvasFirstPhoneWorkspace(
                     ) {
                         Text(
                             text = "导出",
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.onPrimary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -1246,17 +1252,18 @@ internal fun DarkroomProPhoneWorkspace(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "${state.config.dpi}DPI · ${state.plan.statistics.totalActiveItems}PCS",
+                    text = "${state.config.dpi}DPI·${state.plan.statistics.totalActiveItems}PCS",
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = accent,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
 
                 WorkspaceSchemeSwitcherChip(
@@ -1278,17 +1285,19 @@ internal fun DarkroomProPhoneWorkspace(
                     }
                 ) {
                     Text(
-                        text = if (state.config.colorMode == OutputColorMode.CMYK) "CMYK/8" else "sRGB",
+                        text = if (state.config.colorMode == OutputColorMode.CMYK) "CMYK" else "sRGB",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (state.config.colorMode == OutputColorMode.CMYK) accent else textSub,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
 
-                IconButton(onClick = onOpenMoreWorkshop, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多工坊", tint = textMain, modifier = Modifier.size(18.dp))
+                IconButton(onClick = onOpenMoreWorkshop, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多工坊", tint = textMain, modifier = Modifier.size(17.dp))
                 }
 
                 Surface(
@@ -1301,10 +1310,12 @@ internal fun DarkroomProPhoneWorkspace(
                 ) {
                     Text(
                         text = "排好",
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = accent,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
 
@@ -1315,10 +1326,12 @@ internal fun DarkroomProPhoneWorkspace(
                 ) {
                     Text(
                         text = "导出",
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = onAccent,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
             }
