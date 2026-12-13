@@ -39,7 +39,11 @@ import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.model.ArrangementMode
 import com.bjd.iriscraft.core.model.CutLineStyle
+import com.bjd.iriscraft.core.model.ExportFileNameBuilder
+import com.bjd.iriscraft.core.model.ExportNamingConfig
+import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.GroupSplitDirection
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutStatistics
@@ -51,6 +55,7 @@ import com.bjd.iriscraft.core.model.PaperPresets
 import com.bjd.iriscraft.core.model.UnitConverter
 import com.bjd.iriscraft.core.model.UnitType
 import com.bjd.iriscraft.core.model.WorkMode
+import com.bjd.iriscraft.core.model.ZoneLabelPlacement
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -63,6 +68,12 @@ fun InspectorPanel(
     onSavePreset: (String) -> Unit,
     onApplyPreset: (LayoutPresetTemplate) -> Unit,
     onSaveProject: () -> Unit,
+    assets: List<EyeAsset> = emptyList(),
+    projectName: String = "",
+    exportNaming: ExportNamingConfig = ExportNamingConfig(),
+    onUpdateExportNaming: (ExportNamingConfig) -> Unit = {},
+    onExportProjectBundle: () -> Unit = {},
+    onImportProjectBundle: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalStudioPalette.current
@@ -165,9 +176,10 @@ fun InspectorPanel(
                     StudioDropdownRow(
                         title = "导出分辨率 (DPI)",
                         selectedLabel = "${config.dpi} DPI",
-                        options = listOf(300, 600, 900, 1200),
+                        options = listOf(300, 600, 900, 1200, 2400),
                         optionLabel = {
                             when (it) {
+                                2400 -> "$it DPI (PC 对齐极限 · 自动内存护航)"
                                 1200 -> "$it DPI (极限印刷级)"
                                 900 -> "$it DPI (矢量级超清推荐)"
                                 else -> "$it DPI"
@@ -234,6 +246,17 @@ fun InspectorPanel(
                         },
                         onSelect = { order ->
                             onUpdateConfig(false) { it.copy(multiColorOrderMode = order) }
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("多组 / 多尺寸分排方向（PC 1:1 对齐）", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(3.dp))
+                    StudioSegmentedSelector(
+                        options = GroupSplitDirection.entries,
+                        selected = config.groupSplitDirection,
+                        labelOf = { it.displayName },
+                        onSelect = { dir ->
+                            onUpdateConfig(false) { it.copy(groupSplitDirection = dir) }
                         }
                     )
 
@@ -415,6 +438,88 @@ fun InspectorPanel(
                     }
                 }
 
+                StudioCard(title = "分区留白大字标签（PC 1:1 对齐）") {
+                    val zl = config.zoneLabel
+                    StudioSwitchRow(
+                        title = "启用分区留白大字",
+                        subtitle = "在留白区自动印出各组尺寸大字，防重叠且自动归入 PSD 辅助层",
+                        checked = zl.enabled,
+                        onCheckedChange = { en ->
+                            onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(enabled = en)) }
+                        }
+                    )
+                    if (zl.enabled) {
+                        StudioDropdownRow(
+                            title = "留白方位",
+                            selectedLabel = zl.placement.displayName,
+                            options = ZoneLabelPlacement.entries,
+                            optionLabel = { it.displayName },
+                            onSelect = { pl ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(placement = pl)) }
+                            }
+                        )
+                        StudioSliderRow(
+                            label = "留白带宽",
+                            valueText = "${"%.0f".format(zl.reserveBandMm)} mm",
+                            value = zl.reserveBandMm,
+                            valueRange = 6f..32f,
+                            onValueChange = { b ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(reserveBandMm = b)) }
+                            }
+                        )
+                        StudioSliderRow(
+                            label = "大字字号",
+                            valueText = "${"%.0f".format(zl.fontSizePt)} pt",
+                            value = zl.fontSizePt,
+                            valueRange = 10f..48f,
+                            onValueChange = { fs ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(fontSizePt = fs)) }
+                            }
+                        )
+                        StudioColorSwatchRow(
+                            label = "大字颜色",
+                            colorArgb = zl.colorArgb,
+                            onColorSelected = { col ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(colorArgb = col)) }
+                            }
+                        )
+                        StudioSwitchRow(
+                            title = "大字加粗",
+                            checked = zl.bold,
+                            onCheckedChange = { b ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(bold = b)) }
+                            }
+                        )
+                        StudioSwitchRow(
+                            title = "显示虚线分区框",
+                            checked = zl.showDividerLine,
+                            onCheckedChange = { d ->
+                                onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(showDividerLine = d)) }
+                            }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = zl.prefix,
+                                onValueChange = { p ->
+                                    onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(prefix = p)) }
+                                },
+                                label = { Text("前缀", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = zl.suffix,
+                                onValueChange = { s ->
+                                    onUpdateConfig(false) { it.copy(zoneLabel = it.zoneLabel.copy(suffix = s)) }
+                                },
+                                label = { Text("后缀 (如 mm)", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
                 StudioCard(title = "BJD 玻璃/滴胶折射补偿") {
                     StudioSwitchRow(
                         title = "启用光学放大补偿",
@@ -532,6 +637,69 @@ fun InspectorPanel(
                         text = "保存当前工程草稿",
                         secondary = true,
                         onClick = onSaveProject,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "导出工程包 (.lumiiris)",
+                            secondary = true,
+                            onClick = onExportProjectBundle,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "导入工程包",
+                            secondary = true,
+                            onClick = onImportProjectBundle,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                StudioCard(title = "智能导出文件名模板（PC 1:1 对齐）") {
+                    val previewName = ExportFileNameBuilder.buildBaseName(
+                        naming = exportNaming,
+                        assets = assets,
+                        config = config,
+                        projectName = projectName
+                    )
+                    Text(
+                        text = "当前导出文件名预览：$previewName.psd",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = exportNaming.template,
+                        onValueChange = { t -> onUpdateExportNaming(exportNaming.copy(template = t)) },
+                        label = { Text("命名模板", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("{group}", "{size}", "{tag}", "{base}", "{color}", "{dpi}", "{date}").forEach { tok ->
+                            StudioChip(
+                                label = tok,
+                                selected = exportNaming.template.contains(tok),
+                                onClick = {
+                                    val next = if (exportNaming.template.contains(tok)) exportNaming.template
+                                    else (exportNaming.template.trimEnd('-') + "-" + tok).trimStart('-')
+                                    onUpdateExportNaming(exportNaming.copy(template = next))
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = exportNaming.exportTag,
+                        onValueChange = { tag -> onUpdateExportNaming(exportNaming.copy(exportTag = tag)) },
+                        label = { Text("工艺标签 {tag}（如：水贴 / 玻璃眼）", fontSize = 11.sp) },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

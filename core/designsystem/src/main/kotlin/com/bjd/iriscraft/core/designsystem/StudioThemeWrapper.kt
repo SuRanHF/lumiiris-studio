@@ -24,6 +24,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import com.bjd.iriscraft.core.model.CustomThemePalette
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.kyant.backdrop.backdrops.LayerBackdrop
@@ -127,6 +128,8 @@ fun StudioAmbientBackdrop(modifier: Modifier = Modifier) {
 fun StudioThemeWrapper(
     uiStyle: UiDesignStyle,
     colorMode: ThemeColorMode,
+    customPaletteEnabled: Boolean = false,
+    activeCustomPalette: CustomThemePalette? = null,
     glassSuspension: GlassSuspensionController = remember { GlassSuspensionController() },
     content: @Composable () -> Unit
 ) {
@@ -141,8 +144,8 @@ fun StudioThemeWrapper(
     val hazeState = rememberHazeState()
     val layerBackdrop = rememberLayerBackdrop()
 
-    val palette = remember(uiStyle, isDark, context) {
-        when (uiStyle) {
+    val palette = remember(uiStyle, isDark, context, customPaletteEnabled, activeCustomPalette) {
+        val base = when (uiStyle) {
             UiDesignStyle.CUPERTINO -> if (isDark) {
                 StudioPalette(
                     background = Color(0xFF000000),
@@ -248,11 +251,21 @@ fun StudioThemeWrapper(
                 )
             }
         }
+        val customAccent = if (customPaletteEnabled && activeCustomPalette != null) {
+            runCatching { Color(android.graphics.Color.parseColor(activeCustomPalette.accentHex)) }.getOrNull()
+        } else null
+        if (customAccent != null) {
+            val lum = 0.299f * customAccent.red + 0.587f * customAccent.green + 0.114f * customAccent.blue
+            base.copy(
+                primary = customAccent,
+                onPrimary = if (lum > 0.62f) Color(0xFF111827) else Color.White
+            )
+        } else base
     }
 
     val materialScheme = remember(uiStyle, isDark, palette) {
         when {
-            uiStyle == UiDesignStyle.MATERIAL_EXPRESSIVE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            uiStyle == UiDesignStyle.MATERIAL_EXPRESSIVE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !customPaletteEnabled -> {
                 if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             }
             isDark -> darkColorScheme(

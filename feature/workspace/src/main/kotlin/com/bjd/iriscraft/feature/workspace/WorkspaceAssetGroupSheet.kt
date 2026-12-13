@@ -92,7 +92,10 @@ internal fun WorkspaceAssetGroupSheet(
     onResizeGroup: (WorkspaceAssetGroupSummary) -> Unit,
     onEditGroupEyeBase: (WorkspaceAssetGroupSummary) -> Unit,
     onSaveGroupToLibrary: (String) -> Unit,
-    onDeleteGroup: (String) -> Unit
+    onDeleteGroup: (String) -> Unit,
+    onAutoGroupColorFamilies: () -> Unit = {},
+    onClearColorFamilies: () -> Unit = {},
+    onOpenQuickBatchExport: () -> Unit = {}
 ) {
     val palette = LocalStudioPalette.current
 
@@ -215,6 +218,67 @@ internal fun WorkspaceAssetGroupSheet(
                 }
             }
 
+            if (totalAssetCount > 0) {
+                val hasColorFamilies = groups.any { g -> g.assets.any { it.hasColorFamily } }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = palette.surfaceElevated,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onDismiss()
+                                onAutoGroupColorFamilies()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("同色系自动归组", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                        }
+                    }
+                    if (hasColorFamilies) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = palette.surfaceElevated,
+                            modifier = Modifier.clickable { onClearColorFamilies() }
+                        ) {
+                            Text(
+                                "清色组",
+                                fontSize = 11.sp,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = palette.primary.copy(alpha = 0.13f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onDismiss()
+                                onOpenQuickBatchExport()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("极速批量出图 →", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primary)
+                        }
+                    }
+                }
+            }
+
             if (groups.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -324,7 +388,7 @@ private fun AssetGroupCardInSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${group.enabledCount}/${group.assets.size} 启用 · 均值 ${formatSheetWeight(group.avgWeight)}",
+                        text = "${group.enabledCount}/${group.assets.size} 启用 · 组权重 ${formatSheetWeight(group.groupWeight)}",
                         fontSize = 10.sp,
                         color = palette.textSecondary
                     )
@@ -419,16 +483,33 @@ private fun AssetGroupCardInSheet(
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (asset.hasColorFamily && !asset.colorFamilyHex.isNullOrBlank()) {
+                                val swatchColor = runCatching {
+                                    Color(android.graphics.Color.parseColor(asset.colorFamilyHex))
+                                }.getOrDefault(palette.primary)
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                )
+                            }
+                            Text(
+                                text = "${asset.code} ${asset.name}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val famTag = if (asset.hasColorFamily && !asset.colorFamilyName.isNullOrBlank()) " · ${asset.colorFamilyName}" else ""
                         Text(
-                            text = "${asset.code} ${asset.name}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}" +
+                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}$famTag" +
                                 if (!asset.enabled) " · 已暂停" else "",
                             fontSize = 10.sp,
                             color = palette.textSecondary

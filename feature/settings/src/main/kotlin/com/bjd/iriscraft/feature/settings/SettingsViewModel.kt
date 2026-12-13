@@ -19,6 +19,11 @@ import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.PushChannelType
 import com.bjd.iriscraft.core.model.PushPayload
 import com.bjd.iriscraft.core.model.RemoteResourcePack
+import com.bjd.iriscraft.core.model.CustomThemePalette
+import com.bjd.iriscraft.core.model.ExportNamingConfig
+import com.bjd.iriscraft.core.model.QuickBatchExportFormat
+import com.bjd.iriscraft.core.model.QuickBatchExportPreset
+import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
@@ -107,6 +112,26 @@ class SettingsViewModel(
 
     fun setWorkspaceLayoutScheme(scheme: WorkspaceLayoutScheme) {
         viewModelScope.launch { prefsStore.setWorkspaceLayoutScheme(scheme) }
+    }
+
+    fun setCustomPalette(enabled: Boolean, palette: CustomThemePalette?) {
+        viewModelScope.launch { prefsStore.setCustomPalette(enabled, palette) }
+    }
+
+    fun setImportOriginalSizeByDefault(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setImportOriginalSizeByDefault(enabled) }
+    }
+
+    fun setExportNaming(naming: ExportNamingConfig) {
+        viewModelScope.launch { prefsStore.setExportNaming(naming) }
+    }
+
+    fun setQuickBatchState(
+        format: QuickBatchExportFormat,
+        jobs: List<QuickBatchJobItem>,
+        presets: List<QuickBatchExportPreset>? = null
+    ) {
+        viewModelScope.launch { prefsStore.setQuickBatchState(format, jobs, presets) }
     }
 
     fun saveServerUrl(url: String) {

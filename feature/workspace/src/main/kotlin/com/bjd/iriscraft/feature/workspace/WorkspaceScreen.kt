@@ -94,10 +94,15 @@ import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
+import com.bjd.iriscraft.core.model.ExportFileNameBuilder
+import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.OutputColorMode
+import com.bjd.iriscraft.core.model.QuickBatchExportFormat
+import com.bjd.iriscraft.core.model.QuickBatchExportPreset
+import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import java.io.File
@@ -112,6 +117,8 @@ fun WorkspaceScreen(
     onNavigateToSettings: () -> Unit = {},
     layoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
     onSelectLayoutScheme: (WorkspaceLayoutScheme) -> Unit = {},
+    onPersistExportNaming: (ExportNamingConfig) -> Unit = {},
+    onPersistQuickBatchState: (QuickBatchExportFormat, List<QuickBatchJobItem>, List<QuickBatchExportPreset>?) -> Unit = { _, _, _ -> },
     bottomBarInsetPadding: PaddingValues,
     onCanvasInteractingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -141,6 +148,12 @@ fun WorkspaceScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) viewModel.importFilesFromUris(uris)
+    }
+
+    val bundlePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) viewModel.importProjectBundleFromUri(uri)
     }
 
     val launchImport = {
@@ -394,6 +407,17 @@ fun WorkspaceScreen(
                         onSavePreset = viewModel::saveCurrentAsPreset,
                         onApplyPreset = viewModel::applyPreset,
                         onSaveProject = { viewModel.saveCurrentProject() },
+                        assets = state.assets,
+                        projectName = state.projectName,
+                        exportNaming = state.exportNaming,
+                        onUpdateExportNaming = { naming ->
+                            viewModel.updateExportNamingLocal(naming)
+                            onPersistExportNaming(naming)
+                        },
+                        onExportProjectBundle = { viewModel.exportCurrentProjectBundle() },
+                        onImportProjectBundle = {
+                            bundlePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
                         modifier = Modifier
                             .width(330.dp)
                             .fillMaxHeight()
@@ -906,7 +930,27 @@ fun WorkspaceScreen(
                 eyeBaseEditingGroup = grp
             },
             onSaveGroupToLibrary = viewModel::saveImportGroupToEyeLibrary,
-            onDeleteGroup = viewModel::removeImportGroup
+            onDeleteGroup = viewModel::removeImportGroup,
+            onAutoGroupColorFamilies = viewModel::autoGroupColorFamilies,
+            onClearColorFamilies = viewModel::clearColorFamilies,
+            onOpenQuickBatchExport = { viewModel.setShowQuickBatchExportSheet(true) }
+        )
+    }
+
+    if (state.showQuickBatchExportSheet) {
+        QuickBatchExportSheet(
+            initialFormat = state.quickBatchFormat,
+            initialJobs = state.quickBatchJobs,
+            savedPresets = state.savedQuickBatchPresets,
+            enabledAssetCount = state.assets.count { it.enabled },
+            onDismiss = { viewModel.setShowQuickBatchExportSheet(false) },
+            onSaveState = { fmt, jobs, presets ->
+                viewModel.updateQuickBatchLocal(fmt, jobs)
+                onPersistQuickBatchState(fmt, jobs, presets)
+            },
+            onStartExport = { fmt, jobs ->
+                viewModel.runQuickBatchExport(fmt, jobs)
+            }
         )
     }
 
@@ -924,6 +968,21 @@ fun WorkspaceScreen(
                 onSavePreset = viewModel::saveCurrentAsPreset,
                 onApplyPreset = viewModel::applyPreset,
                 onSaveProject = { viewModel.saveCurrentProject() },
+                assets = state.assets,
+                projectName = state.projectName,
+                exportNaming = state.exportNaming,
+                onUpdateExportNaming = { naming ->
+                    viewModel.updateExportNamingLocal(naming)
+                    onPersistExportNaming(naming)
+                },
+                onExportProjectBundle = {
+                    showPhoneInspectorSheet = false
+                    viewModel.exportCurrentProjectBundle()
+                },
+                onImportProjectBundle = {
+                    showPhoneInspectorSheet = false
+                    bundlePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                },
                 modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
             )
         }
@@ -938,23 +997,40 @@ fun WorkspaceScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("导出与打印", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                val previewBase = ExportFileNameBuilder.buildBaseName(
+                    naming = state.exportNaming,
+                    assets = state.assets,
+                    config = state.config,
+                    projectName = state.projectName
+                )
                 Text(
-                    "当前配置：${state.config.dpi} DPI · ${state.config.colorMode.displayName}。可在此直接切换导出清晰度，导出后可自选本地保存位置或一键存入相册。",
+                    "当前配置：${state.config.dpi} DPI · ${state.config.colorMode.displayName} · 文件名：$previewBase",
                     fontSize = 12.sp,
                     color = palette.textSecondary
                 )
+                StudioPrimaryButton(
+                    text = "⚡ 极速批量多尺寸出图（如 13, 12, 10, 7+8, 4+5）",
+                    secondary = true,
+                    onClick = {
+                        showExportSheet = false
+                        viewModel.setShowQuickBatchExportSheet(true)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 StudioSegmentedSelector(
-                    options = listOf(600, 900, 1200),
+                    options = listOf(600, 900, 1200, 2400),
                     selected = when {
+                        state.config.dpi >= 2000 -> 2400
                         state.config.dpi >= 1100 -> 1200
                         state.config.dpi >= 800 -> 900
                         else -> 600
                     },
                     labelOf = {
                         when (it) {
-                            1200 -> "1200 DPI 极限"
-                            900 -> "900 DPI 超清"
-                            else -> "600 DPI 高清"
+                            2400 -> "2400"
+                            1200 -> "1200"
+                            900 -> "900"
+                            else -> "600"
                         }
                     },
                     onSelect = { chosenDpi ->
@@ -1386,6 +1462,8 @@ fun ExportCompleteDialogHost(
                                     feedback.mimeType == "application/pdf" -> savePdfLauncher.launch(feedback.file.name)
                                     feedback.file.name.endsWith(".psd", ignoreCase = true) ||
                                         feedback.file.name.endsWith(".psb", ignoreCase = true) ||
+                                        feedback.file.name.endsWith(".lumiiris", ignoreCase = true) ||
+                                        feedback.mimeType == "application/zip" ||
                                         feedback.mimeType == "application/octet-stream" -> savePsdLauncher.launch(feedback.file.name)
                                     else -> savePngLauncher.launch(feedback.file.name)
                                 }

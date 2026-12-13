@@ -109,9 +109,14 @@ class MainActivity : ComponentActivity() {
 
             val prefs = prefsOrNull
             if (prefs != null) {
+                LaunchedEffect(prefs) {
+                    workspaceVm.syncPreferences(prefs)
+                }
                 StudioThemeWrapper(
                     uiStyle = prefs.uiStyle,
                     colorMode = prefs.colorMode,
+                    customPaletteEnabled = prefs.customPaletteEnabled,
+                    activeCustomPalette = prefs.activeCustomPalette,
                     glassSuspension = glassSuspension
                 ) {
                     MainShell(
@@ -219,6 +224,8 @@ private fun MainShell(
                         },
                         layoutScheme = layoutScheme,
                         onSelectLayoutScheme = settingsVm::setWorkspaceLayoutScheme,
+                        onPersistExportNaming = settingsVm::setExportNaming,
+                        onPersistQuickBatchState = settingsVm::setQuickBatchState,
                         bottomBarInsetPadding = workspaceBottomDockHeight,
                         onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )

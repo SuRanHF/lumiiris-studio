@@ -2,8 +2,10 @@ package com.bjd.iriscraft.core.image
 
 import android.content.Context
 import android.net.Uri
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.zip.Inflater
 import kotlin.math.min
 
 /**
@@ -296,4 +298,157 @@ object ImageMetadataHelper {
             ((b[off + 1].toLong() and 0xFFL) shl 8) or
             ((b[off + 2].toLong() and 0xFFL) shl 16) or
             ((b[off + 3].toLong() and 0xFFL) shl 24)
+
+    /**
+     * Extracts embedded ICC color profile bytes from PNG (`iCCP`), JPEG (`APP2 ICC_PROFILE\0`),
+     * or PSD (`8BPS` Image Resource `0x040F`) headers for PC v1.3.6 color-profile parity.
+     */
+    fun extractEmbeddedIccProfile(context: Context, uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            extractEmbeddedIccProfile(readPrefix(stream, 1024 * 1024))
+        }
+    }.getOrNull()
+
+    fun extractEmbeddedIccProfile(file: File): ByteArray? {
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            file.inputStream().use { stream ->
+                extractEmbeddedIccProfile(readPrefix(stream, 1024 * 1024))
+            }
+        }.getOrNull()
+    }
+
+    fun extractEmbeddedIccProfile(bytes: ByteArray): ByteArray? {
+        if (bytes.size < 16) return null
+        val raw = when {
+            isPng(bytes) -> parsePngIccProfile(bytes)
+            isJpeg(bytes) -> parseJpegIccProfile(bytes)
+            isPsd(bytes) -> parsePsdIccProfile(bytes)
+            else -> null
+        } ?: return null
+        return if (raw.size >= 128 &&
+            raw[36] == 'a'.code.toByte() && raw[37] == 'c'.code.toByte() &&
+            raw[38] == 's'.code.toByte() && raw[39] == 'p'.code.toByte()
+        ) raw else null
+    }
+
+    fun persistEmbeddedIccIfPresent(bytes: ByteArray, targetDir: File, baseName: String = "src"): String? {
+        val icc = extractEmbeddedIccProfile(bytes) ?: return null
+        return runCatching {
+            targetDir.mkdirs()
+            val hash = icc.contentHashCode().toUInt().toString(16)
+            val out = File(targetDir, "${baseName}_$hash.icc")
+            if (!out.exists()) out.writeBytes(icc)
+            out.absolutePath
+        }.getOrNull()
+    }
+
+    private fun parsePngIccProfile(b: ByteArray): ByteArray? {
+        var pos = 8
+        while (pos + 12 <= b.size) {
+            val len = readInt32BE(b, pos)
+            if (len < 0) break
+            val dataStart = pos + 8
+            val t0 = b[pos + 4].toInt() and 0xFF
+            val t1 = b[pos + 5].toInt() and 0xFF
+            val t2 = b[pos + 6].toInt() and 0xFF
+            val t3 = b[pos + 7].toInt() and 0xFF
+            if (t0 == 'i'.code && t1 == 'C'.code && t2 == 'C'.code && t3 == 'P'.code && dataStart + len <= b.size) {
+                var nul = dataStart
+                while (nul < dataStart + len && b[nul] != 0.toByte()) nul++
+                val compStart = nul + 2 // null terminator + compression method byte (0 = deflate)
+                if (compStart < dataStart + len && b[nul + 1] == 0.toByte()) {
+                    return runCatching {
+                        val inflater = Inflater()
+                        inflater.setInput(b, compStart, dataStart + len - compStart)
+                        val out = ByteArrayOutputStream()
+                        val tmp = ByteArray(4096)
+                        while (!inflater.finished()) {
+                            val n = inflater.inflate(tmp)
+                            if (n <= 0) break
+                            out.write(tmp, 0, n)
+                            if (out.size() > 4 * 1024 * 1024) break
+                        }
+                        inflater.end()
+                        out.toByteArray()
+                    }.getOrNull()
+                }
+            }
+            if (t0 == 'I'.code && t1 == 'D'.code && t2 == 'A'.code && t3 == 'T'.code) break
+            val next = dataStart.toLong() + len.toLong() + 4L
+            if (next <= pos || next > b.size) break
+            pos = next.toInt()
+        }
+        return null
+    }
+
+    private fun parseJpegIccProfile(b: ByteArray): ByteArray? {
+        var pos = 2
+        val chunks = sortedMapOf<Int, ByteArray>()
+        var expectedCount = 0
+        while (pos + 4 <= b.size) {
+            if ((b[pos].toInt() and 0xFF) != 0xFF) break
+            while (pos < b.size && (b[pos].toInt() and 0xFF) == 0xFF) pos++
+            if (pos >= b.size) break
+            val marker = b[pos].toInt() and 0xFF
+            pos++
+            if (marker == 0xD9 || marker == 0xDA) break
+            if (pos + 2 > b.size) break
+            val segLen = readUInt16BE(b, pos)
+            if (segLen < 2 || pos + segLen > b.size) break
+            val segStart = pos + 2
+            val segDataLen = segLen - 2
+            if (marker == 0xE2 && segDataLen > 14 &&
+                String(b, segStart, 12, Charsets.US_ASCII) == "ICC_PROFILE\u0000"
+            ) {
+                val seqNo = b[segStart + 12].toInt() and 0xFF
+                val total = b[segStart + 13].toInt() and 0xFF
+                if (seqNo in 1..total && total > 0) {
+                    expectedCount = total
+                    chunks[seqNo] = b.copyOfRange(segStart + 14, segStart + segDataLen)
+                }
+            }
+            pos += segLen
+        }
+        if (expectedCount == 0 || chunks.size != expectedCount) return null
+        val out = ByteArrayOutputStream()
+        for (i in 1..expectedCount) {
+            chunks[i]?.let { out.write(it) } ?: return null
+        }
+        return out.toByteArray()
+    }
+
+    private fun parsePsdIccProfile(b: ByteArray): ByteArray? {
+        if (b.size < 34) return null
+        var pos = 26
+        val colorModeLen = readUInt32BE(b, pos)
+        pos += 4
+        if (pos + colorModeLen > b.size) return null
+        pos += colorModeLen.toInt()
+        if (pos + 4 > b.size) return null
+        val resLen = readUInt32BE(b, pos)
+        pos += 4
+        val resEnd = min(b.size.toLong(), pos.toLong() + resLen).toInt()
+        while (pos + 12 <= resEnd) {
+            if (b[pos] != '8'.code.toByte() || b[pos + 1] != 'B'.code.toByte() ||
+                b[pos + 2] != 'I'.code.toByte() || b[pos + 3] != 'M'.code.toByte()
+            ) break
+            pos += 4
+            val resId = readUInt16BE(b, pos)
+            pos += 2
+            val nameLen = b[pos].toInt() and 0xFF
+            val paddedName = if ((nameLen + 1) % 2 == 0) nameLen + 1 else nameLen + 2
+            pos += paddedName
+            if (pos + 4 > resEnd) break
+            val dataLen = readUInt32BE(b, pos).toInt()
+            pos += 4
+            if (resId == 0x040F && dataLen >= 128 && pos + dataLen <= resEnd) {
+                return b.copyOfRange(pos, pos + dataLen)
+            }
+            val paddedData = if (dataLen % 2 == 0) dataLen else dataLen + 1
+            if (paddedData < 0 || pos + paddedData > resEnd) break
+            pos += paddedData
+        }
+        return null
+    }
 }

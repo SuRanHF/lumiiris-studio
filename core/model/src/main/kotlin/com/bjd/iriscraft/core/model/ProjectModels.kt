@@ -37,10 +37,37 @@ enum class WorkspaceLayoutScheme(
 }
 
 @Serializable
+data class CustomThemePalette(
+    val id: String,
+    val name: String,
+    val accentHex: String,
+    val stageLightHex: String? = null,
+    val stageDarkHex: String? = null
+) {
+    companion object {
+        val curatedPresets: List<CustomThemePalette> = listOf(
+            CustomThemePalette("pal_iris_blue", "星海靛蓝", "#2563EB"),
+            CustomThemePalette("pal_sakura", "樱雾粉莓", "#DB2777"),
+            CustomThemePalette("pal_mint", "薄荷青瓷", "#0D9488"),
+            CustomThemePalette("pal_violet", "紫罗兰晶", "#7C3AED"),
+            CustomThemePalette("pal_amber", "琥珀暖金", "#D97706"),
+            CustomThemePalette("pal_crimson", "酒红丝绒", "#BE123C")
+        )
+    }
+}
+
+@Serializable
 data class AppPreferencesModel(
     val uiStyle: UiDesignStyle = UiDesignStyle.CUPERTINO,
     val colorMode: ThemeColorMode = ThemeColorMode.SYSTEM,
     val workspaceLayoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
+    val customPaletteEnabled: Boolean = false,
+    val activeCustomPalette: CustomThemePalette? = null,
+    val importOriginalSizeByDefault: Boolean = false,
+    val exportNaming: ExportNamingConfig = ExportNamingConfig(),
+    val lastQuickBatchFormat: QuickBatchExportFormat = QuickBatchExportFormat.PSD,
+    val lastQuickBatchJobs: List<QuickBatchJobItem> = emptyList(),
+    val savedQuickBatchPresets: List<QuickBatchExportPreset> = emptyList(),
     val serverBaseUrl: String = "https://gitee.com/wanoujj/lumiiris-releases",
     val autoCheckUpdateOnLaunch: Boolean = true,
     val enableBackgroundNoticeSync: Boolean = true,

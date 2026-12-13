@@ -9,6 +9,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class AppStorageUsage(
     val psdTempBytes: Long,
@@ -21,15 +27,17 @@ data class AppStorageUsage(
     val totalPersistentBytes: Long get() = projectAssetsBytes + eyeLibraryBytes
 }
 
-class ProjectRepository(private val context: Context) {
+class ProjectRepository(private val rootFilesDir: File) {
+
+    constructor(context: Context) : this(context.filesDir)
 
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
     }
 
-    private val projectsDir: File get() = File(context.filesDir, "projects").apply { mkdirs() }
-    private val presetsDir: File get() = File(context.filesDir, "presets").apply { mkdirs() }
+    private val projectsDir: File get() = File(rootFilesDir, "projects").apply { mkdirs() }
+    private val presetsDir: File get() = File(rootFilesDir, "presets").apply { mkdirs() }
 
     fun getProjectAssetDir(projectId: String): File =
         File(projectsDir, "$projectId/assets").apply { mkdirs() }
@@ -76,7 +84,7 @@ class ProjectRepository(private val context: Context) {
             updateApkBytes = dirBytes(File(cacheDir, "updates")),
             exportCacheBytes = dirBytes(File(cacheDir, "exports")),
             projectAssetsBytes = dirBytes(projectsDir),
-            eyeLibraryBytes = dirBytes(File(context.filesDir, "eye_library"))
+            eyeLibraryBytes = dirBytes(File(rootFilesDir, "eye_library"))
         )
     }
 
@@ -138,7 +146,7 @@ class ProjectRepository(private val context: Context) {
         File(presetsDir, "$templateId.json").delete()
     }
 
-    fun getDollHeadDir(): File = File(context.filesDir, "doll_heads").apply { mkdirs() }
+    fun getDollHeadDir(): File = File(rootFilesDir, "doll_heads").apply { mkdirs() }
 
     suspend fun listDollHeads(): List<SavedDollHeadProfile> = withContext(Dispatchers.IO) {
         val file = File(getDollHeadDir(), "profiles.json")
@@ -150,5 +158,99 @@ class ProjectRepository(private val context: Context) {
     suspend fun saveDollHeads(profiles: List<SavedDollHeadProfile>) = withContext(Dispatchers.IO) {
         val file = File(getDollHeadDir(), "profiles.json")
         file.writeText(json.encodeToString(profiles))
+    }
+
+    /**
+     * PC v1.3.6 parity: exports a portable `.lumiiris` ZIP bundle containing `project.json`
+     * and all referenced asset bitmaps / paired right eyes / ICC profiles with relative paths.
+     */
+    suspend fun exportProjectBundle(project: IrisProject, outputZipFile: File): File = withContext(Dispatchers.IO) {
+        outputZipFile.parentFile?.mkdirs()
+        val pathToEntry = LinkedHashMap<String, String>()
+        var seq = 0
+
+        fun registerFile(absPath: String?, prefix: String): String? {
+            if (absPath.isNullOrBlank()) return null
+            val f = File(absPath)
+            if (!f.exists() || !f.isFile) return null
+            return pathToEntry.getOrPut(f.absolutePath) {
+                val ext = f.extension.ifBlank { "bin" }
+                "assets/${prefix}_${++seq}.$ext"
+            }
+        }
+
+        val portableAssets = project.assets.map { a ->
+            a.copy(
+                localBitmapPath = registerFile(a.localBitmapPath, "eye") ?: a.localBitmapPath,
+                pairedRightBitmapPath = registerFile(a.pairedRightBitmapPath, "eyeR"),
+                sourceIccProfilePath = registerFile(a.sourceIccProfilePath, "icc"),
+                psdSourcePath = null
+            )
+        }
+        val portableProject = project.copy(assets = portableAssets)
+
+        ZipOutputStream(FileOutputStream(outputZipFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("project.json"))
+            zos.write(json.encodeToString(portableProject).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            for ((absPath, entryName) in pathToEntry) {
+                val src = File(absPath)
+                if (!src.exists()) continue
+                zos.putNextEntry(ZipEntry(entryName))
+                FileInputStream(src).use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
+        outputZipFile
+    }
+
+    /**
+     * Imports a portable `.lumiiris` ZIP bundle into local projects storage, unpacking every
+     * embedded asset into a fresh project directory and remapping all bitmap/ICC paths cleanly.
+     */
+    suspend fun importProjectBundle(bundleZipFile: File): IrisProject = withContext(Dispatchers.IO) {
+        val newId = "proj_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        val projDir = File(projectsDir, newId).apply { mkdirs() }
+        val assetsDir = File(projDir, "assets").apply { mkdirs() }
+
+        var rawProjectJson: String? = null
+        val entryToLocalPath = HashMap<String, String>()
+
+        ZipInputStream(FileInputStream(bundleZipFile)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val name = entry.name.replace('\\', '/').trimStart('/')
+                if (!entry.isDirectory && !name.contains("..")) {
+                    if (name == "project.json") {
+                        rawProjectJson = zis.readBytes().toString(Charsets.UTF_8)
+                    } else if (name.startsWith("assets/")) {
+                        val safeFile = File(assetsDir, File(name).name)
+                        FileOutputStream(safeFile).use { zis.copyTo(it) }
+                        entryToLocalPath[name] = safeFile.absolutePath
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        val decoded = rawProjectJson?.let { json.decodeFromString<IrisProject>(it) }
+            ?: error("工程包缺少有效的 project.json")
+
+        val restoredAssets = decoded.assets.map { a ->
+            a.copy(
+                localBitmapPath = entryToLocalPath[a.localBitmapPath] ?: a.localBitmapPath,
+                pairedRightBitmapPath = a.pairedRightBitmapPath?.let { entryToLocalPath[it] ?: it },
+                sourceIccProfilePath = a.sourceIccProfilePath?.let { entryToLocalPath[it] ?: it }
+            )
+        }
+        val imported = decoded.copy(
+            id = newId,
+            updatedAtEpochMs = System.currentTimeMillis(),
+            assets = restoredAssets
+        )
+        saveProject(imported)
+        imported
     }
 }

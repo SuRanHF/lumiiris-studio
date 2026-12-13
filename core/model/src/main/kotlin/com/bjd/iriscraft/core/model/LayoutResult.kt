@@ -40,7 +40,8 @@ data class LayoutPage(
     val pageIndex: Int,
     val widthMm: Float,
     val heightMm: Float,
-    val items: List<PlacedEyeItem>
+    val items: List<PlacedEyeItem>,
+    val zoneLabels: List<PageZoneLabelItem> = emptyList()
 )
 
 @Serializable

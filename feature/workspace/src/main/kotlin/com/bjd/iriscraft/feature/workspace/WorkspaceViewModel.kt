@@ -12,14 +12,19 @@ import androidx.lifecycle.viewModelScope
 import com.bjd.iriscraft.core.image.DollHeadAiDetector
 import com.bjd.iriscraft.core.image.DollHeadSocketAnalyzer
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
+import com.bjd.iriscraft.core.image.EyeColorFamilyMatcher
 import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.image.ImageMetadataHelper
 import com.bjd.iriscraft.core.image.SheetExporter
 import com.bjd.iriscraft.core.layout.DefaultPrintLayoutEngine
 import com.bjd.iriscraft.core.layout.DefaultShowcaseLayoutEngine
 import com.bjd.iriscraft.core.layout.PrintLayoutEngine
+import com.bjd.iriscraft.core.layout.QuickBatchExportPlanner
 import com.bjd.iriscraft.core.layout.ShowcaseLayoutEngine
+import com.bjd.iriscraft.core.model.AppPreferencesModel
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
+import com.bjd.iriscraft.core.model.ExportFileNameBuilder
+import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeLibraryGroup
 import com.bjd.iriscraft.core.model.EyeSourceType
@@ -29,12 +34,17 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
+import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.model.QuickBatchExportFormat
+import com.bjd.iriscraft.core.model.QuickBatchExportPreset
+import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.SavedDollHeadProfile
 import com.bjd.iriscraft.core.model.SocketCutoutToolMode
 import com.bjd.iriscraft.core.model.TryOnConfig
 import com.bjd.iriscraft.core.model.TryOnSubMode
 import com.bjd.iriscraft.core.model.WorkMode
+import com.bjd.iriscraft.core.model.ZoneLabelOffsetMm
 import com.bjd.iriscraft.core.project.EyeLibraryRepository
 import com.bjd.iriscraft.core.project.ProjectRepository
 import com.bjd.iriscraft.core.psd.EyeSheetTopology
@@ -489,6 +499,13 @@ class WorkspaceViewModel(
                         val detectedDpi = withContext(Dispatchers.IO) {
                             ImageMetadataHelper.readPhysicalDpi(appContext, uri)?.second?.toFloat() ?: 0f
                         }
+                        val detectedIccPath = withContext(Dispatchers.IO) {
+                            ImageMetadataHelper.extractEmbeddedIccProfile(appContext, uri)?.let { iccBytes ->
+                                val iccDir = File(assetDir, "icc").apply { mkdirs() }
+                                val hash = iccBytes.contentHashCode().toUInt().toString(16)
+                                File(iccDir, "src_$hash.icc").apply { if (!exists()) writeBytes(iccBytes) }.absolutePath
+                            }
+                        }
                         val bmp = ImageImportHelper.decodeUri(appContext, uri, maxDimension = 4096)
                         val pendingSplit = tryPrepareMultiEyeSplit(
                             bmp = bmp,
@@ -513,22 +530,25 @@ class WorkspaceViewModel(
                         bmp.recycle()
 
                         val nextIndex = _uiState.value.assets.size + 1
-                        val newAsset = EyeMetrics.applyCalibratedVerticalDiameter(
-                            EyeAsset(
-                                id = id,
-                                name = fileName.substringBeforeLast('.').take(18),
-                                code = "#%02d".format(nextIndex),
-                                sourceType = EyeSourceType.IMAGE,
-                                localBitmapPath = dest.absolutePath,
-                                originalWidthPx = metrics.widthPx,
-                                originalHeightPx = metrics.heightPx,
-                                verticalContentRatio = metrics.verticalContentRatio,
-                                sourceDpi = detectedDpi,
-                                importGroupId = batchGroupId,
-                                importGroupName = batchGroupName
-                            ),
-                            targetInitMm
+                        val rawAsset = EyeAsset(
+                            id = id,
+                            name = fileName.substringBeforeLast('.').take(18),
+                            code = "#%02d".format(nextIndex),
+                            sourceType = EyeSourceType.IMAGE,
+                            localBitmapPath = dest.absolutePath,
+                            originalWidthPx = metrics.widthPx,
+                            originalHeightPx = metrics.heightPx,
+                            verticalContentRatio = metrics.verticalContentRatio,
+                            sourceDpi = detectedDpi,
+                            sourceIccProfilePath = detectedIccPath,
+                            importGroupId = batchGroupId,
+                            importGroupName = batchGroupName
                         )
+                        val newAsset = if (_uiState.value.importOriginalSizeByDefault) {
+                            EyeMetrics.applyOriginalPhysicalSize(rawAsset, detectedDpi.toDouble(), detectedDpi.toDouble())
+                        } else {
+                            EyeMetrics.applyCalibratedVerticalDiameter(rawAsset, targetInitMm)
+                        }
                         addAssetAndRelayout(newAsset)
                         lastImportedAsset = newAsset
                         importedIds.add(newAsset.id)
@@ -1981,7 +2001,15 @@ class WorkspaceViewModel(
             )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val file = File(outDir, "LumiIris_P${page.pageIndex + 1}_${System.currentTimeMillis()}.png")
+                val baseName = ExportFileNameBuilder.buildBaseName(
+                    naming = state.exportNaming,
+                    assets = state.assets,
+                    config = state.config,
+                    projectName = state.projectName,
+                    pageIndexZeroBased = page.pageIndex,
+                    totalPages = state.plan.pages.size
+                )
+                val file = File(outDir, "$baseName.png")
                 SheetExporter.exportPrintPng(
                     context = appContext,
                     page = page,
@@ -2057,7 +2085,13 @@ class WorkspaceViewModel(
             )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val file = File(outDir, "LumiIris_PrintSheet_${System.currentTimeMillis()}.pdf")
+                val baseName = ExportFileNameBuilder.buildBaseName(
+                    naming = state.exportNaming,
+                    assets = state.assets,
+                    config = state.config,
+                    projectName = state.projectName
+                )
+                val file = File(outDir, "$baseName.pdf")
                 SheetExporter.exportPrintPdf(
                     context = appContext,
                     plan = state.plan,
@@ -2189,8 +2223,15 @@ class WorkspaceViewModel(
             )
             runCatching {
                 val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
-                val modeTag = if (state.config.colorMode == com.bjd.iriscraft.core.model.OutputColorMode.CMYK) "CMYK" else "RGB"
-                val file = File(outDir, "LumiIris_P${page.pageIndex + 1}_${modeTag}_${System.currentTimeMillis()}.psd")
+                val baseName = ExportFileNameBuilder.buildBaseName(
+                    naming = state.exportNaming,
+                    assets = state.assets,
+                    config = state.config,
+                    projectName = state.projectName,
+                    pageIndexZeroBased = page.pageIndex,
+                    totalPages = state.plan.pages.size
+                )
+                val file = File(outDir, "$baseName.psd")
                 SheetExporter.exportPrintPsdWithWriter(
                     context = appContext,
                     page = page,
@@ -2433,13 +2474,13 @@ class WorkspaceViewModel(
     fun adjustAssetWeight(assetId: String, delta: Float) {
         _uiState.update { state ->
             val target = state.assets.firstOrNull { it.id == assetId } ?: return@update state
-            val rawNext = ((target.effectiveLayoutWeight + delta) * 2f).let { kotlin.math.round(it) / 2f }
-            val clamped = rawNext.coerceIn(0.5f, 5.0f)
+            val rawNext = ((target.effectiveLayoutWeight + delta) * 4f).let { kotlin.math.round(it) / 4f }
+            val clamped = rawNext.coerceIn(0.2f, 5.0f)
             if (kotlin.math.abs(clamped - target.effectiveLayoutWeight) < 0.01f) return@update state
             pushUndoSnapshot(state)
             val updated = state.assets.map { if (it.id == assetId) it.copy(layoutWeight = clamped) else it }
             val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
-            val weightText = if (clamped % 1f == 0f) "${clamped.toInt()}×" else "${"%.1f".format(clamped)}×"
+            val weightText = if (clamped % 1f == 0f) "${clamped.toInt()}×" else "${"%.2f".format(clamped).trimEnd('0').trimEnd('.')}×"
             state.copy(
                 assets = updated,
                 plan = newPlan,
@@ -2458,22 +2499,316 @@ class WorkspaceViewModel(
             pushUndoSnapshot(state)
             val updated = state.assets.map { a ->
                 if (a.effectiveImportGroupId == groupId) {
-                    val rawNext = ((a.effectiveLayoutWeight + delta) * 2f).let { kotlin.math.round(it) / 2f }
-                    a.copy(layoutWeight = rawNext.coerceIn(0.5f, 5.0f))
+                    val rawNext = ((a.effectiveGroupLayoutWeight + delta) * 4f).let { kotlin.math.round(it) / 4f }
+                    a.copy(groupLayoutWeight = rawNext.coerceIn(0.2f, 5.0f))
                 } else a
             }
             val newPlan = printEngine.generatePlan(updated, state.config, state.selectedAssetId)
             val gName = groupItems.first().effectiveImportGroupName
-            val avg = updated.filter { it.effectiveImportGroupId == groupId }.map { it.effectiveLayoutWeight }.average()
+            val avg = updated.filter { it.effectiveImportGroupId == groupId }.map { it.effectiveGroupLayoutWeight }.average()
             state.copy(
                 assets = updated,
                 plan = newPlan,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                statusMessage = "分组「$gName」整体权重已调至均值 ${"%.1f".format(avg)}×"
+                statusMessage = "分组「$gName」独立组权重已调至 ${"%.2f".format(avg).trimEnd('0').trimEnd('.')}×（与单颗权重独立叠加）"
             )
         }
         flushProjectSaveNow()
+    }
+
+    // -----------------------------------------------------------------------
+    // 1:1 PC v1.3.6 Parity: Prefs Sync, Color-Family Grouping, Quick Batch Export, Project Bundle
+    // -----------------------------------------------------------------------
+
+    fun syncPreferences(prefs: AppPreferencesModel) {
+        _uiState.update { cur ->
+            val jobs = if (prefs.lastQuickBatchJobs.isNotEmpty()) {
+                QuickBatchExportPlanner.normalizeJobs(prefs.lastQuickBatchJobs)
+            } else {
+                cur.quickBatchJobs.ifEmpty { QuickBatchExportPlanner.createDefaultJobs() }
+            }
+            cur.copy(
+                exportNaming = prefs.exportNaming,
+                importOriginalSizeByDefault = prefs.importOriginalSizeByDefault,
+                quickBatchFormat = prefs.lastQuickBatchFormat,
+                quickBatchJobs = jobs,
+                savedQuickBatchPresets = prefs.savedQuickBatchPresets
+            )
+        }
+    }
+
+    fun setShowQuickBatchExportSheet(show: Boolean) {
+        _uiState.update { it.copy(showQuickBatchExportSheet = show) }
+    }
+
+    fun updateExportNamingLocal(naming: ExportNamingConfig) {
+        _uiState.update { it.copy(exportNaming = naming) }
+    }
+
+    fun updateQuickBatchLocal(format: QuickBatchExportFormat, jobs: List<QuickBatchJobItem>) {
+        _uiState.update { it.copy(quickBatchFormat = format, quickBatchJobs = jobs) }
+    }
+
+    fun nudgeZoneLabel(zoneKey: String, deltaXMm: Float, deltaYMm: Float) {
+        updateConfig(false) { cfg ->
+            val cur = cfg.zoneLabel.manualOffsetsByZoneKey[zoneKey] ?: ZoneLabelOffsetMm()
+            val updated = cfg.zoneLabel.manualOffsetsByZoneKey + (
+                zoneKey to ZoneLabelOffsetMm(cur.deltaXMm + deltaXMm, cur.deltaYMm + deltaYMm)
+            )
+            cfg.copy(zoneLabel = cfg.zoneLabel.copy(manualOffsetsByZoneKey = updated))
+        }
+    }
+
+    fun autoGroupColorFamilies() {
+        val currentAssets = _uiState.value.assets
+        if (currentAssets.size < 2) {
+            _uiState.update { it.copy(statusMessage = "至少需要 2 款眼珠才能自动识别同色系归组") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在分析外虹膜环特征并自动归组同色系...") }
+            val detected = withContext(Dispatchers.Default) {
+                EyeColorFamilyMatcher.detectFamiliesAcrossAssets(currentAssets)
+            }
+            if (detected.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "未检测到外环高度一致的同色系变体（不同花纹同色眼珠会自动配对归组）"
+                    )
+                }
+                return@launch
+            }
+            val memberToFamily = HashMap<String, com.bjd.iriscraft.core.image.DetectedColorFamilyGroup>()
+            for (fam in detected) {
+                for (id in fam.memberAssetIds) memberToFamily[id] = fam
+            }
+            _uiState.update { st ->
+                pushUndoSnapshot(st)
+                val updated = st.assets.map { a ->
+                    val fam = memberToFamily[a.id]
+                    a.copy(
+                        colorFamilyId = fam?.familyId,
+                        colorFamilyName = fam?.familyName,
+                        colorFamilyHex = fam?.swatchHex
+                    )
+                }
+                val newPlan = printEngine.generatePlan(updated, st.config, st.selectedAssetId)
+                val matchedCount = memberToFamily.size
+                st.copy(
+                    isBusy = false,
+                    assets = updated,
+                    plan = newPlan,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    layoutPulseNonce = st.layoutPulseNonce + 1,
+                    statusMessage = "已识别 ${detected.size} 个同色系组合（$matchedCount 款眼珠已自动相邻归组排布）"
+                )
+            }
+            flushProjectSaveNow()
+        }
+    }
+
+    fun clearColorFamilies() {
+        _uiState.update { st ->
+            if (st.assets.none { it.hasColorFamily }) return@update st
+            pushUndoSnapshot(st)
+            val updated = st.assets.map {
+                it.copy(colorFamilyId = null, colorFamilyName = null, colorFamilyHex = null)
+            }
+            val newPlan = printEngine.generatePlan(updated, st.config, st.selectedAssetId)
+            st.copy(
+                assets = updated,
+                plan = newPlan,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已清除同色系归组标记"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun runQuickBatchExport(
+        format: QuickBatchExportFormat,
+        rawJobs: List<QuickBatchJobItem>,
+        sourceGroupId: String? = null
+    ) {
+        val state = _uiState.value
+        val sourceAssets = QuickBatchExportPlanner.selectSourceAssets(state.assets, sourceGroupId)
+        if (sourceAssets.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "请先导入并启用至少 1 款眼珠后再批量出图") }
+            return
+        }
+        val activeJobs = QuickBatchExportPlanner.normalizeJobs(rawJobs).filter { it.enabled }
+        if (activeJobs.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "请至少勾选 1 个批量尺寸任务") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    showQuickBatchExportSheet = false,
+                    exportErrorMessage = null,
+                    quickBatchProgressText = "准备批量生成 ${activeJobs.size} 份 ${format.displayName}..."
+                )
+            }
+            var okCount = 0
+            var failCount = 0
+            val savedNames = mutableListOf<String>()
+            val outDir = File(appContext.cacheDir, "exports/quick_batch").apply { mkdirs() }
+
+            for ((idx, job) in activeJobs.withIndex()) {
+                val prepared = QuickBatchExportPlanner.buildJobWorkspace(sourceAssets, job, state.config) ?: continue
+                _uiState.update {
+                    it.copy(
+                        quickBatchProgressText = "正在导出第 ${idx + 1}/${activeJobs.size} 份：${prepared.displayLabel} (${format.extension.uppercase()})...",
+                        statusMessage = "极速批量出图 ${idx + 1}/${activeJobs.size} · ${prepared.displayLabel}"
+                    )
+                }
+                val jobPlan = withContext(Dispatchers.Default) {
+                    printEngine.generatePlan(prepared.assets, prepared.config, prepared.assets.firstOrNull()?.id)
+                }
+                val firstPage = jobPlan.pages.firstOrNull() ?: continue
+                val tagOverride = job.customTagOverride?.takeIf { it.isNotBlank() }
+                val namingForJob = if (tagOverride != null) {
+                    state.exportNaming.copy(exportTag = tagOverride)
+                } else state.exportNaming
+                val baseName = ExportFileNameBuilder.buildBaseName(
+                    naming = namingForJob,
+                    assets = prepared.assets,
+                    config = prepared.config,
+                    projectName = state.projectName
+                )
+                val outFile = File(outDir, "$baseName.${format.extension}")
+                val assetsMap = prepared.assets.associateBy { it.id }
+
+                val res = runCatching {
+                    when (format) {
+                        QuickBatchExportFormat.PSD -> {
+                            SheetExporter.exportPrintPsdWithWriter(
+                                context = appContext,
+                                page = firstPage,
+                                assetsById = assetsMap,
+                                config = prepared.config,
+                                outputFile = outFile,
+                                writeSingleLayer = { bmp, dpi, layerName, colorMode, f ->
+                                    PsdAndroidExporter.writeSingleLayerPsd(bmp, f, dpi, layerName, colorMode)
+                                },
+                                encodePassLayer = { bmp, layerName, colorMode ->
+                                    PsdAndroidExporter.encodeLayer(bmp, layerName, colorMode)
+                                },
+                                writeMultiLayer = { mergedBmp, encodedLayers, dpi, colorMode, f ->
+                                    PsdAndroidExporter.writeMultiLayerPsd(mergedBmp, encodedLayers, f, dpi, colorMode)
+                                }
+                            )
+                            ExportSaveHelper.saveToSystemLibrary(appContext, outFile, "application/octet-stream", outFile.name).getOrThrow()
+                        }
+                        QuickBatchExportFormat.PNG -> {
+                            SheetExporter.exportPrintPng(appContext, firstPage, assetsMap, prepared.config, outFile)
+                            ExportSaveHelper.saveToSystemLibrary(appContext, outFile, "image/png", outFile.name).getOrThrow()
+                        }
+                        QuickBatchExportFormat.PDF -> {
+                            SheetExporter.exportPrintPdf(appContext, jobPlan, assetsMap, prepared.config, outFile)
+                            ExportSaveHelper.saveToSystemLibrary(appContext, outFile, "application/pdf", outFile.name).getOrThrow()
+                        }
+                    }
+                    outFile.name
+                }
+                res.onSuccess { savedName ->
+                    okCount++
+                    savedNames.add(savedName)
+                }.onFailure { err ->
+                    failCount++
+                    AppRuntimeDiagnostics.recordExportFailure(
+                        stage = "极速批量出图 (${prepared.displayLabel})",
+                        detail = "format=${format.name}",
+                        throwable = err
+                    )
+                }
+            }
+
+            val folderHint = if (format == QuickBatchExportFormat.PNG) "系统相册 Pictures/LumiIris" else "下载目录 Download/LumiIris"
+            val summary = if (failCount == 0) {
+                "极速批量出图完成！已将 $okCount 份 ${format.extension.uppercase()} 存入 $folderHint（${savedNames.take(3).joinToString("、")}${if (savedNames.size > 3) " 等" else ""}）"
+            } else {
+                "极速批量出图结束：成功 $okCount 份，失败 $failCount 份（已存入 $folderHint）"
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    quickBatchProgressText = null,
+                    statusMessage = summary
+                )
+            }
+        }
+    }
+
+    fun exportCurrentProjectBundle() {
+        val state = _uiState.value
+        if (state.assets.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "当前工作台暂无眼珠素材可打包") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在打包便携工程包 (.lumiiris)...") }
+            runCatching {
+                val now = System.currentTimeMillis()
+                val project = IrisProject(
+                    id = state.projectId,
+                    name = state.projectName,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    config = state.config,
+                    assets = state.assets,
+                    plan = state.plan
+                )
+                val outDir = File(appContext.cacheDir, "exports").apply { mkdirs() }
+                val safeName = ExportFileNameBuilder.sanitizeFileName(state.projectName, "LumiIris_Project")
+                val outFile = File(outDir, "$safeName.lumiiris")
+                projectRepository.exportProjectBundle(project, outFile)
+            }.onSuccess { file ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastExport = ExportResultFeedback("便携工程包已就绪 (.lumiiris)", file, "application/zip"),
+                        statusMessage = "已打包完整工程：${file.name}（含全部眼珠原图与参数，可分享跨设备导入）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "工程打包失败：${err.message}") }
+            }
+        }
+    }
+
+    fun importProjectBundleFromUri(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "正在解包并恢复工程 (.lumiiris)...") }
+            runCatching {
+                val tmpZip = File(appContext.cacheDir, "exports/import_${System.currentTimeMillis()}.lumiiris")
+                tmpZip.parentFile?.mkdirs()
+                withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        tmpZip.outputStream().use { out -> input.copyTo(out) }
+                    } ?: error("无法读取工程包文件")
+                }
+                val imported = projectRepository.importProjectBundle(tmpZip)
+                tmpZip.delete()
+                imported
+            }.onSuccess { project ->
+                loadProject(project)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "已成功导入工程「${project.name}」（共 ${project.assets.size} 款眼珠）"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = "导入工程包失败：${err.message}") }
+            }
+        }
     }
 
     fun resizeImportGroup(groupId: String, verticalHeightMm: Float) {

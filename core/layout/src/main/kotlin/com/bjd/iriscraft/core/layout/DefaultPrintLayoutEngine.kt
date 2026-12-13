@@ -3,6 +3,7 @@ package com.bjd.iriscraft.core.layout
 import com.bjd.iriscraft.core.model.ArrangementMode
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.GroupSplitDirection
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
 import com.bjd.iriscraft.core.model.LayoutPlan
@@ -10,7 +11,10 @@ import com.bjd.iriscraft.core.model.LayoutStatistics
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.MarginAlignmentMode
 import com.bjd.iriscraft.core.model.MultiColorOrderMode
+import com.bjd.iriscraft.core.model.PageZoneLabelItem
 import com.bjd.iriscraft.core.model.PlacedEyeItem
+import com.bjd.iriscraft.core.model.ZoneLabelPlacement
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor
@@ -93,7 +97,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         internal fun allocateWeightedCounts(totalSlots: Int, weights: List<Float>): IntArray {
             val n = weights.size
             if (n == 0 || totalSlots <= 0) return IntArray(n)
-            val safeW = DoubleArray(n) { weights[it].coerceIn(0.5f, 5.0f).toDouble() }
+            val safeW = DoubleArray(n) { weights[it].coerceIn(0.2f, 5.0f).toDouble() }
             if (totalSlots <= n) {
                 val out = IntArray(n)
                 val order = (0 until n).sortedWith(compareByDescending<Int> { safeW[it] }.thenBy { it })
@@ -307,14 +311,57 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         val bleedPad = config.guides.bleedMm.coerceAtLeast(0f)
         val applyBleedInset = bleedPad > 0f && rawUsableW > bleedPad * 2f + 5f && rawUsableH > bleedPad * 2f + 5f
-        val minX = rawMinX + if (applyBleedInset) bleedPad else 0f
-        val minY = rawMinY + if (applyBleedInset) bleedPad else 0f
-        val maxX = rawMaxX - if (applyBleedInset) bleedPad else 0f
-        val maxY = rawMaxY - if (applyBleedInset) bleedPad else 0f
-        val usableW = (maxX - minX).coerceAtLeast(5f)
-        val usableH = (maxY - minY).coerceAtLeast(5f)
+        var minX = rawMinX + if (applyBleedInset) bleedPad else 0f
+        var minY = rawMinY + if (applyBleedInset) bleedPad else 0f
+        var maxX = rawMaxX - if (applyBleedInset) bleedPad else 0f
+        var maxY = rawMaxY - if (applyBleedInset) bleedPad else 0f
+        var usableW = (maxX - minX).coerceAtLeast(5f)
+        var usableH = (maxY - minY).coerceAtLeast(5f)
 
-        return when (config.fillStrategy) {
+        // Optional reserved blank strip for per-zone size labels (guaranteed non-overlapping with eyes)
+        val zoneCfg = config.zoneLabel
+        var stripLeft = 0f
+        var stripTop = 0f
+        var stripW = 0f
+        var stripH = 0f
+        if (zoneCfg.enabled) {
+            val maxBand = min(40f, min(usableW, usableH) * 0.35f)
+            val bandMm = zoneCfg.reserveBandMm.coerceIn(6f, max(6f, maxBand))
+            when (zoneCfg.placement) {
+                ZoneLabelPlacement.RIGHT_STRIP -> {
+                    stripLeft = maxX - bandMm
+                    stripTop = minY
+                    stripW = bandMm
+                    stripH = usableH
+                    maxX -= bandMm
+                }
+                ZoneLabelPlacement.LEFT_STRIP -> {
+                    stripLeft = minX
+                    stripTop = minY
+                    stripW = bandMm
+                    stripH = usableH
+                    minX += bandMm
+                }
+                ZoneLabelPlacement.TOP_STRIP, ZoneLabelPlacement.CORNER_TOP_LEFT -> {
+                    stripLeft = minX
+                    stripTop = minY
+                    stripW = usableW
+                    stripH = bandMm
+                    minY += bandMm
+                }
+                ZoneLabelPlacement.BOTTOM_STRIP, ZoneLabelPlacement.CORNER_BOTTOM_RIGHT -> {
+                    stripLeft = minX
+                    stripTop = maxY - bandMm
+                    stripW = usableW
+                    stripH = bandMm
+                    maxY -= bandMm
+                }
+            }
+            usableW = (maxX - minX).coerceAtLeast(5f)
+            usableH = (maxY - minY).coerceAtLeast(5f)
+        }
+
+        val rawPlan = when (config.fillStrategy) {
             FillStrategy.AUTO_FILL_SINGLE -> {
                 if (activeAssets.size <= 1) {
                     val primary = activeAssets.firstOrNull { it.id == primaryAssetId } ?: activeAssets.first()
@@ -326,6 +373,11 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             FillStrategy.MIXED_BATCH -> {
                 layoutMixedBatch(activeAssets, config, scale, minX, minY, maxX, maxY, paperW, paperH, labelExtraH, usableW, usableH)
             }
+        }
+        return if (zoneCfg.enabled) {
+            attachZoneLabelsToPlan(rawPlan, activeAssets, config, stripLeft, stripTop, stripW, stripH)
+        } else {
+            rawPlan
         }
     }
 
@@ -427,7 +479,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             }
             val effectiveTotalRows = max(gCount, totalRows)
             val groupWeights = designGroups.map { grp ->
-                grp.sumOf { it.effectiveLayoutWeight.toDouble() }.toFloat()
+                (grp.sumOf { it.effectiveLayoutWeight.toDouble() } * computeGroupWeightMultiplier(grp)).toFloat()
             }
             val groupRowCounts = allocateWeightedCounts(effectiveTotalRows, groupWeights)
 
@@ -734,8 +786,31 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         for (spec in specs) {
             groupsByKey.getOrPut(designGroupKey(spec.first.first)) { mutableListOf() }.add(spec)
         }
-        val groupEntries = groupsByKey.values.toList()
+        val groupEntries = groupsByKey.values.map { rawGrp ->
+            if (config.multiColorOrderMode == MultiColorOrderMode.GROUPED_BLOCKS) {
+                orderGroupSpecsByColorFamily(rawGrp)
+            } else rawGrp
+        }
         val gCount = groupEntries.size
+
+        // PC v1.3.6 LEFT_RIGHT horizontal multi-group split (e.g. 7mm + 8mm side-by-side)
+        if (gCount >= 2 && config.groupSplitDirection == GroupSplitDirection.LEFT_RIGHT) {
+            val lrPlan = tryLayoutAutoFillMultiLeftRight(
+                groupEntries = groupEntries,
+                config = config,
+                minX = minX,
+                minY = minY,
+                maxX = maxX,
+                maxY = maxY,
+                paperW = paperW,
+                paperH = paperH,
+                labelExtraH = labelExtraH,
+                usableW = usableW,
+                usableH = usableH
+            )
+            if (lrPlan != null) return lrPlan
+        }
+
         val designCorridorGapY = maxOf(8.0f, effVGap * 3.0f)
         val minBandsTotalH = groupEntries.sumOf { grp ->
             (grp.maxOf { it.first.third } + labelExtraH).toDouble()
@@ -776,7 +851,9 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         if (!uniformSize && canFitCorridorBandsOnSinglePage) {
             val mixedItems = mutableListOf<PlacedEyeItem>()
             val groupWeights = groupEntries.map { grp ->
-                grp.sumOf { it.first.first.effectiveLayoutWeight.toDouble() }.toFloat()
+                val itemSum = grp.sumOf { it.first.first.effectiveLayoutWeight.toDouble() }
+                val grpMult = computeGroupWeightMultiplier(grp.map { it.first.first })
+                (itemSum * grpMult).toFloat()
             }
             val totalWeight = groupWeights.sum().coerceAtLeast(0.01f)
             val totalExtraSlack = (usableH - minBandsTotalH).coerceAtLeast(0f)
@@ -1467,5 +1544,388 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             areaUtilizationPercent = utilPct,
             overflowCount = overflowCount
         )
+    }
+
+    private fun computeGroupWeightMultiplier(groupAssets: List<EyeAsset>): Double {
+        if (groupAssets.isEmpty()) return 1.0
+        val avg = groupAssets.sumOf { it.effectiveGroupLayoutWeight.toDouble() } / groupAssets.size
+        return avg.coerceAtLeast(0.1)
+    }
+
+    private fun orderGroupSpecsByColorFamily(
+        groupSpecs: List<Pair<Triple<EyeAsset, Float, Float>, Float>>
+    ): List<Pair<Triple<EyeAsset, Float, Float>, Float>> {
+        if (groupSpecs.size <= 2 || groupSpecs.none { it.first.first.hasColorFamily }) return groupSpecs
+        val buckets = LinkedHashMap<String, MutableList<Pair<Triple<EyeAsset, Float, Float>, Float>>>()
+        for ((idx, sp) in groupSpecs.withIndex()) {
+            val fid = sp.first.first.colorFamilyId?.takeIf { it.isNotBlank() } ?: "_solo_$idx"
+            buckets.getOrPut(fid) { mutableListOf() }.add(sp)
+        }
+        return buckets.values.flatten()
+    }
+
+    /**
+     * PC v1.3.6 parity: horizontal side-by-side multi-group partition ([GroupSplitDirection.LEFT_RIGHT]).
+     * Allocates printable width proportionally by independent group weight + item weights + sqrt(avgUnitW).
+     */
+    private fun tryLayoutAutoFillMultiLeftRight(
+        groupEntries: List<List<Pair<Triple<EyeAsset, Float, Float>, Float>>>,
+        config: LayoutConfig,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float,
+        paperW: Float,
+        paperH: Float,
+        labelExtraH: Float,
+        usableW: Float,
+        usableH: Float
+    ): LayoutPlan? {
+        val gCount = groupEntries.size
+        if (gCount < 2) return null
+
+        val effHGap = config.effectiveGapMm(config.horizontalGapMm)
+        val effVGap = config.effectiveGapMm(config.verticalGapMm)
+        val desiredCorridorGapX = maxOf(6.0f, effHGap * 2.5f)
+        val minGroupWidths = FloatArray(gCount) { idx ->
+            val grp = groupEntries[idx]
+            val gw = grp[0].first.second
+            val gh = grp[0].first.third
+            val same = grp.all { abs(it.first.second - gw) < 0.05f && abs(it.first.third - gh) < 0.05f }
+            if (same) grp.maxOf { it.second } else grp.minOf { it.second }
+        }
+        val minWidthSum = minGroupWidths.sum()
+        if (minWidthSum > usableW + 0.01f) return null
+
+        val corridorGapX = minOf(desiredCorridorGapX, ((usableW - minWidthSum).coerceAtLeast(0f)) / (gCount - 1))
+        val shareWeights = DoubleArray(gCount) { idx ->
+            val grp = groupEntries[idx]
+            val wSum = (grp.sumOf { it.first.first.effectiveLayoutWeight.toDouble() } *
+                computeGroupWeightMultiplier(grp.map { it.first.first })).coerceAtLeast(0.05)
+            val avgUw = (grp.sumOf { it.second.toDouble() } / grp.size).coerceAtLeast(4.0)
+            wSum * sqrt(avgUw)
+        }
+
+        val items = mutableListOf<PlacedEyeItem>()
+        var cursorX = minX
+        var runningSerial = 1
+
+        for (gIdx in 0 until gCount) {
+            val groupSpecs = groupEntries[gIdx]
+            var remainingMinW = 0f
+            var remainingWeightSum = 0.0
+            for (k in gIdx until gCount) {
+                remainingWeightSum += shareWeights[k]
+                if (k > gIdx) remainingMinW += minGroupWidths[k] + corridorGapX
+            }
+            if (remainingWeightSum <= 1e-6) remainingWeightSum = 1.0
+
+            val maxAllowedW = max(minGroupWidths[gIdx], (minX + usableW - cursorX) - remainingMinW)
+            val remainingSlackW = (maxAllowedW - minGroupWidths[gIdx]).coerceAtLeast(0f)
+            val targetZoneW = minGroupWidths[gIdx] + (remainingSlackW * (shareWeights[gIdx] / remainingWeightSum)).toFloat()
+            val availZoneW = if (gIdx == gCount - 1) {
+                max(minGroupWidths[gIdx], minX + usableW - cursorX)
+            } else {
+                min(max(minGroupWidths[gIdx], targetZoneW), maxAllowedW)
+            }
+            if (availZoneW <= 0.5f) break
+
+            val zoneMaxX = min(maxX, cursorX + availZoneW)
+            val gw = groupSpecs[0].first.second
+            val gh = groupSpecs[0].first.third
+            val sameWithinGroup = groupSpecs.all {
+                abs(it.first.second - gw) < 0.05f && abs(it.first.third - gh) < 0.05f
+            }
+
+            if (sameWithinGroup) {
+                val geom = computeGridGeometry(gw, gh, config, cursorX, availZoneW, labelExtraH)
+                if (geom.unitW <= availZoneW + 0.01f && geom.rowSpanH <= usableH + 0.01f) {
+                    val zoneRows = 1 + ((usableH - geom.rowSpanH + 0.01f) / geom.rowStepY).toInt().coerceAtLeast(0)
+                    val beforeCount = items.size
+                    val res = fillDesignBandRows(
+                        target = items,
+                        groupAssets = groupSpecs.map { it.first.first },
+                        rows = zoneRows,
+                        startY = minY,
+                        cols = geom.cols,
+                        oddCols = geom.oddCols,
+                        evenSpanW = geom.evenSpanW,
+                        evenStartX = geom.evenStartX,
+                        oddStartX = geom.oddStartX,
+                        minX = cursorX,
+                        usableW = availZoneW,
+                        stepX = geom.stepX,
+                        rowStepY = geom.rowStepY,
+                        rowSpanH = geom.rowSpanH,
+                        printedW = gw,
+                        printedH = gh,
+                        isHoneycomb = geom.isHoneycomb,
+                        config = config,
+                        startSerial = runningSerial,
+                        centerVerticallyWithinUsableH = usableH
+                    )
+                    runningSerial += res.first
+                    if (items.size > beforeCount) {
+                        val actualMaxX = items.subList(beforeCount, items.size).maxOf { it.centerXMm + it.printedWidthMm * 0.5f }
+                        cursorX = actualMaxX + corridorGapX
+                        continue
+                    }
+                }
+            }
+
+            // Heterogeneous group fallback inside horizontal slice [cursorX .. zoneMaxX]
+            val fitSpecs = groupSpecs.filter { it.second <= availZoneW + 0.01f && it.first.third + labelExtraH <= usableH + 0.01f }
+            if (fitSpecs.isEmpty()) {
+                cursorX = zoneMaxX + corridorGapX
+                continue
+            }
+            val minArea = fitSpecs.minOf { (it.second + effHGap) * (it.first.third + labelExtraH + effVGap) }.coerceAtLeast(4f)
+            val estTotal = floor(availZoneW * usableH / minArea).toInt().coerceIn(fitSpecs.size, 400)
+            val counts = allocateWeightedCounts(estTotal, fitSpecs.map { it.first.first.effectiveLayoutWeight })
+            val order = if (config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED) {
+                buildWeightedInterleavedOrder(counts)
+            } else {
+                buildContiguousBlockOrder(counts)
+            }
+            var rowY = minY
+            var rowX = cursorX
+            var rowMaxH = 0f
+            val beforeCount = items.size
+            for (idx in order) {
+                val (triple, uw) = fitSpecs[idx]
+                val (asset, pw, ph) = triple
+                if (rowX > cursorX + 0.01f && rowX + uw > zoneMaxX + 0.01f) {
+                    rowY += rowMaxH + effVGap + labelExtraH
+                    rowMaxH = 0f
+                    rowX = cursorX
+                }
+                if (rowY + ph + labelExtraH > maxY + 0.01f) break
+                addUnitItems(items, asset, 0, rowX, rowY, pw, ph, config, runningSerial++)
+                rowX += uw + effHGap
+                rowMaxH = max(rowMaxH, ph)
+            }
+            cursorX = if (items.size > beforeCount) {
+                items.subList(beforeCount, items.size).maxOf { it.centerXMm + it.printedWidthMm * 0.5f } + corridorGapX
+            } else {
+                zoneMaxX + corridorGapX
+            }
+        }
+
+        if (items.isEmpty()) return null
+        finalizePageAlignment(items, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
+        val page = LayoutPage(0, paperW, paperH, items)
+        return LayoutPlan(
+            pages = listOf(page),
+            statistics = computeStats(listOf(page), usableW, usableH, overflowCount = 0)
+        )
+    }
+
+    /**
+     * 1:1 port of PC v1.3.6 AttachZoneLabelsToPlan: groups active items per page into spatial
+     * size zones (importGroupId, nominalDiameterMm) and lays out non-overlapping labels inside
+     * the reserved blank strip with custom text and manual drag offsets.
+     */
+    private fun attachZoneLabelsToPlan(
+        plan: LayoutPlan,
+        assets: List<EyeAsset>,
+        config: LayoutConfig,
+        stripLeft: Float,
+        stripTop: Float,
+        stripW: Float,
+        stripH: Float
+    ): LayoutPlan {
+        val zoneCfg = config.zoneLabel
+        if (!zoneCfg.enabled || stripW <= 0.5f || stripH <= 0.5f) return plan
+
+        val assetsById = assets.associateBy { it.id }
+        val fontHeightMm = zoneCfg.fontSizePt.coerceIn(8f, 72f) * (25.4f / 72f)
+        val prefix = zoneCfg.prefix
+        val suffix = zoneCfg.suffix
+        val isVerticalStrip = zoneCfg.placement == ZoneLabelPlacement.RIGHT_STRIP ||
+            zoneCfg.placement == ZoneLabelPlacement.LEFT_STRIP
+
+        data class Bucket(var sizeMm: Float, var minX: Float, var maxX: Float, var minY: Float, var maxY: Float)
+        data class KeyedZone(
+            val zoneKey: String,
+            val text: String,
+            val minX: Float,
+            val maxX: Float,
+            val minY: Float,
+            val maxY: Float,
+            val centerX: Float,
+            val centerY: Float
+        )
+
+        val updatedPages = plan.pages.map { page ->
+            val activeItems = page.items.filter { !it.deleted }
+            if (activeItems.isEmpty()) {
+                return@map page.copy(zoneLabels = emptyList())
+            }
+
+            val bucketMap = LinkedHashMap<String, Bucket>()
+            for (it in activeItems) {
+                val a = assetsById[it.assetId]
+                val sizeMm = round((a?.nominalDiameterMm ?: it.targetHeightMm) * 10f) / 10f
+                val grpId = a?.effectiveImportGroupId ?: "default"
+                val key = "$grpId|${QuickBatchExportPlanner.formatCleanSize(sizeMm)}"
+                val x0 = it.effectiveCenterXMm - it.printedWidthMm * 0.5f
+                val x1 = it.effectiveCenterXMm + it.printedWidthMm * 0.5f
+                val y0 = it.effectiveCenterYMm - it.printedHeightMm * 0.5f
+                val y1 = it.effectiveCenterYMm + it.printedHeightMm * 0.5f
+                val cur = bucketMap[key]
+                if (cur != null) {
+                    cur.minX = min(cur.minX, x0)
+                    cur.maxX = max(cur.maxX, x1)
+                    cur.minY = min(cur.minY, y0)
+                    cur.maxY = max(cur.maxY, y1)
+                } else {
+                    bucketMap[key] = Bucket(sizeMm, x0, x1, y0, y1)
+                }
+            }
+
+            val rawZones = bucketMap.values.sortedWith(
+                if (isVerticalStrip) {
+                    compareBy<Bucket> { (it.minY + it.maxY) * 0.5f }.thenBy { (it.minX + it.maxX) * 0.5f }
+                } else {
+                    compareBy<Bucket> { (it.minX + it.maxX) * 0.5f }.thenBy { (it.minY + it.maxY) * 0.5f }
+                }
+            )
+
+            val sizeCounts = HashMap<String, Int>()
+            val keyedZones = rawZones.map { z ->
+                val sizeStr = QuickBatchExportPlanner.formatCleanSize(z.sizeMm)
+                val seen = (sizeCounts[sizeStr] ?: 0) + 1
+                sizeCounts[sizeStr] = seen
+                val zoneKey = if (seen == 1) "size_$sizeStr" else "size_${sizeStr}_$seen"
+                val defaultText = "$prefix$sizeStr$suffix"
+                val text = zoneCfg.customTextByZoneKey[zoneKey]?.trim()?.takeIf { it.isNotEmpty() } ?: defaultText
+                KeyedZone(
+                    zoneKey = zoneKey,
+                    text = text,
+                    minX = z.minX,
+                    maxX = z.maxX,
+                    minY = z.minY,
+                    maxY = z.maxY,
+                    centerX = (z.minX + z.maxX) * 0.5f,
+                    centerY = (z.minY + z.maxY) * 0.5f
+                )
+            }
+
+            var stackedVertically = false
+            var sideBySideHorizontally = false
+            if (keyedZones.size >= 2) {
+                val ySpread = keyedZones.maxOf { it.centerY } - keyedZones.minOf { it.centerY }
+                val xSpread = keyedZones.maxOf { it.centerX } - keyedZones.minOf { it.centerX }
+                stackedVertically = ySpread >= xSpread && ySpread >= 12f
+                sideBySideHorizontally = xSpread > ySpread && xSpread >= 12f
+            }
+
+            val n = keyedZones.size
+            val centersX = FloatArray(n)
+            val centersY = FloatArray(n)
+            val boxLs = FloatArray(n)
+            val boxTs = FloatArray(n)
+            val boxWs = FloatArray(n)
+            val boxHs = FloatArray(n)
+
+            when (zoneCfg.placement) {
+                ZoneLabelPlacement.RIGHT_STRIP, ZoneLabelPlacement.LEFT_STRIP -> {
+                    val cx = stripLeft + stripW * 0.5f
+                    for (i in 0 until n) {
+                        val z = keyedZones[i]
+                        centersX[i] = cx
+                        if (n == 1) {
+                            centersY[i] = stripTop + stripH * 0.5f
+                            boxLs[i] = stripLeft; boxTs[i] = stripTop; boxWs[i] = stripW; boxHs[i] = stripH
+                        } else if (stackedVertically) {
+                            val topClamp = z.minY.coerceIn(stripTop, stripTop + stripH)
+                            val botClamp = z.maxY.coerceIn((topClamp + 1f).coerceAtMost(stripTop + stripH), stripTop + stripH)
+                            centersY[i] = (topClamp + botClamp) * 0.5f
+                            boxLs[i] = stripLeft; boxTs[i] = topClamp; boxWs[i] = stripW; boxHs[i] = max(4f, botClamp - topClamp)
+                        } else {
+                            val sliceH = stripH / n
+                            centersY[i] = stripTop + sliceH * (i + 0.5f)
+                            boxLs[i] = stripLeft; boxTs[i] = stripTop + sliceH * i; boxWs[i] = stripW; boxHs[i] = sliceH
+                        }
+                    }
+                    val minGapY = max(8f, fontHeightMm * 1.4f)
+                    for (i in 1 until n) {
+                        if (centersY[i] - centersY[i - 1] < minGapY) {
+                            centersY[i] = min(stripTop + stripH - fontHeightMm * 0.6f, centersY[i - 1] + minGapY)
+                        }
+                    }
+                }
+
+                ZoneLabelPlacement.TOP_STRIP, ZoneLabelPlacement.BOTTOM_STRIP -> {
+                    val cy = stripTop + stripH * 0.5f
+                    for (i in 0 until n) {
+                        val z = keyedZones[i]
+                        centersY[i] = cy
+                        if (n == 1) {
+                            centersX[i] = stripLeft + stripW * 0.5f
+                            boxLs[i] = stripLeft; boxTs[i] = stripTop; boxWs[i] = stripW; boxHs[i] = stripH
+                        } else if (sideBySideHorizontally) {
+                            val leftClamp = z.minX.coerceIn(stripLeft, stripLeft + stripW)
+                            val rightClamp = z.maxX.coerceIn((leftClamp + 1f).coerceAtMost(stripLeft + stripW), stripLeft + stripW)
+                            centersX[i] = (leftClamp + rightClamp) * 0.5f
+                            boxLs[i] = leftClamp; boxTs[i] = stripTop; boxWs[i] = max(6f, rightClamp - leftClamp); boxHs[i] = stripH
+                        } else {
+                            val sliceW = stripW / n
+                            centersX[i] = stripLeft + sliceW * (i + 0.5f)
+                            boxLs[i] = stripLeft + sliceW * i; boxTs[i] = stripTop; boxWs[i] = sliceW; boxHs[i] = stripH
+                        }
+                    }
+                    val minGapX = max(12f, fontHeightMm * 1.6f)
+                    for (i in 1 until n) {
+                        if (centersX[i] - centersX[i - 1] < minGapX) {
+                            centersX[i] = min(stripLeft + stripW - fontHeightMm * 0.8f, centersX[i - 1] + minGapX)
+                        }
+                    }
+                }
+
+                ZoneLabelPlacement.CORNER_TOP_LEFT -> {
+                    val cy = stripTop + stripH * 0.5f
+                    val slotW = (fontHeightMm * 2.2f).coerceIn(12f, (stripW / max(1, n)).coerceAtLeast(12f))
+                    for (i in 0 until n) {
+                        val left = stripLeft + i * slotW
+                        centersX[i] = left + slotW * 0.5f
+                        centersY[i] = cy
+                        boxLs[i] = left; boxTs[i] = stripTop; boxWs[i] = slotW; boxHs[i] = stripH
+                    }
+                }
+
+                ZoneLabelPlacement.CORNER_BOTTOM_RIGHT -> {
+                    val cy = stripTop + stripH * 0.5f
+                    val slotW = (fontHeightMm * 2.2f).coerceIn(12f, (stripW / max(1, n)).coerceAtLeast(12f))
+                    val totalBlockW = slotW * n
+                    val startLeft = max(stripLeft, stripLeft + stripW - totalBlockW)
+                    for (i in 0 until n) {
+                        val left = startLeft + i * slotW
+                        centersX[i] = left + slotW * 0.5f
+                        centersY[i] = cy
+                        boxLs[i] = left; boxTs[i] = stripTop; boxWs[i] = slotW; boxHs[i] = stripH
+                    }
+                }
+            }
+
+            val pageLabels = (0 until n).map { i ->
+                val z = keyedZones[i]
+                val off = zoneCfg.manualOffsetsByZoneKey[z.zoneKey]
+                PageZoneLabelItem(
+                    zoneKey = z.zoneKey,
+                    text = z.text,
+                    centerXMm = centersX[i],
+                    centerYMm = centersY[i],
+                    boxLeftMm = boxLs[i],
+                    boxTopMm = boxTs[i],
+                    boxWidthMm = boxWs[i],
+                    boxHeightMm = boxHs[i],
+                    manualOffsetXMm = off?.deltaXMm ?: 0f,
+                    manualOffsetYMm = off?.deltaYMm ?: 0f
+                )
+            }
+            page.copy(zoneLabels = pageLabels)
+        }
+        return plan.copy(pages = updatedPages)
     }
 }

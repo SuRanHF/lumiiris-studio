@@ -710,6 +710,44 @@ fun InteractiveSheetCanvas(
                 }
             }
 
+            if (config.zoneLabel.enabled && page.zoneLabels.isNotEmpty()) {
+                val zCfg = config.zoneLabel
+                val inkArgb = EyeBitmapProcessor.proofArgbColor(zCfg.colorArgb, config.colorMode)
+                val zFontPx = (zCfg.fontSizePt.coerceIn(8f, 72f) * (pxPerMm * 25.4f / 72f)).coerceAtLeast(6f)
+                if (zCfg.showDividerLine) {
+                    val divColor = Color(inkArgb).copy(alpha = 0.28f)
+                    val divDash = PathEffect.dashPathEffect(floatArrayOf(1.6f * pxPerMm, 1.2f * pxPerMm), 0f)
+                    for (lbl in page.zoneLabels) {
+                        if (lbl.boxWidthMm <= 0.5f || lbl.boxHeightMm <= 0.5f) continue
+                        drawRect(
+                            color = divColor,
+                            topLeft = Offset(originX + lbl.boxLeftMm * pxPerMm, originY + lbl.boxTopMm * pxPerMm),
+                            size = Size(lbl.boxWidthMm * pxPerMm, lbl.boxHeightMm * pxPerMm),
+                            style = Stroke(width = max(0.6f, 0.18f * pxPerMm), pathEffect = divDash)
+                        )
+                    }
+                }
+                drawIntoCanvas { canvas ->
+                    val zPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = inkArgb
+                        textSize = zFontPx
+                        typeface = if (zCfg.bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+                        textAlign = android.graphics.Paint.Align.CENTER
+                    }
+                    val fm = zPaint.fontMetrics
+                    val shift = -(fm.ascent + fm.descent) * 0.5f
+                    for (lbl in page.zoneLabels) {
+                        if (lbl.text.isBlank()) continue
+                        canvas.nativeCanvas.drawText(
+                            lbl.text,
+                            originX + lbl.effectiveCenterXMm * pxPerMm,
+                            originY + lbl.effectiveCenterYMm * pxPerMm + shift,
+                            zPaint
+                        )
+                    }
+                }
+            }
+
             if (config.guides.calibrationRulerEnabled && page.widthMm >= 52f && config.margins.top >= 3f) {
                 val startMm = min(config.margins.left.coerceAtLeast(2f), (page.widthMm - 56f).coerceAtLeast(2f))
                 val baseY = originY + (config.margins.top * 0.68f).coerceAtLeast(2.4f) * pxPerMm

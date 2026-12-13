@@ -85,11 +85,19 @@ data class EyeAsset(
     val importGroupName: String? = null,
     val enabled: Boolean = true,
     val layoutWeight: Float = 1.0f,
+    val groupLayoutWeight: Float = 1.0f,
     val eyeBaseEnabledOverride: Boolean? = null,
-    val eyeBaseDiameterMmOverride: Float? = null
+    val eyeBaseDiameterMmOverride: Float? = null,
+    val colorFamilyId: String? = null,
+    val colorFamilyName: String? = null,
+    val colorFamilyHex: String? = null,
+    val sourceIccProfilePath: String? = null
 ) {
     val isPairedAsset: Boolean
         get() = !pairedRightBitmapPath.isNullOrBlank()
+
+    val hasColorFamily: Boolean
+        get() = !colorFamilyId.isNullOrBlank()
 
     val effectiveImportGroupId: String
         get() = when {
@@ -102,7 +110,10 @@ data class EyeAsset(
         get() = importGroupName?.takeIf { it.isNotBlank() } ?: "默认素材组"
 
     val effectiveLayoutWeight: Float
-        get() = layoutWeight.coerceIn(0.5f, 5.0f)
+        get() = layoutWeight.coerceIn(0.2f, 5.0f)
+
+    val effectiveGroupLayoutWeight: Float
+        get() = groupLayoutWeight.coerceIn(0.2f, 5.0f)
 
     val originalPhysicalHeightMm: Float
         get() {
@@ -111,6 +122,17 @@ data class EyeAsset(
                 verticalContentRatio.coerceIn(0.25f, 1.0f)
             return rawH.coerceIn(1f, 200f)
         }
+
+    companion object {
+        const val MIN_LAYOUT_WEIGHT_DELTA = -4
+        const val MAX_LAYOUT_WEIGHT_DELTA = 10
+
+        /** Converts PC v1.3.6 integer delta (-4..+10) into exact weight multiplier (0.2x..3.5x). */
+        fun weightFromDelta(delta: Int): Float {
+            val clamped = delta.coerceIn(MIN_LAYOUT_WEIGHT_DELTA, MAX_LAYOUT_WEIGHT_DELTA)
+            return if (clamped >= 0) 1.0f + 0.25f * clamped else 1.0f + 0.20f * clamped
+        }
+    }
 
     fun isEyeBaseActive(globalBase: EyeBaseConfig): Boolean =
         eyeBaseEnabledOverride ?: globalBase.enabled

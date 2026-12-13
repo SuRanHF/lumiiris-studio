@@ -126,7 +126,7 @@ object SheetExporter {
         maxPixels: Double,
         maxAxisPx: Int = MAX_EXPORT_AXIS_PX
     ): ExportDpiPlan {
-        val safeRequested = requestedDpi.coerceIn(72, 1200)
+        val safeRequested = requestedDpi.coerceIn(72, 2400)
         val rawW = UnitConverter.mmToPx(widthMm, safeRequested).coerceAtLeast(100)
         val rawH = UnitConverter.mmToPx(heightMm, safeRequested).coerceAtLeast(100)
         val totalPixels = rawW.toDouble() * rawH.toDouble()
@@ -425,7 +425,8 @@ object SheetExporter {
                         g.labelEnabled ||
                         g.calibrationRulerEnabled ||
                         g.colorCalibrationBarEnabled ||
-                        (g.applyShowcaseWatermark && renderConfig.showcaseConfig.watermarkEnabled)
+                        (g.applyShowcaseWatermark && renderConfig.showcaseConfig.watermarkEnabled) ||
+                        (renderConfig.zoneLabel.enabled && page.zoneLabels.isNotEmpty())
                     if (hasGuidesPass) {
                         capturePass(PrintRenderPass.GUIDES_AND_OVERLAYS_ONLY, "裁切与标号辅助层")
                     }
@@ -1296,7 +1297,7 @@ object SheetExporter {
             textAlign = Paint.Align.CENTER
         }
 
-        val targetPxPerMm = max(pxPerMm, bitmapRenderDpi.coerceIn(150, 1200) / 25.4f)
+        val targetPxPerMm = max(pxPerMm, bitmapRenderDpi.coerceIn(150, 2400) / 25.4f)
 
         try {
             for (item in page.items) {
@@ -1427,6 +1428,10 @@ object SheetExporter {
             }
 
             if (drawGuides) {
+                if (config.zoneLabel.enabled && page.zoneLabels.isNotEmpty()) {
+                    drawZoneLabels(canvas, page, config, pxPerMm)
+                }
+
                 if (config.guides.calibrationRulerEnabled) {
                     drawCalibrationRuler(
                         canvas = canvas,
@@ -1556,7 +1561,62 @@ object SheetExporter {
         cache: MutableMap<String, Bitmap>
     ): Bitmap {
         return cache.getOrPut(cacheKey) {
-            resampleUltraCrisp(src, targetW, targetH)
+            val maxDim = max(max(src.width, src.height), max(targetW, targetH))
+            if (maxDim <= 2400) {
+                PhotoshopResampler.resizeBitmap(src, targetW, targetH)
+            } else {
+                resampleUltraCrisp(src, targetW, targetH)
+            }
+        }
+    }
+
+    private fun drawZoneLabels(
+        canvas: Canvas,
+        page: LayoutPage,
+        config: LayoutConfig,
+        unitPerMm: Float
+    ) {
+        val zoneCfg = config.zoneLabel
+        val labels = page.zoneLabels
+        if (!zoneCfg.enabled || labels.isEmpty()) return
+
+        val fontSizePx = zoneCfg.fontSizePt.coerceIn(8f, 72f) * (unitPerMm * 25.4f / 72f)
+        val inkColor = EyeBitmapProcessor.proofArgbColor(zoneCfg.colorArgb, config.colorMode)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            color = inkColor
+            textSize = fontSizePx
+            typeface = if (zoneCfg.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baselineShift = -(fm.ascent + fm.descent) * 0.5f
+
+        if (zoneCfg.showDividerLine) {
+            val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                color = Color.argb(72, Color.red(inkColor), Color.green(inkColor), Color.blue(inkColor))
+                strokeWidth = max(0.4f, 0.18f * unitPerMm)
+                pathEffect = DashPathEffect(floatArrayOf(1.6f * unitPerMm, 1.2f * unitPerMm), 0f)
+            }
+            for (lbl in labels) {
+                if (lbl.boxWidthMm <= 0.5f || lbl.boxHeightMm <= 0.5f) continue
+                canvas.drawRect(
+                    RectF(
+                        lbl.boxLeftMm * unitPerMm,
+                        lbl.boxTopMm * unitPerMm,
+                        (lbl.boxLeftMm + lbl.boxWidthMm) * unitPerMm,
+                        (lbl.boxTopMm + lbl.boxHeightMm) * unitPerMm
+                    ),
+                    divPaint
+                )
+            }
+        }
+
+        for (lbl in labels) {
+            if (lbl.text.isBlank()) continue
+            val cx = lbl.effectiveCenterXMm * unitPerMm
+            val cy = lbl.effectiveCenterYMm * unitPerMm
+            canvas.drawText(lbl.text, cx, cy + baselineShift, textPaint)
         }
     }
 

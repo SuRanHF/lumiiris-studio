@@ -11,8 +11,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,8 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +52,7 @@ import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
+import com.bjd.iriscraft.core.model.CustomThemePalette
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
@@ -175,6 +181,65 @@ fun SettingsScreen(
                     selected = state.preferences.colorMode,
                     labelOf = { it.displayName },
                     onSelect = viewModel::setColorMode
+                )
+                Spacer(Modifier.height(10.dp))
+                StudioSwitchRow(
+                    title = "自定义主题主色调色盘（PC 对齐）",
+                    subtitle = "开启后以自选强调色覆盖当前 4 套风格的主题色",
+                    checked = state.preferences.customPaletteEnabled,
+                    onCheckedChange = { en ->
+                        val activePal = state.preferences.activeCustomPalette
+                            ?: CustomThemePalette.curatedPresets.first()
+                        viewModel.setCustomPalette(en, activePal)
+                    }
+                )
+                if (state.preferences.customPaletteEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CustomThemePalette.curatedPresets.forEach { preset ->
+                            val swatch = runCatching {
+                                Color(android.graphics.Color.parseColor(preset.accentHex))
+                            }.getOrDefault(palette.primary)
+                            val sel = state.preferences.activeCustomPalette?.id == preset.id
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(
+                                        width = if (sel) 2.5.dp else 1.dp,
+                                        color = if (sel) palette.textPrimary else palette.divider,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { viewModel.setCustomPalette(true, preset) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1.5 Workflow Efficiency Preferences (PC v1.3.6 Parity)
+            StudioCard(title = "导入与命名效率偏好（PC 对齐）") {
+                StudioSwitchRow(
+                    title = "导入默认使用 1:1 原图物理尺寸",
+                    subtitle = "自动读取 PNG / JPEG / PSD 的 DPI 并按真实毫米还原",
+                    checked = state.preferences.importOriginalSizeByDefault,
+                    onCheckedChange = viewModel::setImportOriginalSizeByDefault
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.preferences.exportNaming.template,
+                    onValueChange = { tpl ->
+                        viewModel.setExportNaming(state.preferences.exportNaming.copy(template = tpl))
+                    },
+                    label = { Text("默认导出命名模板（如 {group}-{size}-{tag}）", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 

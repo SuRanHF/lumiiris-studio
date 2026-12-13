@@ -40,6 +40,60 @@ enum class MultiColorOrderMode(val displayName: String, val patternPreview: Stri
 }
 
 @Serializable
+enum class GroupSplitDirection(val displayName: String) {
+    TOP_BOTTOM("上下分排"),
+    LEFT_RIGHT("左右分排")
+}
+
+@Serializable
+enum class ZoneLabelPlacement(val displayName: String) {
+    RIGHT_STRIP("右侧留空"),
+    LEFT_STRIP("左侧留空"),
+    TOP_STRIP("顶部留空"),
+    BOTTOM_STRIP("底部留空"),
+    CORNER_TOP_LEFT("左上角留空"),
+    CORNER_BOTTOM_RIGHT("右下角留空")
+}
+
+@Serializable
+data class ZoneLabelOffsetMm(
+    val deltaXMm: Float = 0f,
+    val deltaYMm: Float = 0f
+)
+
+@Serializable
+data class ZoneLabelConfig(
+    val enabled: Boolean = false,
+    val placement: ZoneLabelPlacement = ZoneLabelPlacement.RIGHT_STRIP,
+    val reserveBandMm: Float = 12f,
+    val fontSizePt: Float = 18f,
+    val colorArgb: Int = 0xFF1E293B.toInt(),
+    val bold: Boolean = true,
+    val prefix: String = "",
+    val suffix: String = "",
+    val showDividerLine: Boolean = false,
+    val customTextByZoneKey: Map<String, String> = emptyMap(),
+    val manualOffsetsByZoneKey: Map<String, ZoneLabelOffsetMm> = emptyMap()
+)
+
+@Serializable
+data class PageZoneLabelItem(
+    val zoneKey: String,
+    val text: String,
+    val centerXMm: Float,
+    val centerYMm: Float,
+    val boxLeftMm: Float,
+    val boxTopMm: Float,
+    val boxWidthMm: Float,
+    val boxHeightMm: Float,
+    val manualOffsetXMm: Float = 0f,
+    val manualOffsetYMm: Float = 0f
+) {
+    val effectiveCenterXMm: Float get() = centerXMm + manualOffsetXMm
+    val effectiveCenterYMm: Float get() = centerYMm + manualOffsetYMm
+}
+
+@Serializable
 enum class CutLineStyle(val displayName: String) {
     SOLID("细实线"),
     DASHED("虚线")
@@ -173,7 +227,9 @@ data class LayoutConfig(
     val showcaseConfig: ShowcaseConfig = ShowcaseConfig(),
     val marginAlignment: MarginAlignmentMode = MarginAlignmentMode.DISTRIBUTE_TO_MARGINS,
     val safeSpacingGuardEnabled: Boolean = true,
-    val eyeBase: EyeBaseConfig = EyeBaseConfig()
+    val eyeBase: EyeBaseConfig = EyeBaseConfig(),
+    val groupSplitDirection: GroupSplitDirection = GroupSplitDirection.TOP_BOTTOM,
+    val zoneLabel: ZoneLabelConfig = ZoneLabelConfig()
 ) {
     companion object {
         const val BASE_SAFE_GAP_MM = 1.5f

@@ -1,5 +1,7 @@
 package com.bjd.iriscraft.feature.workspace
 
+import com.bjd.iriscraft.core.layout.QuickBatchExportPlanner
+import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeLibraryGroup
 import com.bjd.iriscraft.core.model.EyeSourceType
@@ -7,6 +9,9 @@ import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPlan
 import com.bjd.iriscraft.core.model.LayoutPresetTemplate
 import com.bjd.iriscraft.core.model.PsdLayerNode
+import com.bjd.iriscraft.core.model.QuickBatchExportFormat
+import com.bjd.iriscraft.core.model.QuickBatchExportPreset
+import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.SavedDollHeadProfile
 import com.bjd.iriscraft.core.model.ShowcasePlan
 import com.bjd.iriscraft.core.model.TryOnConfig
@@ -66,6 +71,7 @@ data class WorkspaceAssetGroupSummary(
     val enabledCount: Int get() = assets.count { it.enabled }
     val allEnabled: Boolean get() = assets.isNotEmpty() && assets.all { it.enabled }
     val avgWeight: Float get() = if (assets.isEmpty()) 1f else assets.map { it.effectiveLayoutWeight }.average().toFloat()
+    val groupWeight: Float get() = if (assets.isEmpty()) 1f else assets.map { it.effectiveGroupLayoutWeight }.average().toFloat()
 }
 
 fun List<EyeAsset>.groupedByImportOrder(): List<WorkspaceAssetGroupSummary> {
@@ -127,5 +133,12 @@ data class WorkspaceUiState(
     val eyeLibraryGroups: List<EyeLibraryGroup> = emptyList(),
     val selectedImportGroupId: String? = null,
     val isTopAssetRowExpanded: Boolean = true,
-    val showEyeLibrarySheet: Boolean = false
+    val showEyeLibrarySheet: Boolean = false,
+    val showQuickBatchExportSheet: Boolean = false,
+    val quickBatchProgressText: String? = null,
+    val exportNaming: ExportNamingConfig = ExportNamingConfig(),
+    val importOriginalSizeByDefault: Boolean = false,
+    val quickBatchFormat: QuickBatchExportFormat = QuickBatchExportFormat.PSD,
+    val quickBatchJobs: List<QuickBatchJobItem> = QuickBatchExportPlanner.createDefaultJobs(),
+    val savedQuickBatchPresets: List<QuickBatchExportPreset> = emptyList()
 )
