@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -53,6 +54,7 @@ import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioThemeWrapper
 import com.bjd.iriscraft.core.designsystem.studioBackdropSource
 import com.bjd.iriscraft.core.model.UiDesignStyle
+import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import com.bjd.iriscraft.feature.settings.SettingsScreen
 import com.bjd.iriscraft.feature.settings.SettingsViewModel
 import com.bjd.iriscraft.feature.showcase.ShowcaseScreen
@@ -173,9 +175,15 @@ private fun MainShell(
         tabOrder.indexOf(currentTab) >= tabOrder.indexOf(previousTab)
     }
 
+    val isPhoneWidth = LocalConfiguration.current.screenWidthDp < 760
+    val layoutScheme = settingsState.preferences.workspaceLayoutScheme
+    val showGlobalBottomBar = currentTab != "workspace" || !isPhoneWidth ||
+        (layoutScheme != WorkspaceLayoutScheme.CANVAS_FIRST && layoutScheme != WorkspaceLayoutScheme.DARKROOM_PRO)
+
     val navInsetsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val barClearance = if (style == UiDesignStyle.CUPERTINO) 60.dp + navInsetsBottom else 92.dp + navInsetsBottom
     val bottomDockHeight = PaddingValues(bottom = barClearance)
+    val workspaceBottomDockHeight = if (showGlobalBottomBar) bottomDockHeight else PaddingValues(0.dp)
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Content layer captured by Haze or Backdrop ONLY for active style when not actively dragging
@@ -203,7 +211,15 @@ private fun MainShell(
                             previousTab = currentTab
                             currentTab = "tryon"
                         },
-                        bottomBarInsetPadding = bottomDockHeight,
+                        onNavigateToSettings = {
+                            previousTab = currentTab
+                            currentTab = "settings"
+                            settingsVm.refreshSavedProjects()
+                            settingsVm.refreshDiagnostics()
+                        },
+                        layoutScheme = layoutScheme,
+                        onSelectLayoutScheme = settingsVm::setWorkspaceLayoutScheme,
+                        bottomBarInsetPadding = workspaceBottomDockHeight,
                         onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )
                     "tryon" -> TryOnStudioScreen(
@@ -235,30 +251,32 @@ private fun MainShell(
             }
         }
 
-        // Style-authentic Bottom Navigation (Docked iOS TabBar for Cupertino; Floating Capsule/Droplet/Toolbar for others)
-        StudioFloatingBottomBar(
-            items = listOf(
-                FloatingNavItem("workspace", "排版", Icons.Rounded.AutoAwesomeMosaic),
-                FloatingNavItem("tryon", "试戴", Icons.Rounded.Visibility),
-                FloatingNavItem("showcase", "色卡", Icons.Rounded.GridView),
-                FloatingNavItem("settings", "设置", Icons.Rounded.Tune, badgeCount = badgeCount)
-            ),
-            selectedId = currentTab,
-            onSelect = { next ->
-                if (next != currentTab) {
-                    if (next == "tryon") {
-                        workspaceVm.prepareAssetForTryOn(workspaceState.selectedAssetId)
+        // Style-authentic Bottom Navigation (hidden on phone workspace tab when Scheme A or Scheme C owns its dedicated single-layer bottom dock)
+        if (showGlobalBottomBar) {
+            StudioFloatingBottomBar(
+                items = listOf(
+                    FloatingNavItem("workspace", "排版", Icons.Rounded.AutoAwesomeMosaic),
+                    FloatingNavItem("tryon", "试戴", Icons.Rounded.Visibility),
+                    FloatingNavItem("showcase", "色卡", Icons.Rounded.GridView),
+                    FloatingNavItem("settings", "设置", Icons.Rounded.Tune, badgeCount = badgeCount)
+                ),
+                selectedId = currentTab,
+                onSelect = { next ->
+                    if (next != currentTab) {
+                        if (next == "tryon") {
+                            workspaceVm.prepareAssetForTryOn(workspaceState.selectedAssetId)
+                        }
+                        previousTab = currentTab
+                        currentTab = next
+                        if (next == "settings") {
+                            settingsVm.refreshSavedProjects()
+                            settingsVm.refreshDiagnostics()
+                        }
                     }
-                    previousTab = currentTab
-                    currentTab = next
-                    if (next == "settings") {
-                        settingsVm.refreshSavedProjects()
-                        settingsVm.refreshDiagnostics()
-                    }
-                }
-            },
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
+                },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
     }
 
     // Startup Crash / Interrupted Export Recovery Dialog

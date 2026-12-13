@@ -25,9 +25,22 @@ enum class ThemeColorMode(val displayName: String) {
 }
 
 @Serializable
+enum class WorkspaceLayoutScheme(
+    val displayName: String,
+    val shortName: String,
+    val subtitle: String
+) {
+    CLASSIC("经典原版 (v2.1.0)", "经典", "双行完整眼珠卡片条 + 底部悬浮参数栏"),
+    CANVAS_FIRST("方案A · 极简画布优先", "方案A", "极简单行顶栏 + 单层5键工具坞，最大化 A4 画布"),
+    LIGHT_STUDIO("方案B · 轻量分舱工坊", "方案B", "单行圆形头像条 + 底部微控与实时快调浮层"),
+    DARKROOM_PRO("方案C · 暗房精密仪", "方案C", "等宽毫米/DPI 状态标尺 + 底部零弹窗精密控制台")
+}
+
+@Serializable
 data class AppPreferencesModel(
     val uiStyle: UiDesignStyle = UiDesignStyle.CUPERTINO,
     val colorMode: ThemeColorMode = ThemeColorMode.SYSTEM,
+    val workspaceLayoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
     val serverBaseUrl: String = "https://gitee.com/wanoujj/lumiiris-releases",
     val autoCheckUpdateOnLaunch: Boolean = true,
     val enableBackgroundNoticeSync: Boolean = true,

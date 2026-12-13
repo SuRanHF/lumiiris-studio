@@ -21,6 +21,7 @@ import com.bjd.iriscraft.core.model.PushPayload
 import com.bjd.iriscraft.core.model.RemoteResourcePack
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
+import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import com.bjd.iriscraft.core.network.AppPreferencesStore
 import com.bjd.iriscraft.core.network.ExternalBrowserDownloadRequiredException
 import com.bjd.iriscraft.core.network.RemoteApiClient
@@ -102,6 +103,10 @@ class SettingsViewModel(
 
     fun setColorMode(mode: ThemeColorMode) {
         viewModelScope.launch { prefsStore.setColorMode(mode) }
+    }
+
+    fun setWorkspaceLayoutScheme(scheme: WorkspaceLayoutScheme) {
+        viewModelScope.launch { prefsStore.setWorkspaceLayoutScheme(scheme) }
     }
 
     fun saveServerUrl(url: String) {

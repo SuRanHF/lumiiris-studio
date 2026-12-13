@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.bjd.iriscraft.core.model.AppPreferencesModel
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
+import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,6 +21,7 @@ class AppPreferencesStore(private val context: Context) {
     private object Keys {
         val UI_STYLE = stringPreferencesKey("ui_style")
         val COLOR_MODE = stringPreferencesKey("color_mode")
+        val WORKSPACE_LAYOUT_SCHEME = stringPreferencesKey("workspace_layout_scheme")
         val SERVER_BASE_URL = stringPreferencesKey("server_base_url")
         val AUTO_UPDATE = booleanPreferencesKey("auto_check_update")
         val BACKGROUND_SYNC = booleanPreferencesKey("background_notice_sync")
@@ -30,9 +32,12 @@ class AppPreferencesStore(private val context: Context) {
     val preferences: Flow<AppPreferencesModel> = context.appDataStore.data.map { prefs ->
         val styleName = prefs[Keys.UI_STYLE] ?: UiDesignStyle.CUPERTINO.name
         val colorName = prefs[Keys.COLOR_MODE] ?: ThemeColorMode.SYSTEM.name
+        val schemeName = prefs[Keys.WORKSPACE_LAYOUT_SCHEME] ?: WorkspaceLayoutScheme.LIGHT_STUDIO.name
         AppPreferencesModel(
             uiStyle = UiDesignStyle.entries.firstOrNull { it.name == styleName } ?: UiDesignStyle.CUPERTINO,
             colorMode = ThemeColorMode.entries.firstOrNull { it.name == colorName } ?: ThemeColorMode.SYSTEM,
+            workspaceLayoutScheme = WorkspaceLayoutScheme.entries.firstOrNull { it.name == schemeName }
+                ?: WorkspaceLayoutScheme.LIGHT_STUDIO,
             serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://gitee.com/wanoujj/lumiiris-releases",
             autoCheckUpdateOnLaunch = prefs[Keys.AUTO_UPDATE] ?: true,
             enableBackgroundNoticeSync = prefs[Keys.BACKGROUND_SYNC] ?: true,
@@ -47,6 +52,10 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun setColorMode(mode: ThemeColorMode) {
         context.appDataStore.edit { it[Keys.COLOR_MODE] = mode.name }
+    }
+
+    suspend fun setWorkspaceLayoutScheme(scheme: WorkspaceLayoutScheme) {
+        context.appDataStore.edit { it[Keys.WORKSPACE_LAYOUT_SCHEME] = scheme.name }
     }
 
     suspend fun setServerBaseUrl(url: String) {

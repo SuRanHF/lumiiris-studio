@@ -50,6 +50,7 @@ import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
+import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import com.bjd.iriscraft.core.network.RemoteApiClient
 
 @Composable
@@ -108,6 +109,34 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(state.actionMessage, color = palette.primary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         TextButton(onClick = viewModel::clearMessage) { Text("知道了") }
+                    }
+                }
+            }
+
+            // 0. Four-Scheme Workspace Layout Switcher (Classic / Scheme A / Scheme B / Scheme C)
+            StudioCard(title = "工作台布局方案（四版自由切换体验）") {
+                WorkspaceLayoutScheme.entries.forEach { scheme ->
+                    val active = scheme == state.preferences.workspaceLayoutScheme
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                scheme.displayName,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) palette.primary else palette.textPrimary
+                            )
+                            Text(scheme.subtitle, fontSize = 11.sp, color = palette.textSecondary)
+                        }
+                        StudioPrimaryButton(
+                            text = if (active) "当前使用" else "切换",
+                            secondary = !active,
+                            onClick = { viewModel.setWorkspaceLayoutScheme(scheme) }
+                        )
                     }
                 }
             }

@@ -99,6 +99,7 @@ import com.bjd.iriscraft.core.model.FillStrategy
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.WorkMode
+import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,6 +109,9 @@ fun WorkspaceScreen(
     viewModel: WorkspaceViewModel,
     onNavigateToShowcase: () -> Unit,
     onNavigateToTryOn: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
+    layoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
+    onSelectLayoutScheme: (WorkspaceLayoutScheme) -> Unit = {},
     bottomBarInsetPadding: PaddingValues,
     onCanvasInteractingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -117,6 +121,7 @@ fun WorkspaceScreen(
 
     var showPhoneInspectorSheet by remember { mutableStateOf(false) }
     var showAssetGroupSheet by remember { mutableStateOf(false) }
+    var showMoreWorkshopSheet by remember { mutableStateOf(false) }
     var quickTuneTab by remember { mutableStateOf<Int?>(null) } // null=collapsed, 0=间距, 1=眼底, 2=模式
     var showExportSheet by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
@@ -149,108 +154,109 @@ fun WorkspaceScreen(
         )
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent)
     ) {
-        StudioTopBar(
-            title = "璃瞳",
-            subtitle = "${state.plan.statistics.totalActiveItems}颗 · ${state.plan.statistics.pageCount}页",
-            actions = {
-                IconButton(
-                    onClick = viewModel::undo,
-                    enabled = state.canUndo,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Undo,
-                        contentDescription = "撤销",
-                        tint = if (state.canUndo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = viewModel::redo,
-                    enabled = state.canRedo,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Redo,
-                        contentDescription = "重做",
-                        tint = if (state.canRedo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { showExportSheet = true },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.IosShare,
-                        contentDescription = "导出与打印",
-                        tint = palette.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        )
+        val isTabletExpanded = maxWidth >= 760.dp
+        val currentPage = state.plan.pages.getOrNull(state.currentPageIndex)
+            ?: state.plan.pages.first()
+        val usesCustomFullScreenPhoneShell = !isTabletExpanded &&
+            (layoutScheme == WorkspaceLayoutScheme.CANVAS_FIRST || layoutScheme == WorkspaceLayoutScheme.DARKROOM_PRO)
 
-        AnimatedVisibility(
-            visible = !state.statusMessage.isNullOrBlank(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
-            if (!state.statusMessage.isNullOrBlank()) {
-                val msg = state.statusMessage
-                val isErrorBanner = msg.contains("失败")
-                val isDowngradeBanner = !isErrorBanner && (msg.contains("降档") || msg.contains("已降至"))
-                val bannerBg = when {
-                    isErrorBanner -> Color(0xFFDC2626).copy(alpha = 0.13f)
-                    isDowngradeBanner -> Color(0xFFD97706).copy(alpha = 0.15f)
-                    else -> palette.primary.copy(alpha = 0.12f)
-                }
-                val bannerFg = when {
-                    isErrorBanner -> Color(0xFFDC2626)
-                    isDowngradeBanner -> Color(0xFFB45309)
-                    else -> palette.primary
-                }
-                Surface(
-                    color = bannerBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            msg,
-                            color = bannerFg,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { viewModel.clearStatusMessage() }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = bannerFg, modifier = Modifier.size(16.dp))
+        if (usesCustomFullScreenPhoneShell) {
+            if (layoutScheme == WorkspaceLayoutScheme.CANVAS_FIRST) {
+                CanvasFirstPhoneWorkspace(
+                    state = state,
+                    viewModel = viewModel,
+                    currentPage = currentPage,
+                    assetGroups = assetGroups,
+                    selectedAsset = selectedAsset,
+                    currentScheme = layoutScheme,
+                    onSelectScheme = onSelectLayoutScheme,
+                    onOpenGroupSheet = { showAssetGroupSheet = true },
+                    onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                    onOpenInspector = { showPhoneInspectorSheet = true },
+                    onOpenExport = { showExportSheet = true },
+                    onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
+                    onImportFiles = launchImport,
+                    onCanvasInteractingChange = onCanvasInteractingChange
+                )
+            } else {
+                DarkroomProPhoneWorkspace(
+                    state = state,
+                    viewModel = viewModel,
+                    currentPage = currentPage,
+                    assetGroups = assetGroups,
+                    selectedAsset = selectedAsset,
+                    currentScheme = layoutScheme,
+                    onSelectScheme = onSelectLayoutScheme,
+                    onOpenGroupSheet = { showAssetGroupSheet = true },
+                    onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                    onOpenInspector = { showPhoneInspectorSheet = true },
+                    onOpenExport = { showExportSheet = true },
+                    onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
+                    onImportFiles = launchImport,
+                    onCanvasInteractingChange = onCanvasInteractingChange
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+            ) {
+                StudioTopBar(
+                    title = "璃瞳",
+                    subtitle = "${state.plan.statistics.totalActiveItems}颗 · ${state.plan.statistics.pageCount}页",
+                    actions = {
+                        IconButton(
+                            onClick = viewModel::undo,
+                            enabled = state.canUndo,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "撤销",
+                                tint = if (state.canUndo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = viewModel::redo,
+                            enabled = state.canRedo,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Redo,
+                                contentDescription = "重做",
+                                tint = if (state.canRedo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showExportSheet = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.IosShare,
+                                contentDescription = "导出与打印",
+                                tint = palette.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
-                }
-            }
-        }
+                )
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            val isTabletExpanded = maxWidth >= 760.dp
+                WorkspaceStatusBanner(state = state, onClear = viewModel::clearStatusMessage)
 
-            val currentPage = state.plan.pages.getOrNull(state.currentPageIndex)
-                ?: state.plan.pages.first()
-
-            if (isTabletExpanded) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (isTabletExpanded) {
                 // Tablet / Landscape Adaptive 3-Pane Studio Workbench
                 Row(
                     modifier = Modifier
@@ -394,16 +400,65 @@ fun WorkspaceScreen(
                             .background(palette.background)
                     )
                 }
-            } else {
-                // Phone / Portrait Slim Single-Strip + Live Quick-Tune Workbench
+            } else if (layoutScheme == WorkspaceLayoutScheme.CLASSIC) {
+                // Scheme 1: Classic (v2.1.0 Original 2-row collapsible strip + scheme quick switcher row)
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Single sleek 46dp top strip: Import + Eye Library + Group Manager pill + Circular Eye Avatars
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WorkspaceSchemeSwitcherChip(
+                            currentScheme = layoutScheme,
+                            onSelectScheme = onSelectLayoutScheme
+                        )
+                        Text(
+                            text = "经典原版 · 点左侧切 4 版布局",
+                            fontSize = 10.5.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ClassicPhoneWorkspaceBody(
+                        state = state,
+                        viewModel = viewModel,
+                        currentPage = currentPage,
+                        assetGroups = assetGroups,
+                        bottomBarInsetPadding = bottomBarInsetPadding,
+                        onImportFiles = launchImport,
+                        onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                        onOpenInspector = { showPhoneInspectorSheet = true },
+                        onOpenBatchResize = { showBatchResizeDialog = true },
+                        onOpenClearConfirm = { showClearConfirmDialog = true },
+                        onRenameGroup = { grp ->
+                            renameGroupInput = grp.name
+                            renamingGroup = grp
+                        },
+                        onResizeGroup = { grp -> resizingGroup = grp },
+                        onEditGroupEyeBase = { grp -> eyeBaseEditingGroup = grp },
+                        onNavigateToShowcase = onNavigateToShowcase,
+                        onCanvasInteractingChange = onCanvasInteractingChange
+                    )
+                }
+            } else {
+                // Scheme 3 (Default): LIGHT_STUDIO (方案 B · 轻量分舱工坊)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Single sleek 46dp top strip: Scheme Switcher + Import + Eye Library + Group Manager + Circular Eye Avatars
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        item(key = "act_scheme") {
+                            WorkspaceSchemeSwitcherChip(
+                                currentScheme = layoutScheme,
+                                onSelectScheme = onSelectLayoutScheme
+                            )
+                        }
                         item(key = "act_import") {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -770,19 +825,38 @@ fun WorkspaceScreen(
                         }
                     }
                 }
-            }
-
-            if (state.isBusy) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = palette.primary)
+                    }
                 }
             }
         }
+
+        if (state.isBusy) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = palette.primary)
+            }
+        }
+    }
+
+    if (showMoreWorkshopSheet) {
+        SchemeMoreWorkshopSheet(
+            currentScheme = layoutScheme,
+            onDismiss = { showMoreWorkshopSheet = false },
+            onSelectScheme = onSelectLayoutScheme,
+            onNavigateToTryOn = {
+                viewModel.prepareAssetForTryOn(state.selectedAssetId)
+                onNavigateToTryOn()
+            },
+            onNavigateToShowcase = onNavigateToShowcase,
+            onNavigateToSettings = onNavigateToSettings,
+            onOpenFullInspector = { showPhoneInspectorSheet = true },
+            onImportFiles = launchImport,
+            onSaveProject = { viewModel.saveCurrentProject() }
+        )
     }
 
     if (showAssetGroupSheet) {
@@ -1436,7 +1510,7 @@ fun ExportCompleteDialogHost(
     }
 }
 
-private fun formatDiameterLabel(mm: Float): String {
+internal fun formatDiameterLabel(mm: Float): String {
     val rounded = kotlin.math.round(mm)
     return if (kotlin.math.abs(mm - rounded) < 0.05f) {
         "${rounded.toInt()}mm"
@@ -1445,7 +1519,7 @@ private fun formatDiameterLabel(mm: Float): String {
     }
 }
 
-private fun formatWeightLabel(w: Float): String {
+internal fun formatWeightLabel(w: Float): String {
     val snapped = kotlin.math.round(w * 2f) / 2f
     return if (kotlin.math.abs(snapped - kotlin.math.round(snapped)) < 0.05f) {
         "${snapped.toInt()}×"
@@ -1455,7 +1529,7 @@ private fun formatWeightLabel(w: Float): String {
 }
 
 @Composable
-private fun GroupActionsDropdownMenu(
+internal fun GroupActionsDropdownMenu(
     expanded: Boolean,
     group: WorkspaceAssetGroupSummary,
     onDismiss: () -> Unit,
@@ -1504,7 +1578,7 @@ private fun GroupActionsDropdownMenu(
 }
 
 @Composable
-private fun SlimPhoneEyeAvatar(
+internal fun SlimPhoneEyeAvatar(
     asset: EyeAsset,
     selected: Boolean,
     onClick: () -> Unit,
