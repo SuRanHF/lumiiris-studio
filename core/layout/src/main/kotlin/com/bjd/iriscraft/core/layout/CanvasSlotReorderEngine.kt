@@ -42,6 +42,12 @@ data class CanvasSlotUnit(
     val anchorYMm: Float get() = (minYMm + maxYMm) * 0.5f
 }
 
+data class CanvasLivePreviewResult(
+    val items: List<PlacedEyeItem>,
+    val dropSlots: List<CanvasSlotUnit>,
+    val liftedCount: Int
+)
+
 data class CanvasSlotReorderResult(
     val plan: LayoutPlan,
     val assets: List<EyeAsset>,
@@ -124,9 +130,9 @@ object CanvasSlotReorderEngine {
      * Computes a lightweight live preview list of [PlacedEyeItem]s for a single page while the user
      * is dragging [sourceUnitKey] over [targetUnitKey].
      *
-     * Returns a pair of `(previewItems, vacatedSlotUnit)` where items belonging to the dragged
-     * slot(s) at the drop target are omitted so the canvas can draw a crisp glowing drop frame
-     * while the lifted thumbnail hovers above the fingertip.
+     * Returns [CanvasLivePreviewResult] containing the shifted items and ALL vacated landing slot(s)
+     * so both [CanvasDragScopeMode.SINGLE_SLOT] (1 slot) and [CanvasDragScopeMode.WHOLE_STYLE]
+     * (all copies of that style) render crisp drop highlights without ever splitting target styles.
      */
     fun buildSinglePagePreview(
         pageUnits: List<CanvasSlotUnit>,
@@ -135,24 +141,38 @@ object CanvasSlotReorderEngine {
         targetUnitKey: String?,
         actionMode: CanvasDragActionMode,
         scopeMode: CanvasDragScopeMode
-    ): Pair<List<PlacedEyeItem>, CanvasSlotUnit?> {
-        if (pageUnits.isEmpty()) return emptyList<PlacedEyeItem>() to null
+    ): CanvasLivePreviewResult {
+        if (pageUnits.isEmpty()) return CanvasLivePreviewResult(emptyList(), emptyList(), 0)
         val srcIdx = pageUnits.indexOfFirst { it.unitKey == sourceUnitKey }
         val dstIdx = targetUnitKey?.let { key -> pageUnits.indexOfFirst { it.unitKey == key } } ?: -1
+        val liftedCount = if (scopeMode == CanvasDragScopeMode.WHOLE_STYLE) {
+            pageUnits.count { it.assetId == sourceAssetId }.coerceAtLeast(1)
+        } else {
+            1
+        }
 
         // Cross-page drag (source lives on another page, target is on current page)
         if (srcIdx < 0) {
             val targetUnit = if (dstIdx in pageUnits.indices) pageUnits[dstIdx] else null
-            val allItems = pageUnits.flatMap { it.items }
-            return allItems to targetUnit
+            val targetSlots = when {
+                targetUnit == null -> emptyList()
+                scopeMode == CanvasDragScopeMode.WHOLE_STYLE ->
+                    pageUnits.filter { it.assetId == targetUnit.assetId }
+                else -> listOf(targetUnit)
+            }
+            return CanvasLivePreviewResult(pageUnits.flatMap { it.items }, targetSlots, liftedCount)
         }
 
-        if (dstIdx < 0 || dstIdx == srcIdx) {
-            val remaining = pageUnits.flatMap { u ->
+        if (dstIdx < 0 || dstIdx == srcIdx ||
+            (scopeMode == CanvasDragScopeMode.WHOLE_STYLE && pageUnits[dstIdx].assetId == sourceAssetId)
+        ) {
+            val dropSlots = mutableListOf<CanvasSlotUnit>()
+            val remaining = ArrayList<PlacedEyeItem>(pageUnits.size * 2)
+            for (u in pageUnits) {
                 val hide = if (scopeMode == CanvasDragScopeMode.WHOLE_STYLE) u.assetId == sourceAssetId else u.unitKey == sourceUnitKey
-                if (hide) emptyList() else u.items
+                if (hide) dropSlots.add(u) else remaining.addAll(u.items)
             }
-            return remaining to pageUnits[srcIdx]
+            return CanvasLivePreviewResult(remaining, dropSlots, liftedCount)
         }
 
         val permuted = permuteUnits(
@@ -164,16 +184,20 @@ object CanvasSlotReorderEngine {
         )
 
         val previewItems = ArrayList<PlacedEyeItem>(pageUnits.size * 2)
+        val dropSlots = mutableListOf<CanvasSlotUnit>()
         for (i in pageUnits.indices) {
             val content = permuted[i]
             val isHiddenTarget = when (scopeMode) {
                 CanvasDragScopeMode.SINGLE_SLOT -> content.unitKey == sourceUnitKey
                 CanvasDragScopeMode.WHOLE_STYLE -> content.assetId == sourceAssetId
             }
-            if (isHiddenTarget) continue
+            if (isHiddenTarget) {
+                dropSlots.add(pageUnits[i])
+                continue
+            }
             previewItems.addAll(reanchorUnit(content, pageUnits[i]))
         }
-        return previewItems to pageUnits[dstIdx]
+        return CanvasLivePreviewResult(previewItems, dropSlots, liftedCount)
     }
 
     /**
@@ -337,13 +361,21 @@ object CanvasSlotReorderEngine {
                         }
                     }
                     CanvasDragActionMode.INSERT -> {
-                        val targetUnitKey = slots[dstIdx].unitKey
-                        val draggingForward = srcIdx < dstIdx
+                        // Never split the target style block in half!
+                        // Dragging forward -> place entire source style right AFTER target style's last slot.
+                        // Dragging backward -> place entire source style right BEFORE target style's first slot.
+                        val srcFirst = list.indexOfFirst { it.assetId == srcAssetId }
+                        val dstFirst = list.indexOfFirst { it.assetId == dstAssetId }
+                        val draggingForward = srcFirst < dstFirst
                         val srcUnits = list.filter { it.assetId == srcAssetId }
                         val remaining = list.filterNot { it.assetId == srcAssetId }.toMutableList()
-                        val targetPos = remaining.indexOfFirst { it.unitKey == targetUnitKey }
-                        if (targetPos < 0) return list
-                        val insertPos = if (draggingForward) (targetPos + 1).coerceAtMost(remaining.size) else targetPos
+                        val insertPos = if (draggingForward) {
+                            val lastDst = remaining.indexOfLast { it.assetId == dstAssetId }
+                            if (lastDst < 0) return list else (lastDst + 1).coerceAtMost(remaining.size)
+                        } else {
+                            val firstDst = remaining.indexOfFirst { it.assetId == dstAssetId }
+                            if (firstDst < 0) return list else firstDst
+                        }
                         remaining.addAll(insertPos, srcUnits)
                         return remaining
                     }

@@ -113,4 +113,26 @@ class AssetReorderPlannerTest {
         assertTrue(splitFamily.assets.all { it.colorFamilyId == null })
         assertNull(splitFamily.assets[0].colorFamilyName)
     }
+
+    @Test
+    fun `explicit 1-2-3-4 to 3-2-1-4 group order and asset order apply cleanly`() {
+        val list = listOf(
+            asset("a1", groupId = "g1", groupName = "组1"),
+            asset("a2", groupId = "g1", groupName = "组1"),
+            asset("b1", groupId = "g2", groupName = "组2"),
+            asset("c1", groupId = "g3", groupName = "组3"),
+            asset("d1", groupId = "g4", groupName = "组4")
+        )
+        val reorderedGroups = AssetReorderPlanner.applyGroupKeyOrder(
+            list,
+            listOf("imp:g3", "imp:g2", "imp:g1", "imp:g4")
+        )
+        assertEquals(listOf("c1", "b1", "a1", "a2", "d1"), reorderedGroups.map { it.id })
+
+        val reorderedItems = AssetReorderPlanner.applyAssetIdOrder(
+            list,
+            listOf("d1", "b1", "c1", "a2", "a1")
+        )
+        assertEquals(listOf("d1", "b1", "c1", "a2", "a1"), reorderedItems.map { it.id })
+    }
 }

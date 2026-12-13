@@ -128,6 +128,7 @@ fun WorkspaceScreen(
 
     var showPhoneInspectorSheet by remember { mutableStateOf(false) }
     var showAssetGroupSheet by remember { mutableStateOf(false) }
+    var showQuickOrderSheet by remember { mutableStateOf(false) }
     var showMoreWorkshopSheet by remember { mutableStateOf(false) }
     var quickTuneTab by remember { mutableStateOf<Int?>(null) } // null=collapsed, 0=间距, 1=眼底, 2=模式
     var showExportSheet by remember { mutableStateOf(false) }
@@ -194,6 +195,7 @@ fun WorkspaceScreen(
                     onOpenExport = { showExportSheet = true },
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
+                    onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             } else {
@@ -211,6 +213,7 @@ fun WorkspaceScreen(
                     onOpenExport = { showExportSheet = true },
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
+                    onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             }
@@ -376,6 +379,7 @@ fun WorkspaceScreen(
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                             onPageChange = viewModel::selectPage,
                             onReorderSlot = viewModel::reorderCanvasSlot,
+                            onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                             onInteractingChange = onCanvasInteractingChange
                         )
                         if (state.config.workMode == WorkMode.SHOWCASE) {
@@ -465,6 +469,7 @@ fun WorkspaceScreen(
                         onResizeGroup = { grp -> resizingGroup = grp },
                         onEditGroupEyeBase = { grp -> eyeBaseEditingGroup = grp },
                         onNavigateToShowcase = onNavigateToShowcase,
+                        onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                         onCanvasInteractingChange = onCanvasInteractingChange
                     )
                 }
@@ -593,6 +598,7 @@ fun WorkspaceScreen(
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                             onPageChange = viewModel::selectPage,
                             onReorderSlot = viewModel::reorderCanvasSlot,
+                            onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                             onInteractingChange = onCanvasInteractingChange,
                             bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 58.dp,
                             modifier = Modifier.fillMaxSize()
@@ -935,7 +941,17 @@ fun WorkspaceScreen(
             onDeleteGroup = viewModel::removeImportGroup,
             onAutoGroupColorFamilies = viewModel::autoGroupColorFamilies,
             onClearColorFamilies = viewModel::clearColorFamilies,
-            onOpenQuickBatchExport = { viewModel.setShowQuickBatchExportSheet(true) }
+            onOpenQuickBatchExport = { viewModel.setShowQuickBatchExportSheet(true) },
+            onOpenQuickOrderSheet = { showQuickOrderSheet = true }
+        )
+    }
+
+    if (showQuickOrderSheet && state.assets.size >= 2) {
+        OrderQuickSortSheet(
+            assets = state.assets,
+            onDismiss = { showQuickOrderSheet = false },
+            onApplyGroupOrder = viewModel::applyExplicitGroupOrder,
+            onApplyAssetOrder = viewModel::applyExplicitAssetOrder
         )
     }
 

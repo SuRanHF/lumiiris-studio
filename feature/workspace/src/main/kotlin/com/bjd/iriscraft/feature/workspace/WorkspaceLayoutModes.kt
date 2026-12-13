@@ -358,6 +358,7 @@ internal fun ClassicPhoneWorkspaceBody(
     onResizeGroup: (WorkspaceAssetGroupSummary) -> Unit,
     onEditGroupEyeBase: (WorkspaceAssetGroupSummary) -> Unit,
     onNavigateToShowcase: () -> Unit,
+    onOpenQuickOrderSheet: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -550,6 +551,7 @@ internal fun ClassicPhoneWorkspaceBody(
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
+                onOpenQuickOrderSheet = onOpenQuickOrderSheet,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 62.dp,
                 modifier = Modifier.fillMaxSize()
@@ -796,6 +798,7 @@ internal fun CanvasFirstPhoneWorkspace(
     onOpenExport: () -> Unit,
     onOpenMoreWorkshop: () -> Unit,
     onImportFiles: () -> Unit,
+    onOpenQuickOrderSheet: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -923,6 +926,7 @@ internal fun CanvasFirstPhoneWorkspace(
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
+                onOpenQuickOrderSheet = onOpenQuickOrderSheet,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = if (activeTool != null) 78.dp else 16.dp,
                 modifier = Modifier.fillMaxSize()
@@ -1221,6 +1225,7 @@ internal fun DarkroomProPhoneWorkspace(
     onOpenExport: () -> Unit,
     onOpenMoreWorkshop: () -> Unit,
     onImportFiles: () -> Unit,
+    onOpenQuickOrderSheet: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -1376,6 +1381,7 @@ internal fun DarkroomProPhoneWorkspace(
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
+                onOpenQuickOrderSheet = onOpenQuickOrderSheet,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = 14.dp,
                 modifier = Modifier.fillMaxSize()

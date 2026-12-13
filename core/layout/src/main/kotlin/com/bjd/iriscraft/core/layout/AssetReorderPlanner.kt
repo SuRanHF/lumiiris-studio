@@ -204,4 +204,65 @@ object AssetReorderPlanner {
         val bucketedOrder = buckets.values.flatten()
         return bucketedOrder != group.map { it.id }
     }
+
+    /**
+     * Applies an explicit group key sequence (e.g. `1 2 3 4 -> 3 2 1 4`) across all assets,
+     * preserving intra-group order and keeping any unreferenced groups cleanly appended.
+     */
+    fun applyGroupKeyOrder(
+        assets: List<EyeAsset>,
+        orderedGroupKeys: List<String>
+    ): List<EyeAsset> {
+        if (assets.size < 2 || orderedGroupKeys.isEmpty()) return assets
+        val groupMap = LinkedHashMap<String, MutableList<EyeAsset>>()
+        for (a in assets) {
+            groupMap.getOrPut(designGroupKey(a)) { mutableListOf() }.add(a)
+        }
+        val out = ArrayList<EyeAsset>(assets.size)
+        val emitted = HashSet<String>()
+        for (key in orderedGroupKeys) {
+            val grp = groupMap[key] ?: continue
+            if (emitted.add(key)) out.addAll(grp)
+        }
+        for ((key, grp) in groupMap) {
+            if (emitted.add(key)) out.addAll(grp)
+        }
+        return out
+    }
+
+    /**
+     * Applies an explicit asset ID order (e.g. `1 2 3 4 -> 3 2 1 4` within a group or across all items),
+     * automatically releasing any conflicting color-family lock so the new order takes immediate effect.
+     */
+    fun applyAssetIdOrder(
+        assets: List<EyeAsset>,
+        orderedAssetIds: List<String>
+    ): List<EyeAsset> {
+        if (assets.size < 2 || orderedAssetIds.isEmpty()) return assets
+        val byId = assets.associateBy { it.id }
+        val out = ArrayList<EyeAsset>(assets.size)
+        val emitted = HashSet<String>()
+        for (id in orderedAssetIds) {
+            val a = byId[id] ?: continue
+            if (emitted.add(id)) out.add(a)
+        }
+        for (a in assets) {
+            if (emitted.add(a.id)) out.add(a)
+        }
+        // Release conflicting color-family lock per group if it would override the explicit order
+        val byGroup = LinkedHashMap<String, MutableList<EyeAsset>>()
+        for (a in out) {
+            byGroup.getOrPut(designGroupKey(a)) { mutableListOf() }.add(a)
+        }
+        val conflictIds = HashSet<String>()
+        for (grp in byGroup.values) {
+            if (grp.any { !it.colorFamilyId.isNullOrBlank() } && wouldColorFamilyOverrideOrder(grp)) {
+                grp.forEach { conflictIds.add(it.id) }
+            }
+        }
+        if (conflictIds.isEmpty()) return out
+        return out.map { a ->
+            if (a.id in conflictIds) a.copy(colorFamilyId = null, colorFamilyName = null, colorFamilyHex = null) else a
+        }
+    }
 }

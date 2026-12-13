@@ -95,7 +95,8 @@ internal fun WorkspaceAssetGroupSheet(
     onDeleteGroup: (String) -> Unit,
     onAutoGroupColorFamilies: () -> Unit = {},
     onClearColorFamilies: () -> Unit = {},
-    onOpenQuickBatchExport: () -> Unit = {}
+    onOpenQuickBatchExport: () -> Unit = {},
+    onOpenQuickOrderSheet: () -> Unit = {}
 ) {
     val palette = LocalStudioPalette.current
 
@@ -254,6 +255,24 @@ internal fun WorkspaceAssetGroupSheet(
                                 "清色组",
                                 fontSize = 11.sp,
                                 color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                    if (totalAssetCount >= 2) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = palette.primary.copy(alpha = 0.13f),
+                            modifier = Modifier.clickable {
+                                onDismiss()
+                                onOpenQuickOrderSheet()
+                            }
+                        ) {
+                            Text(
+                                "123 调序",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.primary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }

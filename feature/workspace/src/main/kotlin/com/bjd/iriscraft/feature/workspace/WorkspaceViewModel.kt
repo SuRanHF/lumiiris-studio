@@ -428,6 +428,54 @@ class WorkspaceViewModel(
         flushProjectSaveNow()
     }
 
+    fun applyExplicitGroupOrder(orderedGroupKeys: List<String>) {
+        val state = _uiState.value
+        val reordered = AssetReorderPlanner.applyGroupKeyOrder(state.assets, orderedGroupKeys)
+        if (reordered.map { it.id } == state.assets.map { it.id }) return
+        val newPlan = printEngine.generatePlan(reordered, state.config, state.selectedAssetId)
+        val newShowcase = showcaseEngine.generateShowcase(reordered, state.config)
+        val safePage = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
+        _uiState.update { cur ->
+            pushUndoSnapshot(cur)
+            cur.copy(
+                assets = reordered,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = safePage,
+                selectedPlacedInstanceId = null,
+                layoutPulseNonce = cur.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已按新分组顺序重排（共 ${orderedGroupKeys.size} 组）"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun applyExplicitAssetOrder(orderedAssetIds: List<String>) {
+        val state = _uiState.value
+        val reordered = AssetReorderPlanner.applyAssetIdOrder(state.assets, orderedAssetIds)
+        if (reordered.map { it.id } == state.assets.map { it.id }) return
+        val newPlan = printEngine.generatePlan(reordered, state.config, state.selectedAssetId)
+        val newShowcase = showcaseEngine.generateShowcase(reordered, state.config)
+        val safePage = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
+        _uiState.update { cur ->
+            pushUndoSnapshot(cur)
+            cur.copy(
+                assets = reordered,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = safePage,
+                selectedPlacedInstanceId = null,
+                layoutPulseNonce = cur.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已按新款式顺序重排（共 ${reordered.size} 款）"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
     fun updateAsset(assetId: String, transform: (EyeAsset) -> EyeAsset) {
         _uiState.update { state ->
             pushUndoSnapshot(state)

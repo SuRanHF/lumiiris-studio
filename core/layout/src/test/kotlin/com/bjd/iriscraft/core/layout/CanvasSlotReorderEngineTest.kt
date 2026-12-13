@@ -156,25 +156,40 @@ class CanvasSlotReorderEngineTest {
             CanvasSlotReorderEngine.extractPageUnits(swapped.plan.pages[0]).map { it.assetId }
         )
 
-        // WHOLE_STYLE INSERT: move 2x A after B -> [B, A, A, C, C]
-        val inserted = CanvasSlotReorderEngine.applyReorder(
+        // WHOLE_STYLE INSERT: move 2x A onto first slot of 2x C -> NEVER splits C! Lands after last C: [B, C, C, A, A]
+        val insertedPastC = CanvasSlotReorderEngine.applyReorder(
             plan = plan,
             assets = assets,
             sourceUnitKey = "pair:p1",
-            targetUnitKey = "pair:p3",
+            targetUnitKey = "pair:p4",
             actionMode = CanvasDragActionMode.INSERT,
             scopeMode = CanvasDragScopeMode.WHOLE_STYLE
         )
-        assertTrue(inserted.changed)
+        assertTrue(insertedPastC.changed)
         assertEquals(
-            listOf("B", "A", "A", "C", "C"),
-            CanvasSlotReorderEngine.extractPageUnits(inserted.plan.pages[0]).map { it.assetId }
+            listOf("B", "C", "C", "A", "A"),
+            CanvasSlotReorderEngine.extractPageUnits(insertedPastC.plan.pages[0]).map { it.assetId }
         )
-        assertEquals(5, CanvasSlotReorderEngine.extractPageUnits(inserted.plan.pages[0]).size)
+
+        // Dragging backward: move 2x C onto second slot of 2x A -> NEVER splits A! Lands before first A: [C, C, A, A, B]
+        val insertedBack = CanvasSlotReorderEngine.applyReorder(
+            plan = plan,
+            assets = assets,
+            sourceUnitKey = "pair:p5",
+            targetUnitKey = "pair:p2",
+            actionMode = CanvasDragActionMode.INSERT,
+            scopeMode = CanvasDragScopeMode.WHOLE_STYLE
+        )
+        assertTrue(insertedBack.changed)
+        assertEquals(
+            listOf("C", "C", "A", "A", "B"),
+            CanvasSlotReorderEngine.extractPageUnits(insertedBack.plan.pages[0]).map { it.assetId }
+        )
+        assertEquals(5, CanvasSlotReorderEngine.extractPageUnits(insertedBack.plan.pages[0]).size)
     }
 
     @Test
-    fun `live single-page insert preview shifts intermediate slots and returns vacated drop slot`() {
+    fun `live single-page insert preview shifts intermediate slots and returns all vacated drop slots`() {
         val page0 = LayoutPage(
             pageIndex = 0,
             widthMm = 210f,
@@ -184,7 +199,7 @@ class CanvasSlotReorderEngineTest {
                 pairItems("p3", "C", 0, 110f, 30f)
         )
         val units = CanvasSlotReorderEngine.extractPageUnits(page0)
-        val (previewItems, vacated) = CanvasSlotReorderEngine.buildSinglePagePreview(
+        val preview = CanvasSlotReorderEngine.buildSinglePagePreview(
             pageUnits = units,
             sourceUnitKey = "pair:p1",
             sourceAssetId = "A",
@@ -192,13 +207,36 @@ class CanvasSlotReorderEngineTest {
             actionMode = CanvasDragActionMode.INSERT,
             scopeMode = CanvasDragScopeMode.SINGLE_SLOT
         )
-        assertEquals("pair:p3", vacated?.unitKey)
+        assertEquals(listOf("pair:p3"), preview.dropSlots.map { it.unitKey })
+        assertEquals(1, preview.liftedCount)
         // B shifted to slot 0 (30mm), C shifted to slot 1 (70mm), A is lifted (hidden from sheet)
-        val bItems = previewItems.filter { it.assetId == "B" }
-        val cItems = previewItems.filter { it.assetId == "C" }
+        val bItems = preview.items.filter { it.assetId == "B" }
+        val cItems = preview.items.filter { it.assetId == "C" }
         assertEquals(2, bItems.size)
         assertEquals(2, cItems.size)
         assertEquals(30f, (bItems[0].centerXMm + bItems[1].centerXMm) * 0.5f, 0.01f)
         assertEquals(70f, (cItems[0].centerXMm + cItems[1].centerXMm) * 0.5f, 0.01f)
+
+        // Multi-copy WHOLE_STYLE preview returns ALL vacated drop slots cleanly
+        val multiPage = LayoutPage(
+            pageIndex = 0,
+            widthMm = 210f,
+            heightMm = 297f,
+            items = pairItems("p1", "A", 0, 30f, 30f) +
+                pairItems("p2", "A", 0, 70f, 30f) +
+                pairItems("p3", "B", 0, 110f, 30f) +
+                pairItems("p4", "B", 0, 150f, 30f)
+        )
+        val multiUnits = CanvasSlotReorderEngine.extractPageUnits(multiPage)
+        val wholePreview = CanvasSlotReorderEngine.buildSinglePagePreview(
+            pageUnits = multiUnits,
+            sourceUnitKey = "pair:p1",
+            sourceAssetId = "A",
+            targetUnitKey = "pair:p3",
+            actionMode = CanvasDragActionMode.INSERT,
+            scopeMode = CanvasDragScopeMode.WHOLE_STYLE
+        )
+        assertEquals(2, wholePreview.liftedCount)
+        assertEquals(listOf("pair:p3", "pair:p4"), wholePreview.dropSlots.map { it.unitKey })
     }
 }

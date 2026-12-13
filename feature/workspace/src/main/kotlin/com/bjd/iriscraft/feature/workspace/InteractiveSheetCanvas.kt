@@ -140,7 +140,8 @@ private data class CanvasLiveDragState(
     val targetAssetId: String?,
     val targetLabel: String?,
     val previewItems: List<PlacedEyeItem>,
-    val dropSlot: CanvasSlotUnit?,
+    val dropSlots: List<CanvasSlotUnit>,
+    val liftedCount: Int = 1,
     val edgePageDir: Int = 0,
     val edgePageProgress: Float = 0f
 )
@@ -164,6 +165,7 @@ fun InteractiveSheetCanvas(
     onReplacePlacedInstance: (String) -> Unit,
     onPageChange: (Int) -> Unit,
     onReorderSlot: (String, String, CanvasDragActionMode, CanvasDragScopeMode) -> Unit = { _, _, _, _ -> },
+    onOpenQuickOrderSheet: () -> Unit = {},
     onInteractingChange: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
@@ -362,7 +364,7 @@ fun InteractiveSheetCanvas(
         val targetAsset = hoveredUnit?.let { latestAssetsById[it.assetId] }
         val targetLabel = targetAsset?.let { it.name.ifBlank { it.code.ifBlank { "眼珠" } } }
 
-        val (previewItems, dropSlot) = CanvasSlotReorderEngine.buildSinglePagePreview(
+        val preview = CanvasSlotReorderEngine.buildSinglePagePreview(
             pageUnits = units,
             sourceUnitKey = cur.sourceUnitKey,
             sourceAssetId = cur.sourceAssetId,
@@ -376,8 +378,9 @@ fun InteractiveSheetCanvas(
             targetUnitKey = effectiveTargetKey,
             targetAssetId = hoveredUnit?.assetId,
             targetLabel = targetLabel,
-            previewItems = previewItems,
-            dropSlot = if (hoveredUnit != null) dropSlot else null,
+            previewItems = preview.items,
+            dropSlots = if (hoveredUnit != null) preview.dropSlots else emptyList(),
+            liftedCount = preview.liftedCount,
             edgePageDir = edgeDir,
             edgePageProgress = edgeProgress
         )
@@ -608,7 +611,7 @@ fun InteractiveSheetCanvas(
                                         latestOnInteracting(true)
                                     }
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val (initialPreview, initialDrop) = CanvasSlotReorderEngine.buildSinglePagePreview(
+                                    val initialPreview = CanvasSlotReorderEngine.buildSinglePagePreview(
                                         pageUnits = latestPageUnits,
                                         sourceUnitKey = srcUnitKey,
                                         sourceAssetId = srcAsset.id,
@@ -630,8 +633,9 @@ fun InteractiveSheetCanvas(
                                         targetUnitKey = srcUnitKey,
                                         targetAssetId = srcAsset.id,
                                         targetLabel = srcAsset.name.ifBlank { srcAsset.code.ifBlank { "眼珠" } },
-                                        previewItems = initialPreview,
-                                        dropSlot = initialDrop
+                                        previewItems = initialPreview.items,
+                                        dropSlots = initialPreview.dropSlots,
+                                        liftedCount = initialPreview.liftedCount
                                     )
                                 }
                             }
@@ -1185,21 +1189,20 @@ fun InteractiveSheetCanvas(
                 }
             }
 
-            // iOS-style live-shifting drop slot highlight + floating lifted eye/pair capsule
+            // iOS-style live-shifting drop slot highlight(s) + floating lifted eye/pair capsule
             if (activeDrag != null) {
-                val dropSlot = activeDrag.dropSlot
-                if (dropSlot != null) {
-                    val padPx = 2.5.dp.toPx()
+                val isOriginSpot = activeDrag.targetUnitKey == activeDrag.sourceUnitKey
+                val isSwapActive = activeDrag.actionMode == CanvasDragActionMode.SWAP && !isOriginSpot
+                val padPx = 2.5.dp.toPx()
+                val cr = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                for ((slotIdx, dropSlot) in activeDrag.dropSlots.withIndex()) {
                     val leftPx = originX + dropSlot.minXMm * pxPerMm - padPx
                     val rightPx = originX + dropSlot.maxXMm * pxPerMm + padPx
                     val topPx = originY + dropSlot.minYMm * pxPerMm - padPx
                     val bottomPx = originY + dropSlot.maxYMm * pxPerMm + padPx
                     val boxW = (rightPx - leftPx).coerceAtLeast(12f)
                     val boxH = (bottomPx - topPx).coerceAtLeast(12f)
-                    val cr = CornerRadius(10.dp.toPx(), 10.dp.toPx())
 
-                    val isOriginSpot = activeDrag.targetUnitKey == activeDrag.sourceUnitKey
-                    val isSwapActive = activeDrag.actionMode == CanvasDragActionMode.SWAP && !isOriginSpot
                     drawRoundRect(
                         color = dragHighlightColor.copy(alpha = if (isOriginSpot) 0.08f else 0.16f),
                         topLeft = Offset(leftPx, topPx),
@@ -1216,7 +1219,7 @@ fun InteractiveSheetCanvas(
                             pathEffect = if (isSwapActive) null else dashedCutEffect
                         )
                     )
-                    if (isSwapActive) {
+                    if (isSwapActive && slotIdx == 0) {
                         val badgeCenter = Offset((leftPx + rightPx) * 0.5f, (topPx + bottomPx) * 0.5f)
                         val badgeR = 11.dp.toPx()
                         drawCircle(color = dragHighlightColor, radius = badgeR, center = badgeCenter)
@@ -1314,6 +1317,19 @@ fun InteractiveSheetCanvas(
                         center = previewCenter,
                         style = Stroke(width = 2.2.dp.toPx())
                     )
+                }
+
+                // Multi-copy badge (e.g. "×2", "×4") when dragging WHOLE_STYLE
+                if (activeDrag.liftedCount > 1) {
+                    val badgeCenter = Offset(previewCenter.x + capsuleHalfW - 4.dp.toPx(), previewCenter.y - capsuleHalfH + 4.dp.toPx())
+                    val badgeR = 11.dp.toPx()
+                    drawCircle(color = dragHighlightColor, radius = badgeR, center = badgeCenter)
+                    drawCircle(color = Color.White, radius = badgeR, center = badgeCenter, style = Stroke(width = 1.4.dp.toPx()))
+                    drawIntoCanvas { canvas ->
+                        val fm = swapBadgePaint.fontMetrics
+                        val shift = -(fm.ascent + fm.descent) * 0.5f
+                        canvas.nativeCanvas.drawText("×${activeDrag.liftedCount}", badgeCenter.x, badgeCenter.y + shift, swapBadgePaint)
+                    }
                 }
             }
         }
@@ -1505,7 +1521,25 @@ fun InteractiveSheetCanvas(
                             color = if (dragScopeMode == CanvasDragScopeMode.WHOLE_STYLE) palette.primary else palette.textPrimary,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.surfaceElevated.copy(alpha = 0.85f),
+                        modifier = Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenQuickOrderSheet()
+                        }
+                    ) {
+                        Text(
+                            text = "123序",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                         )
                     }
                 }
