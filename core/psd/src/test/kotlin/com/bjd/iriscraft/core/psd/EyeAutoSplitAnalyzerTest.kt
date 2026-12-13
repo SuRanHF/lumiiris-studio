@@ -436,6 +436,49 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(7, plan.dedupedPairGroups.size)
     }
 
+    @Test
+    fun `detects 2x2 same-color heart and plain blocks and reorders adjacent matching PC EXE`() {
+        val w = 520
+        val h = 280
+        val px = IntArray(w * h)
+        fun drawVariant(cx: Float, cy: Float, r: Float, irisArgb: Int, withHeartPupil: Boolean) {
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val dx = (x - cx) / r
+                    val dy = (y - cy) / r
+                    val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (d > 1.0f) continue
+                    var col = 0xFF1C2028.toInt()
+                    if (d < 0.86f) col = irisArgb
+                    if (d < 0.30f) col = if (withHeartPupil) 0xFFFDF2F8.toInt() else 0xFF111318.toInt()
+                    px[y * w + x] = col
+                }
+            }
+        }
+        val redIris = 0xFFC82848.toInt()
+        val blueIris = 0xFF2878C8.toInt()
+        // Row 0: Plain Red (L,R) and Plain Blue (L,R)
+        drawVariant(64f, 68f, 44f, redIris, false)
+        drawVariant(168f, 68f, 44f, redIris, false)
+        drawVariant(344f, 68f, 44f, blueIris, false)
+        drawVariant(448f, 68f, 44f, blueIris, false)
+        // Row 1: Heart Red (L,R) and Heart Blue (L,R)
+        drawVariant(64f, 198f, 44f, redIris, true)
+        drawVariant(168f, 198f, 44f, redIris, true)
+        drawVariant(344f, 198f, 44f, blueIris, true)
+        drawVariant(448f, 198f, 44f, blueIris, true)
+
+        val plan = analyzer.analyze(DecodedRaster(w, h, px))
+        assertEquals(4, plan.pairGroups.size)
+        assertEquals(4, plan.dedupedPairGroups.size)
+        assertEquals(listOf(1, 1, 2, 2), plan.pairColorFamilyIndices)
+
+        fun pairCx(p: Pair<Int, Int>) = (plan.regions[p.first].centerX + plan.regions[p.second].centerX) * 0.5f
+        assertTrue(kotlin.math.abs(pairCx(plan.pairGroups[0]) - pairCx(plan.pairGroups[1])) <= 12f)
+        assertTrue(kotlin.math.abs(pairCx(plan.pairGroups[2]) - pairCx(plan.pairGroups[3])) <= 12f)
+        assertTrue(pairCx(plan.pairGroups[2]) - pairCx(plan.pairGroups[0]) > 200f)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,

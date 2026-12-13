@@ -36,9 +36,14 @@ data class AssetReorderResult(
  */
 object AssetReorderPlanner {
 
+    /**
+     * 1:1 parity with PC `PrintLayoutEngine.DesignGroupKey`:
+     * `importGroupId` ALWAYS takes precedence over `psdGroupId` so assets imported together
+     * stay in one unified import group even when originating from PSD/split sources.
+     */
     fun designGroupKey(asset: EyeAsset): String = when {
-        !asset.psdGroupId.isNullOrBlank() -> "grp:${asset.psdGroupId}"
         !asset.importGroupId.isNullOrBlank() -> "imp:${asset.importGroupId}"
+        !asset.psdGroupId.isNullOrBlank() -> "grp:${asset.psdGroupId}"
         !asset.psdSourcePath.isNullOrBlank() -> "psd:${asset.psdSourcePath}"
         else -> "manual"
     }

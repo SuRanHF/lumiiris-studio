@@ -23,10 +23,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -95,10 +98,15 @@ internal fun WorkspaceAssetGroupSheet(
     onDeleteGroup: (String) -> Unit,
     onAutoGroupColorFamilies: () -> Unit = {},
     onClearColorFamilies: () -> Unit = {},
+    onBindColorFamily: (List<String>) -> Unit = {},
+    onUnbindColorFamily: (String) -> Unit = {},
+    onDissolveColorFamily: (String) -> Unit = {},
     onOpenQuickBatchExport: () -> Unit = {},
     onOpenQuickOrderSheet: () -> Unit = {}
 ) {
     val palette = LocalStudioPalette.current
+    var colorBindMode by remember { mutableStateOf(false) }
+    var selectedForColorBind by remember { mutableStateOf<List<String>>(emptyList()) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -231,7 +239,8 @@ internal fun WorkspaceAssetGroupSheet(
                         modifier = Modifier
                             .weight(1f)
                             .clickable {
-                                onDismiss()
+                                colorBindMode = false
+                                selectedForColorBind = emptyList()
                                 onAutoGroupColorFamilies()
                             }
                     ) {
@@ -242,7 +251,46 @@ internal fun WorkspaceAssetGroupSheet(
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("同色系自动归组", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            Text(
+                                "同色自动归组",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    if (totalAssetCount >= 2) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (colorBindMode) palette.primary else palette.primary.copy(alpha = 0.13f),
+                            modifier = Modifier.clickable {
+                                colorBindMode = !colorBindMode
+                                if (!colorBindMode) selectedForColorBind = emptyList()
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Link,
+                                    contentDescription = null,
+                                    tint = if (colorBindMode) Color.White else palette.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    if (colorBindMode) "取消绑色" else "绑同色组",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (colorBindMode) Color.White else palette.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                     if (hasColorFamilies) {
@@ -255,33 +303,49 @@ internal fun WorkspaceAssetGroupSheet(
                                 "清色组",
                                 fontSize = 11.sp,
                                 color = palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     if (totalAssetCount >= 2) {
                         Surface(
                             shape = RoundedCornerShape(11.dp),
                             color = palette.primary.copy(alpha = 0.13f),
-                            modifier = Modifier.clickable {
-                                onDismiss()
-                                onOpenQuickOrderSheet()
-                            }
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    onDismiss()
+                                    onOpenQuickOrderSheet()
+                                }
                         ) {
-                            Text(
-                                "123 调序",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.primary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "123 调序",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                     Surface(
                         shape = RoundedCornerShape(11.dp),
                         color = palette.primary.copy(alpha = 0.13f),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.2f)
                             .clickable {
                                 onDismiss()
                                 onOpenQuickBatchExport()
@@ -292,7 +356,59 @@ internal fun WorkspaceAssetGroupSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("极速批量出图 →", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.primary)
+                            Text(
+                                "极速批量出图 →",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                if (colorBindMode) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.primary.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.8.dp, palette.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "点选 2 款及以上眼珠绑定为同色组（已选 ${selectedForColorBind.size} 款）",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val canConfirm = selectedForColorBind.size >= 2
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (canConfirm) palette.primary else palette.divider,
+                                modifier = Modifier.clickable(enabled = canConfirm) {
+                                    onBindColorFamily(selectedForColorBind)
+                                    selectedForColorBind = emptyList()
+                                    colorBindMode = false
+                                }
+                            ) {
+                                Text(
+                                    text = "确认绑定",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (canConfirm) Color.White else palette.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -329,6 +445,17 @@ internal fun WorkspaceAssetGroupSheet(
                         AssetGroupCardInSheet(
                             group = group,
                             selectedAssetId = selectedAssetId,
+                            colorBindMode = colorBindMode,
+                            selectedForColorBind = selectedForColorBind.toSet(),
+                            onToggleColorBindSelect = { id ->
+                                selectedForColorBind = if (id in selectedForColorBind) {
+                                    selectedForColorBind - id
+                                } else {
+                                    selectedForColorBind + id
+                                }
+                            },
+                            onUnbindColorFamily = onUnbindColorFamily,
+                            onDissolveColorFamily = onDissolveColorFamily,
                             onSelectAsset = {
                                 onSelectAsset(it)
                                 onDismiss()
@@ -365,6 +492,11 @@ internal fun WorkspaceAssetGroupSheet(
 private fun AssetGroupCardInSheet(
     group: WorkspaceAssetGroupSummary,
     selectedAssetId: String?,
+    colorBindMode: Boolean,
+    selectedForColorBind: Set<String>,
+    onToggleColorBindSelect: (String) -> Unit,
+    onUnbindColorFamily: (String) -> Unit,
+    onDissolveColorFamily: (String) -> Unit,
     onSelectAsset: (String) -> Unit,
     onToggleAssetEnabled: (String) -> Unit,
     onAssetWeightDelta: (String, Float) -> Unit,
@@ -455,6 +587,8 @@ private fun AssetGroupCardInSheet(
 
             group.assets.forEach { asset ->
                 val isSelected = asset.id == selectedAssetId
+                val isPickedForColorBind = asset.id in selectedForColorBind
+                var colorMenuExpanded by remember(asset.id) { mutableStateOf(false) }
                 val thumbReq = remember(asset.localBitmapPath) {
                     ImageRequest.Builder(context)
                         .data(File(asset.localBitmapPath))
@@ -466,21 +600,45 @@ private fun AssetGroupCardInSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (isSelected) palette.primary.copy(alpha = 0.11f)
-                            else palette.surfaceElevated.copy(alpha = 0.52f)
+                            when {
+                                colorBindMode && isPickedForColorBind -> palette.primary.copy(alpha = 0.16f)
+                                isSelected -> palette.primary.copy(alpha = 0.11f)
+                                else -> palette.surfaceElevated.copy(alpha = 0.52f)
+                            }
+                        )
+                        .then(
+                            if (colorBindMode && isPickedForColorBind) {
+                                Modifier.border(1.dp, palette.primary, RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
                         )
                         .alpha(if (asset.enabled) 1f else 0.48f)
-                        .clickable { onSelectAsset(asset.id) }
+                        .clickable {
+                            if (colorBindMode) onToggleColorBindSelect(asset.id)
+                            else onSelectAsset(asset.id)
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (colorBindMode) {
+                        Icon(
+                            imageVector = if (isPickedForColorBind) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = if (isPickedForColorBind) "已选" else "未选",
+                            tint = if (isPickedForColorBind) palette.primary else palette.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
                             .background(palette.cardBackground)
-                            .clickable { onToggleAssetEnabled(asset.id) },
+                            .clickable {
+                                if (colorBindMode) onToggleColorBindSelect(asset.id)
+                                else onToggleAssetEnabled(asset.id)
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         AsyncImage(
@@ -506,29 +664,80 @@ private fun AssetGroupCardInSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (asset.hasColorFamily && !asset.colorFamilyHex.isNullOrBlank()) {
-                                val swatchColor = runCatching {
-                                    Color(android.graphics.Color.parseColor(asset.colorFamilyHex))
-                                }.getOrDefault(palette.primary)
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(swatchColor)
-                                )
-                            }
                             Text(
                                 text = "${asset.code} ${asset.name}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (asset.hasColorFamily) {
+                                val swatchColor = runCatching {
+                                    if (!asset.colorFamilyHex.isNullOrBlank()) {
+                                        Color(android.graphics.Color.parseColor(asset.colorFamilyHex))
+                                    } else {
+                                        palette.primary
+                                    }
+                                }.getOrDefault(palette.primary)
+                                val familyLabel = asset.colorFamilyName?.takeIf { it.isNotBlank() } ?: "同色组"
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = swatchColor.copy(alpha = 0.16f),
+                                        modifier = Modifier
+                                            .border(0.6.dp, swatchColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                            .clickable(enabled = !colorBindMode) { colorMenuExpanded = true }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(swatchColor)
+                                            )
+                                            Text(
+                                                text = familyLabel,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = colorMenuExpanded,
+                                        onDismissRequest = { colorMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("仅将此款解绑同色组") },
+                                            onClick = {
+                                                colorMenuExpanded = false
+                                                onUnbindColorFamily(asset.id)
+                                            }
+                                        )
+                                        val fid = asset.colorFamilyId
+                                        if (!fid.isNullOrBlank()) {
+                                            DropdownMenuItem(
+                                                text = { Text("拆开整个「$familyLabel」", color = Color(0xFFDC2626)) },
+                                                onClick = {
+                                                    colorMenuExpanded = false
+                                                    onDissolveColorFamily(fid)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        val famTag = if (asset.hasColorFamily && !asset.colorFamilyName.isNullOrBlank()) " · ${asset.colorFamilyName}" else ""
                         Text(
-                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}$famTag" +
+                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}" +
                                 if (!asset.enabled) " · 已暂停" else "",
                             fontSize = 10.sp,
                             color = palette.textSecondary

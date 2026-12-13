@@ -941,6 +941,9 @@ fun WorkspaceScreen(
             onDeleteGroup = viewModel::removeImportGroup,
             onAutoGroupColorFamilies = viewModel::autoGroupColorFamilies,
             onClearColorFamilies = viewModel::clearColorFamilies,
+            onBindColorFamily = { ids -> viewModel.bindAssetsAsColorFamily(ids) },
+            onUnbindColorFamily = viewModel::unbindAssetFromColorFamily,
+            onDissolveColorFamily = viewModel::dissolveColorFamily,
             onOpenQuickBatchExport = { viewModel.setShowQuickBatchExportSheet(true) },
             onOpenQuickOrderSheet = { showQuickOrderSheet = true }
         )

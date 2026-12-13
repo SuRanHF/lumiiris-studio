@@ -495,7 +495,7 @@ class WorkspaceViewModel(
     fun removeAsset(assetId: String) {
         _uiState.update { state ->
             pushUndoSnapshot(state)
-            val newAssets = state.assets.filterNot { it.id == assetId }
+            val newAssets = cleanupSingletonColorFamilies(state.assets.filterNot { it.id == assetId })
             val newSel = if (state.selectedAssetId == assetId) newAssets.firstOrNull()?.id else state.selectedAssetId
             val autoCfg = if (!state.hasManualFillStrategyOverride) {
                 state.config.copy(fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
@@ -544,11 +544,12 @@ class WorkspaceViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, statusMessage = "正在识别与解析素材...") }
             val assetDir = projectRepository.getProjectAssetDir(_uiState.value.projectId)
-            var importedCount = 0
+            val batchNewAssets = mutableListOf<EyeAsset>()
             val importedIds = mutableListOf<String>()
             val pendingSplits = mutableListOf<PendingMultiEyeSplit>()
             var lastImportedAsset: EyeAsset? = null
             val targetInitMm = defaultImportVerticalMm()
+            val existingAssetCount = _uiState.value.assets.size
             val batchGroupId = "igrp_${UUID.randomUUID().toString().take(8)}"
             val firstCleanName = resolveFileName(uris.first()).substringBeforeLast('.').take(16).ifBlank { "导入素材" }
             val batchGroupName = if (uris.size > 1) "$firstCleanName 等${uris.size}张" else firstCleanName
@@ -621,7 +622,7 @@ class WorkspaceViewModel(
                         val metrics = measureSaveBitmap(bmp, dest, trimTransparent = true)
                         bmp.recycle()
 
-                        val nextIndex = _uiState.value.assets.size + 1
+                        val nextIndex = existingAssetCount + batchNewAssets.size + 1
                         val rawAsset = EyeAsset(
                             id = id,
                             name = fileName.substringBeforeLast('.').take(18),
@@ -641,15 +642,41 @@ class WorkspaceViewModel(
                         } else {
                             EyeMetrics.applyCalibratedVerticalDiameter(rawAsset, targetInitMm)
                         }
-                        addAssetAndRelayout(newAsset)
+                        batchNewAssets.add(newAsset)
                         lastImportedAsset = newAsset
                         importedIds.add(newAsset.id)
-                        importedCount++
                     }.onFailure { err ->
                         AppRuntimeDiagnostics.logError("IMG_IMPORT", "图片导入失败: $fileName", err)
                         _uiState.update { it.copy(statusMessage = "图片导入失败: ${err.message}") }
                     }
                 }
+            }
+
+            // PC v1.3.6 parity: commit all decoded single-eye images in ONE atomic batch (1 undo snapshot, 1 relayout)
+            val importedCount = batchNewAssets.size
+            if (batchNewAssets.isNotEmpty()) {
+                _uiState.update { state ->
+                    pushUndoSnapshot(state)
+                    val newAssets = state.assets + batchNewAssets
+                    val autoCfg = if (!state.hasManualFillStrategyOverride) {
+                        state.config.copy(fillStrategy = FillStrategy.AUTO_FILL_SINGLE)
+                    } else {
+                        state.config
+                    }
+                    val selId = batchNewAssets.last().id
+                    val newPlan = printEngine.generatePlan(newAssets, autoCfg, selId)
+                    val newShowcase = showcaseEngine.generateShowcase(newAssets, autoCfg)
+                    state.copy(
+                        assets = newAssets,
+                        selectedAssetId = selId,
+                        config = autoCfg,
+                        plan = newPlan,
+                        showcasePlan = newShowcase,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                flushProjectSaveNow()
             }
 
             _uiState.update { state ->
@@ -664,13 +691,19 @@ class WorkspaceViewModel(
                         statusMessage = firstSplit.plan.summaryTitle
                     )
                 } else {
-                    val showQuickConfirm = importedIds.isNotEmpty() && lastImportedAsset != null
+                    val showQuickConfirm = importedIds.isNotEmpty() && lastImportedAsset != null && !state.importOriginalSizeByDefault
                     state.copy(
                         isBusy = false,
                         pendingQuickImportAsset = if (showQuickConfirm) lastImportedAsset else null,
                         pendingQuickImportAssetIds = if (showQuickConfirm) importedIds.toList() else emptyList(),
                         layoutPulseNonce = if (importedCount > 0) state.layoutPulseNonce + 1 else state.layoutPulseNonce,
-                        statusMessage = if (importedCount > 0) "已导入 $importedCount 个素材" else state.statusMessage
+                        statusMessage = if (importedCount > 0) {
+                            if (state.importOriginalSizeByDefault) {
+                                "已按原图 1:1 真实尺寸批量导入 $importedCount 个素材（分组：$batchGroupName）"
+                            } else {
+                                "已批量导入 $importedCount 个素材（分组：$batchGroupName）"
+                            }
+                        } else state.statusMessage
                     )
                 }
             }
@@ -1672,10 +1705,48 @@ class WorkspaceViewModel(
 
             val baseName = pending.sourceFileName.substringBeforeLast('.').take(12)
             val splitDesignPrefix = "split_${UUID.randomUUID().toString().take(8)}"
+            val sharedGroupId = pending.psdGroupId ?: splitDesignPrefix
+            val sharedImportGroupId = pending.importGroupId ?: "igrp_$splitDesignPrefix"
+            val sharedImportGroupName = pending.importGroupName ?: baseName
             val addedAssets = ArrayList<EyeAsset>(validPairs.size)
             val candByIdx = pending.candidates.associateBy { it.index }
             val targetInitMm = defaultImportVerticalMm()
             val baseSize = _uiState.value.assets.size
+
+            // 1:1 PC EXE parity: map detected same-color variant families (e.g. plain + heart) onto selected pairs
+            val pairMetaLookup = HashMap<Pair<Int, Int>, Pair<Int, String?>>()
+            val planFamIndices = pending.plan.pairColorFamilyIndices
+            val planSwatches = pending.plan.pairSwatchArgbs
+            pending.plan.pairGroups.forEachIndexed { pi, p ->
+                val fi = if (planFamIndices != null && pi < planFamIndices.size) planFamIndices[pi] else 0
+                val hex = if (planSwatches != null && pi < planSwatches.size) {
+                    val argb = planSwatches[pi]
+                    "#%02X%02X%02X".format(
+                        java.util.Locale.US,
+                        (argb ushr 16) and 0xFF,
+                        (argb ushr 8) and 0xFF,
+                        argb and 0xFF
+                    )
+                } else null
+                pairMetaLookup.putIfAbsent(p, fi to hex)
+            }
+            val selectedFamCounts = HashMap<Int, Int>()
+            for (p in validPairs) {
+                val fi = pairMetaLookup[p]?.first ?: 0
+                if (fi > 0) selectedFamCounts[fi] = (selectedFamCounts[fi] ?: 0) + 1
+            }
+            val activeFamOrder = LinkedHashMap<Int, Triple<String, String, String>>()
+            var nextFamNum = nextAvailableColorFamilyNumber(_uiState.value.assets)
+            for (p in validPairs) {
+                val meta = pairMetaLookup[p] ?: continue
+                if (meta.first > 0 && (selectedFamCounts[meta.first] ?: 0) >= 2 && meta.first !in activeFamOrder) {
+                    activeFamOrder[meta.first] = Triple(
+                        "cf_${splitDesignPrefix}_${meta.first}",
+                        "色组 ${nextFamNum++}",
+                        meta.second ?: "#2563EB"
+                    )
+                }
+            }
 
             validPairs.forEachIndexed { seq, (lIdx, rIdx) ->
                 val leftCand = candByIdx[lIdx] ?: return@forEachIndexed
@@ -1688,7 +1759,8 @@ class WorkspaceViewModel(
                 )
                 val nextIdx = baseSize + addedAssets.size + 1
                 val pairLabel = if (validPairs.size > 1) "${baseName}·第${seq + 1}对" else "${baseName}·对眼"
-                val asset = WorkspaceAssetFactory.createPairedSplitAsset(
+                val famTriple = pairMetaLookup[lIdx to rIdx]?.first?.let { activeFamOrder[it] }
+                val rawPairAsset = WorkspaceAssetFactory.createPairedSplitAsset(
                     name = pairLabel,
                     code = "#%02d".format(nextIdx),
                     sourceType = pending.sourceType,
@@ -1696,18 +1768,26 @@ class WorkspaceViewModel(
                     rightBitmapPath = rightCand.cropFile.absolutePath,
                     psdSourcePath = pending.psdSourcePath,
                     psdLayers = pending.psdLayers,
-                    psdGroupId = pending.psdGroupId ?: "${splitDesignPrefix}_pair_$seq",
+                    psdGroupId = sharedGroupId,
                     widthPx = pairMetrics?.widthPx ?: leftCand.widthPx,
                     heightPx = pairMetrics?.heightPx ?: leftCand.heightPx,
                     verticalContentRatio = pairMetrics?.verticalContentRatio ?: leftCand.verticalContentRatio,
                     targetVerticalMm = targetInitMm,
                     sourceDpi = pending.sourceDpi,
-                    importGroupId = pending.importGroupId ?: "igrp_$splitDesignPrefix",
-                    importGroupName = pending.importGroupName ?: baseName
+                    importGroupId = sharedImportGroupId,
+                    importGroupName = sharedImportGroupName
                 )
+                val asset = if (famTriple != null) {
+                    rawPairAsset.copy(
+                        colorFamilyId = famTriple.first,
+                        colorFamilyName = famTriple.second,
+                        colorFamilyHex = famTriple.third
+                    )
+                } else rawPairAsset
                 addedAssets.add(asset)
             }
 
+            val famSummary = if (activeFamOrder.isNotEmpty()) "（已自动绑定 ${activeFamOrder.size} 组同色小组）" else ""
             _uiState.update { state ->
                 pushUndoSnapshot(state)
                 val newAssets = state.assets + addedAssets
@@ -1728,7 +1808,7 @@ class WorkspaceViewModel(
                     newPlan = newPlan,
                     newCfg = newCfg,
                     newlyAddedAssets = addedAssets,
-                    statusMsg = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）"
+                    statusMsg = "已按两两成对提取 ${validPairs.size} 对眼珠并铺满整页（共 ${newPlan.statistics.totalActiveItems} 颗）$famSummary"
                 )
             }
             flushProjectSaveNow()
@@ -2520,7 +2600,7 @@ class WorkspaceViewModel(
             val removed = state.assets.filter { it.effectiveImportGroupId == groupId }
             if (removed.isEmpty()) return@update state
             val gName = removed.first().effectiveImportGroupName
-            val remaining = state.assets.filterNot { it.effectiveImportGroupId == groupId }
+            val remaining = cleanupSingletonColorFamilies(state.assets.filterNot { it.effectiveImportGroupId == groupId })
             val newSel = if (state.selectedAssetId in removed.map { it.id }) remaining.firstOrNull()?.id else state.selectedAssetId
             val newFilter = if (state.selectedImportGroupId == groupId) null else state.selectedImportGroupId
             val newPlan = printEngine.generatePlan(remaining, state.config, newSel)
@@ -2700,6 +2780,121 @@ class WorkspaceViewModel(
             }
             flushProjectSaveNow()
         }
+    }
+
+    private fun nextAvailableColorFamilyNumber(assets: List<EyeAsset>): Int {
+        val used = HashSet<Int>()
+        for (a in assets) {
+            val name = a.colorFamilyName?.trim() ?: continue
+            if (name.startsWith("色组")) {
+                name.removePrefix("色组").trim().toIntOrNull()?.takeIf { it > 0 }?.let { used.add(it) }
+            }
+        }
+        var next = 1
+        while (next in used) next++
+        return next
+    }
+
+    private fun cleanupSingletonColorFamilies(list: List<EyeAsset>): List<EyeAsset> {
+        val counts = HashMap<String, Int>()
+        for (a in list) {
+            val fid = a.colorFamilyId?.takeIf { it.isNotBlank() } ?: continue
+            counts[fid] = (counts[fid] ?: 0) + 1
+        }
+        return list.map { a ->
+            val fid = a.colorFamilyId?.takeIf { it.isNotBlank() }
+            if (fid != null && (counts[fid] ?: 0) < 2) {
+                a.copy(colorFamilyId = null, colorFamilyName = null, colorFamilyHex = null)
+            } else a
+        }
+    }
+
+    fun bindAssetsAsColorFamily(assetIds: List<String>, customName: String? = null) {
+        val idSet = assetIds.filter { it.isNotBlank() }.toHashSet()
+        if (idSet.size < 2) {
+            _uiState.update { it.copy(statusMessage = "请至少勾选 2 款眼珠以绑定为同色小组") }
+            return
+        }
+        viewModelScope.launch {
+            val state = _uiState.value
+            val members = state.assets.filter { it.id in idSet }
+            if (members.size < 2) return@launch
+            val famId = "cf_${UUID.randomUUID().toString().replace("-", "").take(9)}"
+            val label = customName?.trim()?.takeIf { it.isNotEmpty() }?.take(16)
+                ?: "色组 ${nextAvailableColorFamilyNumber(state.assets)}"
+            val swatchHex = members.firstNotNullOfOrNull { it.colorFamilyHex?.takeIf { h -> h.isNotBlank() } }
+                ?: withContext(Dispatchers.IO) {
+                    EyeColorFamilyMatcher.extractFromBitmapFile(members.first().localBitmapPath)?.swatchHex
+                }
+                ?: "#2563EB"
+            _uiState.update { st ->
+                pushUndoSnapshot(st)
+                val updated = cleanupSingletonColorFamilies(
+                    st.assets.map { a ->
+                        if (a.id in idSet) {
+                            a.copy(colorFamilyId = famId, colorFamilyName = label, colorFamilyHex = swatchHex)
+                        } else a
+                    }
+                )
+                val newPlan = printEngine.generatePlan(updated, st.config, st.selectedAssetId)
+                st.copy(
+                    assets = updated,
+                    plan = newPlan,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    layoutPulseNonce = st.layoutPulseNonce + 1,
+                    statusMessage = "已将 ${members.size} 款眼珠绑定为「$label」，同色分块避让时将紧挨排布"
+                )
+            }
+            flushProjectSaveNow()
+        }
+    }
+
+    fun unbindAssetFromColorFamily(assetId: String) {
+        val target = _uiState.value.assets.firstOrNull { it.id == assetId } ?: return
+        if (!target.hasColorFamily) return
+        _uiState.update { st ->
+            pushUndoSnapshot(st)
+            val updated = cleanupSingletonColorFamilies(
+                st.assets.map { a ->
+                    if (a.id == assetId) {
+                        a.copy(colorFamilyId = null, colorFamilyName = null, colorFamilyHex = null)
+                    } else a
+                }
+            )
+            val newPlan = printEngine.generatePlan(updated, st.config, st.selectedAssetId)
+            st.copy(
+                assets = updated,
+                plan = newPlan,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已将「${target.name}」从同色小组解绑"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun dissolveColorFamily(colorFamilyId: String) {
+        if (colorFamilyId.isBlank()) return
+        val match = _uiState.value.assets.firstOrNull { it.colorFamilyId == colorFamilyId } ?: return
+        val famName = match.colorFamilyName ?: "同色小组"
+        _uiState.update { st ->
+            pushUndoSnapshot(st)
+            val updated = st.assets.map { a ->
+                if (a.colorFamilyId == colorFamilyId) {
+                    a.copy(colorFamilyId = null, colorFamilyName = null, colorFamilyHex = null)
+                } else a
+            }
+            val newPlan = printEngine.generatePlan(updated, st.config, st.selectedAssetId)
+            st.copy(
+                assets = updated,
+                plan = newPlan,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已拆开「$famName」"
+            )
+        }
+        flushProjectSaveNow()
     }
 
     fun clearColorFamilies() {

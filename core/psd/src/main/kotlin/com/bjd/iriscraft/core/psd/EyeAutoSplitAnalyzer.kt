@@ -1,5 +1,7 @@
 package com.bjd.iriscraft.core.psd
 
+import com.bjd.iriscraft.core.model.OuterIrisColorCore
+import com.bjd.iriscraft.core.model.OuterIrisFingerprint
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -44,7 +46,9 @@ data class EyeAutoSplitPlan(
     val pairGroups: List<Pair<Int, Int>> = emptyList(),
     val dedupedPairGroups: List<Pair<Int, Int>> = emptyList(),
     val summaryTitle: String,
-    val summaryDetail: String
+    val summaryDetail: String,
+    val pairColorFamilyIndices: List<Int>? = null,
+    val pairSwatchArgbs: List<Int>? = null
 )
 
 /**
@@ -170,7 +174,18 @@ class EyeAutoSplitAnalyzer {
 
         // Compute normalized visual fingerprints on original high-res raster for similarity matching
         val fingerprints = regions.map { buildFingerprint(raster, it, usesAlphaMask, bgR, bgG, bgB) }
-        return buildSplitPlan(srcW, srcH, regions, fingerprints)
+        val outerFps = regions.map {
+            OuterIrisColorCore.extractFromArgb(
+                raster.argbPixels,
+                raster.width,
+                raster.height,
+                it.boundsLeft,
+                it.boundsTop,
+                it.boundsRight,
+                it.boundsBottom
+            )
+        }
+        return buildSplitPlan(srcW, srcH, regions, fingerprints, outerFps)
     }
 
     private fun pickBetterSplitPass(base: SplitPassResult, tighter: SplitPassResult): SplitPassResult {
@@ -253,7 +268,10 @@ class EyeAutoSplitAnalyzer {
             )
             buildFingerprint(raster, reg, hasAlpha, bgR, bgG, bgB)
         }
-        return buildSplitPlan(rasters[0].width, rasters[0].height, regions, fps)
+        val outerFps = rasters.map { raster ->
+            OuterIrisColorCore.extractFromArgb(raster.argbPixels, raster.width, raster.height, 0, 0, raster.width, raster.height)
+        }
+        return buildSplitPlan(rasters[0].width, rasters[0].height, regions, fps, outerFps)
     }
 
     private fun buildForegroundMask(
@@ -1203,7 +1221,8 @@ class EyeAutoSplitAnalyzer {
         srcW: Int,
         srcH: Int,
         regions: List<DetectedEyeRegion>,
-        fps: List<RegionFingerprint>
+        fps: List<RegionFingerprint>,
+        outerFps: List<OuterIrisFingerprint>
     ): EyeAutoSplitPlan {
         val all = regions.indices.toList()
         return when (regions.size) {
@@ -1267,6 +1286,12 @@ class EyeAutoSplitAnalyzer {
                     val rec1 = if (isSameEyeDesign(fps, 0, 1)) listOf(0) else listOf(0, 1)
                     val rec2 = if (isSameEyeDesign(fps, 2, 3)) listOf(2) else listOf(2, 3)
                     val rec = greedyDeduplicate(rec1 + rec2, fps)
+                    val cf = analyzeAndGroupPairColorFamilies(regions, outerFps, pairs, pairs)
+                    val detail = if (cf.familyCount > 0) {
+                        "检测到同色双款对眼（如无爱心/有爱心），已自动绑定为同色小组，在「同色分块避让」时将紧挨排在一起。"
+                    } else {
+                        "已按行分组绑定为第 1 对（#1+#2）与第 2 对（#3+#4），两两成对并默认铺满整页。"
+                    }
                     EyeAutoSplitPlan(
                         sourceWidth = srcW,
                         sourceHeight = srcH,
@@ -1275,10 +1300,12 @@ class EyeAutoSplitAnalyzer {
                         recommendedIndices = rec,
                         pairRepresentativeIndices = listOf(0, 1),
                         allIndices = all,
-                        pairGroups = pairs,
-                        dedupedPairGroups = pairs,
+                        pairGroups = cf.orderedPairs,
+                        dedupedPairGroups = cf.orderedDeduped,
                         summaryTitle = "检测到 2 对（4 颗）眼珠 · 已自动两两成对",
-                        summaryDetail = "已按行分组绑定为第 1 对（#1+#2）与第 2 对（#3+#4），两两成对并默认铺满整页。"
+                        summaryDetail = detail,
+                        pairColorFamilyIndices = if (cf.familyCount > 0) cf.pairColorFamilyIndices else null,
+                        pairSwatchArgbs = cf.pairSwatchArgbs
                     )
                 }
             }
@@ -1286,12 +1313,36 @@ class EyeAutoSplitAnalyzer {
                 val rec = greedyDeduplicate(all, fps)
                 val pairs = buildSmartPairs(regions, fps)
                 val dedupedPairs = ArrayList<Pair<Int, Int>>()
+                val isCatalogSheet = pairs.size >= 3
                 for (p in pairs) {
-                    if (dedupedPairs.none { existing -> isSamePairDesign(fps, existing, p) }) {
+                    val isDup = if (isCatalogSheet) {
+                        dedupedPairs.any { existing -> isNearIdenticalCatalogPair(fps, existing, p) }
+                    } else {
+                        dedupedPairs.any { existing -> isSamePairDesign(fps, existing, p) }
+                    }
+                    if (!isDup) {
                         dedupedPairs.add(p)
                     }
                 }
-                val duplicateCount = (pairs.size - dedupedPairs.size).coerceAtLeast(0)
+                // Guard against subpixel rounding dropping a single item inside a uniform multi-row grid (PC parity)
+                val guardedDeduped = if (isCatalogSheet && dedupedPairs.size < pairs.size) {
+                    val rawRowCounts = pairs.groupBy { regions[it.first].rowIndex }.mapValues { it.value.size }
+                    val vals = rawRowCounts.values.toList()
+                    if (vals.size >= 3 && vals.all { it >= 2 && it == vals[0] }) {
+                        val dedupSet = dedupedPairs.toHashSet()
+                        val keptPerRow = rawRowCounts.keys.map { rIdx ->
+                            pairs.count { regions[it.first].rowIndex == rIdx && it in dedupSet }
+                        }
+                        if (keptPerRow.any { it in 2 until vals[0] }) pairs.toList() else dedupedPairs
+                    } else {
+                        dedupedPairs
+                    }
+                } else {
+                    dedupedPairs
+                }
+
+                val cf = analyzeAndGroupPairColorFamilies(regions, outerFps, pairs, guardedDeduped)
+                val duplicateCount = (cf.orderedPairs.size - cf.orderedDeduped.size).coerceAtLeast(0)
                 EyeAutoSplitPlan(
                     sourceWidth = srcW,
                     sourceHeight = srcH,
@@ -1300,27 +1351,174 @@ class EyeAutoSplitAnalyzer {
                     recommendedIndices = rec,
                     pairRepresentativeIndices = if (regions.size >= 2) listOf(0, 1) else rec,
                     allIndices = all,
-                    pairGroups = pairs,
-                    dedupedPairGroups = dedupedPairs,
+                    pairGroups = cf.orderedPairs,
+                    dedupedPairGroups = cf.orderedDeduped,
                     summaryTitle = when {
-                        pairs.isNotEmpty() && duplicateCount > 0 ->
-                            "共识别 ${pairs.size} 对（${regions.size} 颗）· 已自动去重为 ${dedupedPairs.size} 对"
-                        pairs.isNotEmpty() ->
-                            "共识别 ${pairs.size} 对不同色眼珠（${regions.size} 颗）"
+                        cf.orderedPairs.isNotEmpty() && duplicateCount > 0 ->
+                            "共识别 ${cf.orderedPairs.size} 对（${regions.size} 颗）· 已自动去重为 ${cf.orderedDeduped.size} 对"
+                        cf.orderedPairs.isNotEmpty() ->
+                            "共识别 ${cf.orderedPairs.size} 对不同色眼珠（${regions.size} 颗）"
                         else ->
                             "检测到 ${regions.size} 颗独立眼珠"
                     },
                     summaryDetail = when {
-                        dedupedPairs.isNotEmpty() && duplicateCount > 0 ->
-                            "已自动跳过 $duplicateCount 组完全相同的重复对，保留 ${dedupedPairs.size} 对不同款式/配色默认勾选，确认后统一选尺寸排版。"
-                        dedupedPairs.isNotEmpty() ->
-                            "已全部识别为 ${dedupedPairs.size} 对左右成对素材，默认全选，确认后统一选尺寸按原方式铺满整页。"
+                        cf.orderedDeduped.isNotEmpty() && cf.familyCount > 0 ->
+                            "检测到 ${cf.familyCount} 组同色双款/多款（共 ${cf.orderedDeduped.size} 对），已自动按同色相邻排序并绑定同色小组。"
+                        cf.orderedDeduped.isNotEmpty() && duplicateCount > 0 ->
+                            "已自动跳过 $duplicateCount 组完全相同的重复对，保留 ${cf.orderedDeduped.size} 对不同款式/配色默认勾选，确认后统一选尺寸排版。"
+                        cf.orderedDeduped.isNotEmpty() ->
+                            "已全部识别为 ${cf.orderedDeduped.size} 对左右成对素材，默认全选，确认后统一选尺寸按原方式铺满整页。"
                         else ->
                             "已按视觉特征智能去重为 ${rec.size} 款独立眼珠，也可全部拆开导入。"
-                    }
+                    },
+                    pairColorFamilyIndices = if (cf.familyCount > 0) cf.pairColorFamilyIndices else null,
+                    pairSwatchArgbs = cf.pairSwatchArgbs
                 )
             }
         }
+    }
+
+    private data class PairColorFamilyGroupingResult(
+        val orderedPairs: List<Pair<Int, Int>>,
+        val orderedDeduped: List<Pair<Int, Int>>,
+        val pairColorFamilyIndices: List<Int>,
+        val pairSwatchArgbs: List<Int>,
+        val familyCount: Int
+    )
+
+    private fun isNearIdenticalCatalogPair(
+        fps: List<RegionFingerprint>,
+        a: Pair<Int, Int>,
+        b: Pair<Int, Int>
+    ): Boolean {
+        fun exactEye(idxA: Int, idxB: Int): Boolean {
+            val fa = fps[idxA]
+            val fb = fps[idxB]
+            val rgbDiff = abs(fa.meanR - fb.meanR) + abs(fa.meanG - fb.meanG) + abs(fa.meanB - fb.meanB)
+            if (rgbDiff >= 5) return false
+            val sc = computeMatchScore(fa, fb, mirrorB = false)
+            return sc.meanSim >= 0.985f && sc.strongDiffFraction == 0f
+        }
+        return exactEye(a.first, b.first) && exactEye(a.second, b.second)
+    }
+
+    /**
+     * 1:1 port of PC `PsdAnalyzers.AnalyzeAndGroupPairColorFamilies`:
+     * Detects vertically stacked or horizontally adjacent same-color variants (e.g. plain + heart pupil),
+     * reorders same-color pairs adjacent to one another, and emits 1-based color family indices & swatches.
+     */
+    private fun analyzeAndGroupPairColorFamilies(
+        regions: List<DetectedEyeRegion>,
+        outerFps: List<OuterIrisFingerprint>,
+        pairs: List<Pair<Int, Int>>,
+        deduped: List<Pair<Int, Int>>
+    ): PairColorFamilyGroupingResult {
+        if (pairs.isEmpty()) {
+            return PairColorFamilyGroupingResult(pairs, deduped, emptyList(), emptyList(), 0)
+        }
+        val defaultSwatches = pairs.map { outerFps[it.first].swatchArgb }
+        if (deduped.size < 2 || deduped.size > 60) {
+            return PairColorFamilyGroupingResult(pairs, deduped, List(pairs.size) { 0 }, defaultSwatches, 0)
+        }
+
+        val m = deduped.size
+        val parent = IntArray(m) { it }
+        fun find(x0: Int): Int {
+            var x = x0
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            }
+            return x
+        }
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) {
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+
+        fun pairCenterX(p: Pair<Int, Int>): Float = (regions[p.first].centerX + regions[p.second].centerX) * 0.5f
+        fun pairWidth(p: Pair<Int, Int>): Float = max(
+            1f,
+            (max(regions[p.first].boundsRight, regions[p.second].boundsRight) -
+                min(regions[p.first].boundsLeft, regions[p.second].boundsLeft)).toFloat()
+        )
+        fun pairRow(p: Pair<Int, Int>): Int = regions[p.first].rowIndex
+
+        val avgPairW = deduped.map { pairWidth(it) }.average().toFloat()
+        val requireDistinctInner = m > 40
+        var verticalMatched = 0
+
+        // Pass 1: Vertically aligned same-color variants in consecutive rows (e.g. 2x2 plain+heart blocks)
+        for (i in 0 until m) {
+            val rowA = pairRow(deduped[i])
+            val cxA = pairCenterX(deduped[i])
+            val fpA = outerFps[deduped[i].first]
+            var bestJ = -1
+            var bestDist = Float.MAX_VALUE
+            for (j in i + 1 until m) {
+                if (pairRow(deduped[j]) != rowA + 1) continue
+                val cxB = pairCenterX(deduped[j])
+                if (abs(cxA - cxB) > avgPairW * 0.34f) continue
+                val fpB = outerFps[deduped[j].first]
+                if (!OuterIrisColorCore.isSameColorVariant(fpA, fpB, requireDistinctInner)) continue
+                val cmp = OuterIrisColorCore.compare(fpA, fpB)
+                if (cmp.meanRgbDistance < bestDist) {
+                    bestDist = cmp.meanRgbDistance
+                    bestJ = j
+                }
+            }
+            if (bestJ >= 0) {
+                union(i, bestJ)
+                verticalMatched++
+            }
+        }
+
+        // Pass 2: Horizontally adjacent same-color variants in the same row when no vertical blocks were detected
+        if (verticalMatched == 0 && m <= 40) {
+            for (i in 0 until m - 1) {
+                if (pairRow(deduped[i]) != pairRow(deduped[i + 1])) continue
+                val fpA = outerFps[deduped[i].first]
+                val fpB = outerFps[deduped[i + 1].first]
+                if (OuterIrisColorCore.isSameColorVariant(fpA, fpB, requireDistinctInner = true)) {
+                    union(i, i + 1)
+                }
+            }
+        }
+
+        val clusters = LinkedHashMap<Int, MutableList<Int>>()
+        for (i in 0 until m) {
+            clusters.getOrPut(find(i)) { mutableListOf() }.add(i)
+        }
+        val multiRoots = clusters.filterValues { it.size >= 2 }.keys
+        if (multiRoots.isEmpty()) {
+            return PairColorFamilyGroupingResult(pairs, deduped, List(pairs.size) { 0 }, defaultSwatches, 0)
+        }
+
+        var nextFam = 1
+        val orderedDeduped = ArrayList<Pair<Int, Int>>(m)
+        val dedupFamilyIdx = HashMap<Pair<Int, Int>, Int>()
+        for ((_, memberIndices) in clusters.entries.sortedBy { it.value.first() }) {
+            val famIdx = if (memberIndices.size >= 2) nextFam++ else 0
+            for (idx in memberIndices) {
+                val p = deduped[idx]
+                orderedDeduped.add(p)
+                dedupFamilyIdx[p] = famIdx
+            }
+        }
+
+        val dedupSet = orderedDeduped.toHashSet()
+        val orderedPairs = ArrayList<Pair<Int, Int>>(pairs.size)
+        orderedPairs.addAll(orderedDeduped)
+        for (p in pairs) {
+            if (p !in dedupSet) orderedPairs.add(p)
+        }
+
+        val famIndices = orderedPairs.map { dedupFamilyIdx[it] ?: 0 }
+        val swatches = orderedPairs.map { outerFps[it.first].swatchArgb }
+        return PairColorFamilyGroupingResult(orderedPairs, orderedDeduped, famIndices, swatches, nextFam - 1)
     }
 
     /**

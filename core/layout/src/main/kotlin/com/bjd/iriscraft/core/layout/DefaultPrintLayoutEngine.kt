@@ -434,7 +434,8 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         maxY: Float,
         usableW: Float,
         usableH: Float,
-        labelExtraH: Float
+        labelExtraH: Float,
+        forceSingleDesignFamily: Boolean = false
     ): MutableList<PlacedEyeItem> {
         val effHGap = config.effectiveGapMm(config.horizontalGapMm)
         val effVGap = config.effectiveGapMm(config.verticalGapMm)
@@ -455,7 +456,9 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
 
         // Group assets by underlying eye design so different eye styles never mix together!
-        val designGroups: List<List<EyeAsset>> = run {
+        val designGroups: List<List<EyeAsset>> = if (forceSingleDesignFamily) {
+            listOf(assets)
+        } else {
             val byKey = LinkedHashMap<String, MutableList<EyeAsset>>()
             for (a in assets) {
                 byKey.getOrPut(designGroupKey(a)) { mutableListOf() }.add(a)
@@ -523,12 +526,105 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         // Single design family (1+ colorways): use whole printable height edge-to-edge
         val n = assets.size
         val isInterleaved = n > 1 && config.multiColorOrderMode == MultiColorOrderMode.INTERLEAVED
-        val weights = assets.map { it.effectiveLayoutWeight }
+        val (colorClusters, hasMultiMemberFamily) = if (!isInterleaved && n > 1) {
+            buildAssetColorFamilyClusters(assets)
+        } else {
+            assets.map { listOf(it) } to false
+        }
+        val orderedAssets = if (hasMultiMemberFamily) colorClusters.flatten() else assets
+        val weights = orderedAssets.map { it.effectiveLayoutWeight }
         val hasCustomWeights = weights.any { abs(it - weights[0]) > 0.01f }
         val minColAisleExtraMm = 2.2f
         val desiredColAisleExtraMm = maxOf(5.0f, effHGap * 2.0f)
         val rawSlackW = usableW - compactGeom.evenSpanW
-        val wouldUseColBlocks = !isInterleaved && n > 1 && !compactGeom.isHoneycomb &&
+
+        // PC v1.3.6 parity: Color-family column-block clustering in GRID mode
+        // Keeps styles of the SAME color tightly adjacent while adding vertical aisles ONLY between DIFFERENT color groups.
+        if (!hasCustomWeights && !compactGeom.isHoneycomb && !isInterleaved && hasMultiMemberFamily &&
+            colorClusters.size > 1 && compactGeom.cols >= colorClusters.size && (compactGeom.cols % colorClusters.size == 0)
+        ) {
+            val colsPerCluster = compactGeom.cols / colorClusters.size
+            if (colorClusters.all { cl -> cl.size <= colsPerCluster && colsPerCluster % cl.size == 0 } &&
+                rawSlackW >= (colorClusters.size - 1) * minColAisleExtraMm
+            ) {
+                val extraColGap = if (config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS) {
+                    rawSlackW / (colorClusters.size - 1).toFloat()
+                } else {
+                    minOf(desiredColAisleExtraMm, rawSlackW / (colorClusters.size - 1).toFloat())
+                }
+                val compactStepX = compactGeom.unitW + effHGap
+                val blockTotalW = compactGeom.evenSpanW + (colorClusters.size - 1) * extraColGap
+                val startX = when (config.marginAlignment) {
+                    MarginAlignmentMode.ANCHOR_TOP_LEFT, MarginAlignmentMode.DISTRIBUTE_TO_MARGINS -> minX
+                    else -> minX + max(0f, (usableW - blockTotalW) * 0.5f)
+                }
+                val rows = (1 + ((usableH - compactGeom.rowSpanH + 0.01f) / compactGeom.rowStepY).toInt().coerceAtLeast(0))
+                    .coerceAtLeast(1)
+                val distributeY = config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS && rows >= 2
+                val stepY = if (distributeY) {
+                    max(compactGeom.rowStepY, (usableH - compactGeom.rowSpanH) / (rows - 1).toFloat())
+                } else compactGeom.rowStepY
+                var serial = 1
+                for (r in 0 until rows) {
+                    val y = minY + r * stepY
+                    var x = startX
+                    for (c in 0 until compactGeom.cols) {
+                        val clIdx = (c / colsPerCluster).coerceIn(0, colorClusters.lastIndex)
+                        if (c > 0 && clIdx != ((c - 1) / colsPerCluster)) {
+                            x += extraColGap
+                        }
+                        val cl = colorClusters[clIdx]
+                        val inClCol = c % colsPerCluster
+                        val colsPerStyle = max(1, colsPerCluster / cl.size)
+                        val asset = cl[(inClCol / colsPerStyle).coerceIn(0, cl.lastIndex)]
+                        addUnitItems(items, asset, 0, x, y, printedW, printedH, config, serial++)
+                        x += compactStepX
+                    }
+                }
+                finalizePageAlignment(items, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
+                return items
+            }
+        }
+
+        // PC v1.3.6 parity: Color-family row-block grouping (GRID & HONEYCOMB)
+        // Binds same-color styles tightly in consecutive rows/slots as one color subgroup,
+        // and concentrates available vertical breathing room between DIFFERENT color subgroups.
+        if (!isInterleaved && hasMultiMemberFamily && colorClusters.size >= 2) {
+            val rowGeom = computeGridGeometry(printedW, printedH, config, minX, usableW, labelExtraH, allowDistributeX = true)
+            val totalRows = (1 + ((usableH - rowGeom.rowSpanH + 0.01f) / rowGeom.rowStepY).toInt().coerceAtLeast(0))
+                .coerceAtLeast(1)
+            if (rowGeom.cols > 0 && totalRows >= colorClusters.size) {
+                val clusterWeights = colorClusters.map { cl -> cl.sumOf { it.effectiveLayoutWeight.toDouble() }.toFloat() }
+                val clusterRowSpans = allocateWeightedCounts(totalRows, clusterWeights)
+                val minClRows = clusterRowSpans.minOrNull() ?: 0
+                val maxClRows = clusterRowSpans.maxOrNull() ?: 0
+                val everyClusterFits = colorClusters.indices.all { ci ->
+                    clusterRowSpans[ci] * rowGeom.cols >= colorClusters[ci].size
+                }
+                val balancedEnough = hasCustomWeights || minClRows >= 2 || maxClRows == minClRows
+                if (everyClusterFits && balancedEnough) {
+                    val rowItems = buildClusterRowGroupedItems(
+                        clusters = colorClusters,
+                        geom = rowGeom,
+                        clusterRowSpans = clusterRowSpans,
+                        printedW = printedW,
+                        printedH = printedH,
+                        effVGap = effVGap,
+                        config = config,
+                        minX = minX,
+                        maxX = maxX,
+                        minY = minY,
+                        maxY = maxY,
+                        usableH = usableH,
+                        labelExtraH = labelExtraH
+                    )
+                    items.addAll(rowItems)
+                    return items
+                }
+            }
+        }
+
+        val wouldUseColBlocks = !isInterleaved && !hasMultiMemberFamily && n > 1 && !compactGeom.isHoneycomb &&
             compactGeom.cols >= n &&
             (!hasCustomWeights && compactGeom.cols % n == 0) &&
             (rawSlackW >= (n - 1) * minColAisleExtraMm)
@@ -567,7 +663,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
 
         fillDesignBandRows(
             target = items,
-            groupAssets = assets,
+            groupAssets = orderedAssets,
             rows = rows,
             startY = minY,
             cols = geom.cols,
@@ -781,11 +877,19 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         for (spec in specs) {
             groupsByKey.getOrPut(designGroupKey(spec.first.first)) { mutableListOf() }.add(spec)
         }
-        val groupEntries = groupsByKey.values.map { rawGrp ->
-            if (config.multiColorOrderMode == MultiColorOrderMode.GROUPED_BLOCKS) {
+        val isGroupedBlocks = config.multiColorOrderMode != MultiColorOrderMode.INTERLEAVED
+        var rawGroupEntries: List<List<Pair<Triple<EyeAsset, Float, Float>, Float>>> = groupsByKey.values.toList()
+        // PC v1.3.6 parity: merge separate same-diameter import groups linked by a shared ColorFamilyId in TOP_BOTTOM GROUPED_BLOCKS
+        if (isGroupedBlocks && config.groupSplitDirection == GroupSplitDirection.TOP_BOTTOM && rawGroupEntries.size > 1) {
+            rawGroupEntries = mergeGroupsLinkedByColorFamily(rawGroupEntries)
+        }
+        val groupEntries = rawGroupEntries.map { rawGrp ->
+            if (isGroupedBlocks) {
                 orderGroupSpecsByColorFamily(rawGrp)
             } else rawGrp
         }
+        val mergedOrderedSpecs = groupEntries.flatten()
+        val mergedOrderedAssets = mergedOrderedSpecs.map { it.first.first }
         val gCount = groupEntries.size
 
         // PC v1.3.6 LEFT_RIGHT horizontal multi-group split (e.g. 7mm + 8mm side-by-side)
@@ -822,9 +926,9 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             labelExtraH = labelExtraH
         )
 
-        if (uniformSize && (canFitCorridorBandsOnSinglePage || (gCount == 1 && specs.size <= singlePageSlots))) {
+        if (uniformSize && (canFitCorridorBandsOnSinglePage || (gCount == 1 && mergedOrderedSpecs.size <= singlePageSlots))) {
             val items = layoutUniformSheet(
-                assets = assets,
+                assets = mergedOrderedAssets,
                 printedW = firstW,
                 printedH = firstH,
                 config = config,
@@ -834,7 +938,8 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 maxY = maxY,
                 usableW = usableW,
                 usableH = usableH,
-                labelExtraH = labelExtraH
+                labelExtraH = labelExtraH,
+                forceSingleDesignFamily = (gCount == 1)
             )
             val page = LayoutPage(0, paperW, paperH, items)
             return LayoutPlan(
@@ -942,7 +1047,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         }
 
         return layoutMultiAssetGridPages(
-            specs = specs,
+            specs = mergedOrderedSpecs,
             config = config,
             minX = minX,
             minY = minY,
@@ -1124,14 +1229,15 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         val effVGap = config.effectiveGapMm(config.verticalGapMm)
         val effPairGap = config.effectiveGapMm(config.pairInnerGapMm)
         val isPair = config.unitMode == LayoutUnitMode.PAIR
-        val queue = mutableListOf<UnitSpec>()
+        val perAsset = ArrayList<List<UnitSpec>>()
         for (asset in assets) {
             val count = asset.desiredCount.coerceAtLeast(0)
             if (count == 0) continue
             val fp = computePrintedFootprint(asset, config, scale)
             val uw = if (isPair) fp.outerW * 2f + effPairGap else fp.outerW
+            val list = ArrayList<UnitSpec>(count)
             for (i in 1..count) {
-                queue += UnitSpec(
+                list += UnitSpec(
                     asset = asset,
                     printedW = fp.outerW,
                     printedH = fp.outerH,
@@ -1139,6 +1245,42 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                     unitH = fp.outerH,
                     serialLabel = "${asset.code.ifBlank { asset.name }} #$i"
                 )
+            }
+            perAsset.add(list)
+        }
+
+        // PC v1.3.6 parity: aggregate same-color variants of the same diameter together in GROUPED_BLOCKS MIXED_BATCH
+        val isGroupedMixed = config.multiColorOrderMode != MultiColorOrderMode.INTERLEAVED
+        val queue = mutableListOf<UnitSpec>()
+        if (!isGroupedMixed && perAsset.size > 1) {
+            val maxCnt = perAsset.maxOf { it.size }
+            for (c in 0 until maxCnt) {
+                for (list in perAsset) {
+                    if (c < list.size) queue += list[c]
+                }
+            }
+        } else if (isGroupedMixed) {
+            val famToGroup = LinkedHashMap<String, MutableList<UnitSpec>>()
+            val mixedGroups = ArrayList<MutableList<UnitSpec>>()
+            for (list in perAsset) {
+                val a0 = list.first().asset
+                val fid = a0.colorFamilyId?.takeIf { it.isNotBlank() }
+                if (fid != null) {
+                    val scopedKey = "$fid@${String.format(Locale.US, "%.1f", round(a0.nominalDiameterMm * 10f) / 10f)}"
+                    val merged = famToGroup.getOrPut(scopedKey) {
+                        mutableListOf<UnitSpec>().also { mixedGroups.add(it) }
+                    }
+                    merged.addAll(list)
+                } else {
+                    mixedGroups.add(list.toMutableList())
+                }
+            }
+            for (grp in mixedGroups) {
+                queue.addAll(grp)
+            }
+        } else {
+            for (list in perAsset) {
+                queue.addAll(list)
             }
         }
 
@@ -1557,6 +1699,229 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
             buckets.getOrPut(fid) { mutableListOf() }.add(sp)
         }
         return buckets.values.flatten()
+    }
+
+    private fun buildAssetColorFamilyClusters(assets: List<EyeAsset>): Pair<List<List<EyeAsset>>, Boolean> {
+        val clusters = ArrayList<MutableList<EyeAsset>>()
+        val byFamily = HashMap<String, MutableList<EyeAsset>>()
+        for (a in assets) {
+            val fid = a.colorFamilyId?.takeIf { it.isNotBlank() }
+            if (fid != null) {
+                val cl = byFamily.getOrPut(fid) {
+                    mutableListOf<EyeAsset>().also { clusters.add(it) }
+                }
+                cl.add(a)
+            } else {
+                clusters.add(mutableListOf(a))
+            }
+        }
+        return clusters to clusters.any { it.size >= 2 }
+    }
+
+    private fun isCompatibleCellGroup(
+        specs: List<Pair<Triple<EyeAsset, Float, Float>, Float>>
+    ): Boolean {
+        if (specs.size <= 1) return true
+        val minPw = specs.minOf { it.first.second }
+        val maxPw = specs.maxOf { it.first.second }
+        val minPh = specs.minOf { it.first.third }
+        val maxPh = specs.maxOf { it.first.third }
+        return (maxPw - minPw) <= max(1.8f, maxPw * 0.16f) &&
+            (maxPh - minPh) <= max(1.8f, maxPh * 0.16f)
+    }
+
+    /**
+     * 1:1 port of PC `PrintLayoutEngine.MergeGroupsLinkedByColorFamily`:
+     * Merges separate import groups sharing a ColorFamilyId ONLY when their nominal diameters match
+     * (within 0.25mm) and they bridge singletons/variants across groups (e.g. "无爱心" + "有爱心").
+     */
+    private fun mergeGroupsLinkedByColorFamily(
+        groupEntries: List<List<Pair<Triple<EyeAsset, Float, Float>, Float>>>
+    ): List<List<Pair<Triple<EyeAsset, Float, Float>, Float>>> {
+        val gCount = groupEntries.size
+        if (gCount <= 1) return groupEntries
+        val parent = IntArray(gCount) { it }
+        fun find(x0: Int): Int {
+            var x = x0
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            }
+            return x
+        }
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) {
+                if (ra < rb) parent[rb] = ra else parent[ra] = rb
+            }
+        }
+
+        val familyToGroup = HashMap<String, Int>()
+        val groupAvgDiam = FloatArray(gCount) { g ->
+            val grp = groupEntries[g]
+            if (grp.isEmpty()) 0f else grp.map { it.first.first.nominalDiameterMm }.average().toFloat()
+        }
+        val perGroupFamCounts = Array(gCount) { g ->
+            val map = HashMap<String, Int>()
+            for (sp in groupEntries[g]) {
+                val fid = sp.first.first.colorFamilyId?.takeIf { it.isNotBlank() } ?: continue
+                map[fid] = (map[fid] ?: 0) + 1
+            }
+            map
+        }
+
+        for (g in 0 until gCount) {
+            for (sp in groupEntries[g]) {
+                val fid = sp.first.first.colorFamilyId?.takeIf { it.isNotBlank() } ?: continue
+                val prevG = familyToGroup[fid]
+                if (prevG != null) {
+                    val ra = find(prevG)
+                    val rb = find(g)
+                    if (ra != rb) {
+                        if (abs(groupAvgDiam[prevG] - groupAvgDiam[g]) > 0.25f) continue
+                        val cntPrev = perGroupFamCounts[prevG][fid] ?: 0
+                        val cntCur = perGroupFamCounts[g][fid] ?: 0
+                        if (cntPrev >= 2 && cntCur >= 2) continue
+                        val combined = ArrayList<Pair<Triple<EyeAsset, Float, Float>, Float>>()
+                        for (k in 0 until gCount) {
+                            val rk = find(k)
+                            if (rk == ra || rk == rb) combined.addAll(groupEntries[k])
+                        }
+                        if (isCompatibleCellGroup(combined)) union(ra, rb)
+                    }
+                } else {
+                    familyToGroup[fid] = g
+                }
+            }
+        }
+
+        val mergedByRoot = LinkedHashMap<Int, MutableList<Pair<Triple<EyeAsset, Float, Float>, Float>>>()
+        for (g in 0 until gCount) {
+            val r = find(g)
+            mergedByRoot.getOrPut(r) { mutableListOf() }.addAll(groupEntries[g])
+        }
+        return mergedByRoot.entries.sortedBy { it.key }.map { it.value }
+    }
+
+    /**
+     * 1:1 port of PC `PrintLayoutEngine.BuildClusterRowGroupedItems`:
+     * Packs each color family tightly in consecutive rows with minimal intra-color stepY,
+     * concentrating extra vertical breathing room between DIFFERENT color families.
+     */
+    private fun buildClusterRowGroupedItems(
+        clusters: List<List<EyeAsset>>,
+        geom: GridGeometry,
+        clusterRowSpans: IntArray,
+        printedW: Float,
+        printedH: Float,
+        effVGap: Float,
+        config: LayoutConfig,
+        minX: Float,
+        maxX: Float,
+        minY: Float,
+        maxY: Float,
+        usableH: Float,
+        labelExtraH: Float
+    ): List<PlacedEyeItem> {
+        val totalRows = clusterRowSpans.sum().coerceAtLeast(1)
+        val rowToCluster = IntArray(totalRows)
+        val rowAssets = arrayOfNulls<List<EyeAsset>>(totalRows)
+
+        var curR = 0
+        for (ci in clusters.indices) {
+            if (curR >= totalRows) break
+            val cl = clusters[ci]
+            val span = min(clusterRowSpans[ci], totalRows - curR)
+            if (span <= 0) continue
+
+            val clHasCustomW = cl.any { abs(it.effectiveLayoutWeight - cl[0].effectiveLayoutWeight) > 0.01f }
+            val canWholeRows = !clHasCustomW && span >= cl.size && (cl.size == 1 || span % cl.size == 0)
+            if (canWholeRows) {
+                val styleRows = span / cl.size
+                for (si in cl.indices) {
+                    val asset = cl[si]
+                    repeat(styleRows) {
+                        if (curR < totalRows) {
+                            rowToCluster[curR] = ci
+                            val rowCols = if (geom.isHoneycomb && curR % 2 == 1) geom.oddCols else geom.cols
+                            rowAssets[curR] = List(rowCols) { asset }
+                            curR++
+                        }
+                    }
+                }
+            } else {
+                val totalClusterSlots = (0 until span).sumOf { rOff ->
+                    val rIdx = curR + rOff
+                    if (geom.isHoneycomb && rIdx % 2 == 1) geom.oddCols else geom.cols
+                }.coerceAtLeast(1)
+                val styleCounts = allocateWeightedCounts(totalClusterSlots, cl.map { it.effectiveLayoutWeight })
+                val flat = ArrayList<EyeAsset>(totalClusterSlots)
+                for (si in cl.indices) {
+                    repeat(styleCounts[si]) { flat.add(cl[si]) }
+                }
+                var idx = 0
+                for (rOff in 0 until span) {
+                    if (curR >= totalRows) break
+                    rowToCluster[curR] = ci
+                    val rowCols = if (geom.isHoneycomb && curR % 2 == 1) geom.oddCols else geom.cols
+                    val line = ArrayList<EyeAsset>(rowCols)
+                    for (c in 0 until rowCols) {
+                        if (idx < flat.size) line.add(flat[idx++])
+                    }
+                    rowAssets[curR] = line
+                    curR++
+                }
+            }
+        }
+
+        var boundaries = 0
+        for (r in 1 until curR) {
+            if (rowToCluster[r] != rowToCluster[r - 1]) boundaries++
+        }
+        val intraSteps = max(0, (curR - 1) - boundaries)
+        val minRowStepY = geom.rowStepY
+        val compactUsedH = if (curR > 0) (curR - 1) * minRowStepY + geom.rowSpanH else 0f
+        val slackY = max(0f, usableH - compactUsedH)
+        var intraStepY = minRowStepY
+        var interExtraY = 0f
+
+        if (boundaries > 0 && slackY > 0.25f) {
+            if (config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS) {
+                val maxReasonableAisle = max(6.5f, effVGap * 2.5f)
+                interExtraY = min(maxReasonableAisle, slackY / boundaries.toFloat())
+                val leftover = max(0f, slackY - interExtraY * boundaries)
+                if (leftover > 0.05f) {
+                    if (intraSteps > 0) intraStepY += leftover / intraSteps.toFloat()
+                    else interExtraY += leftover / boundaries.toFloat()
+                }
+            } else {
+                val desiredAisle = max(2.5f, effVGap * 1.15f)
+                interExtraY = min(desiredAisle, slackY / boundaries.toFloat())
+            }
+        } else if (boundaries == 0 && intraSteps > 0 &&
+            config.marginAlignment == MarginAlignmentMode.DISTRIBUTE_TO_MARGINS && slackY > 0.05f
+        ) {
+            intraStepY += slackY / intraSteps.toFloat()
+        }
+
+        val items = mutableListOf<PlacedEyeItem>()
+        var serial = 1
+        var y = minY
+        for (r in 0 until curR) {
+            if (r > 0) {
+                y += if (rowToCluster[r] != rowToCluster[r - 1]) (minRowStepY + interExtraY) else intraStepY
+            }
+            val isOdd = geom.isHoneycomb && r % 2 == 1
+            var x = if (isOdd) geom.oddStartX else geom.evenStartX
+            val line = rowAssets[r].orEmpty()
+            for (asset in line) {
+                addUnitItems(items, asset, 0, x, y, printedW, printedH, config, serial++)
+                x += geom.stepX
+            }
+        }
+        finalizePageAlignment(items, minX, maxX, minY, maxY, labelExtraH, config.marginAlignment)
+        return items
     }
 
     /**
