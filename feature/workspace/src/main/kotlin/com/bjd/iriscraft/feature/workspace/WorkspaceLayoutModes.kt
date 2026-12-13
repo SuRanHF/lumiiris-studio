@@ -549,6 +549,7 @@ internal fun ClassicPhoneWorkspaceBody(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
+                onReorderAssets = viewModel::reorderAssetsFromCanvas,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 62.dp,
                 modifier = Modifier.fillMaxSize()
@@ -866,6 +867,22 @@ internal fun CanvasFirstPhoneWorkspace(
                     }
                     Surface(
                         shape = RoundedCornerShape(18.dp),
+                        color = palette.primary.copy(alpha = 0.14f),
+                        modifier = Modifier.studioBounceClick(withHaptic = true) {
+                            if (state.assets.isEmpty()) onImportFiles()
+                            else viewModel.runOneClickLayout()
+                        }
+                    ) {
+                        Text(
+                            text = "排好",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.primary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
                         color = palette.primary,
                         modifier = Modifier.studioBounceClick(withHaptic = true, onClick = onOpenExport)
                     ) {
@@ -899,6 +916,7 @@ internal fun CanvasFirstPhoneWorkspace(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
+                onReorderAssets = viewModel::reorderAssetsFromCanvas,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = if (activeTool != null) 78.dp else 16.dp,
                 modifier = Modifier.fillMaxSize()
@@ -1275,6 +1293,23 @@ internal fun DarkroomProPhoneWorkspace(
 
                 Surface(
                     shape = RoundedCornerShape(7.dp),
+                    color = pillColor,
+                    modifier = Modifier.studioBounceClick(withHaptic = true) {
+                        if (state.assets.isEmpty()) onImportFiles()
+                        else viewModel.runOneClickLayout()
+                    }
+                ) {
+                    Text(
+                        text = "排好",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
                     color = accent,
                     modifier = Modifier.studioBounceClick(withHaptic = true, onClick = onOpenExport)
                 ) {
@@ -1327,6 +1362,7 @@ internal fun DarkroomProPhoneWorkspace(
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
                 onPageChange = viewModel::selectPage,
+                onReorderAssets = viewModel::reorderAssetsFromCanvas,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = 14.dp,
                 modifier = Modifier.fillMaxSize()

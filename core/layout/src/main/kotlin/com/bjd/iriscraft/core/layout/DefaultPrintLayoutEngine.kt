@@ -416,12 +416,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         )
     }
 
-    private fun designGroupKey(asset: EyeAsset): String = when {
-        !asset.psdGroupId.isNullOrBlank() -> "grp:${asset.psdGroupId}"
-        !asset.importGroupId.isNullOrBlank() -> "imp:${asset.importGroupId}"
-        !asset.psdSourcePath.isNullOrBlank() -> "psd:${asset.psdSourcePath}"
-        else -> "manual"
-    }
+    private fun designGroupKey(asset: EyeAsset): String = AssetReorderPlanner.designGroupKey(asset)
 
     /**
      * Shared centered, full-sheet Grid & Honeycomb packing routine used by both single-design

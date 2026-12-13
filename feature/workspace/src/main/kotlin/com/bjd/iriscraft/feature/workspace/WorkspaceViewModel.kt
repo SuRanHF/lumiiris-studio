@@ -16,6 +16,8 @@ import com.bjd.iriscraft.core.image.EyeColorFamilyMatcher
 import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.image.ImageMetadataHelper
 import com.bjd.iriscraft.core.image.SheetExporter
+import com.bjd.iriscraft.core.layout.AssetReorderPlanner
+import com.bjd.iriscraft.core.layout.CanvasReorderDropAction
 import com.bjd.iriscraft.core.layout.DefaultPrintLayoutEngine
 import com.bjd.iriscraft.core.layout.DefaultShowcaseLayoutEngine
 import com.bjd.iriscraft.core.layout.PrintLayoutEngine
@@ -380,6 +382,39 @@ class WorkspaceViewModel(
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 statusMessage = "已替换为：${targetAsset.name}"
+            )
+        }
+    }
+
+    fun reorderAssetsFromCanvas(
+        sourceAssetId: String,
+        targetAssetId: String,
+        action: CanvasReorderDropAction
+    ) {
+        val state = _uiState.value
+        val res = AssetReorderPlanner.reorder(
+            assets = state.assets,
+            sourceAssetId = sourceAssetId,
+            targetAssetId = targetAssetId,
+            action = action
+        )
+        if (!res.changed) return
+
+        val newPlan = printEngine.generatePlan(res.assets, state.config, state.selectedAssetId)
+        val newShowcase = showcaseEngine.generateShowcase(res.assets, state.config)
+        val safePage = state.currentPageIndex.coerceIn(0, (newPlan.pages.size - 1).coerceAtLeast(0))
+        _uiState.update { cur ->
+            pushUndoSnapshot(cur)
+            cur.copy(
+                assets = res.assets,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                currentPageIndex = safePage,
+                selectedPlacedInstanceId = null,
+                layoutPulseNonce = cur.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = res.summary
             )
         }
     }

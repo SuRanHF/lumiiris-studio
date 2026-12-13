@@ -14,11 +14,15 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -42,17 +46,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,18 +86,24 @@ import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
+import com.bjd.iriscraft.core.layout.AssetReorderPlanner
+import com.bjd.iriscraft.core.layout.CanvasReorderDropAction
 import com.bjd.iriscraft.core.model.AppRuntimeDiagnostics
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.EyeMetrics
+import com.bjd.iriscraft.core.model.GroupSplitDirection
 import com.bjd.iriscraft.core.model.LayoutConfig
 import com.bjd.iriscraft.core.model.LayoutPage
+import com.bjd.iriscraft.core.model.PlacedEyeItem
 import com.bjd.iriscraft.core.model.UnitConverter
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -105,10 +122,50 @@ private class SheetViewportMetrics {
     var sheetH: Float = 0f
 }
 
+private data class CanvasDragTargetHit(
+    val targetAssetId: String,
+    val targetGroupKey: String,
+    val targetLabel: String,
+    val action: CanvasReorderDropAction,
+    val isCrossGroup: Boolean,
+    val highlightMinXMm: Float,
+    val highlightMaxXMm: Float,
+    val highlightMinYMm: Float,
+    val highlightMaxYMm: Float,
+    val horizontalBeam: Boolean
+)
+
+private data class CanvasDragReorderState(
+    val sourceAssetId: String,
+    val sourceGroupKey: String,
+    val sourceBitmapKey: String?,
+    val sourceLabel: String,
+    val sourceGroupLabel: String,
+    val sourceGroupSize: Int,
+    val fingerScreen: Offset,
+    val targetHit: CanvasDragTargetHit? = null,
+    val edgePageDir: Int = 0,
+    val edgePageProgress: Float = 0f
+)
+
+private data class PlacedUnitBoundsMm(
+    val assetId: String,
+    val groupKey: String,
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float
+) {
+    val centerX: Float get() = (minX + maxX) * 0.5f
+    val centerY: Float get() = (minY + maxY) * 0.5f
+    val halfW: Float get() = ((maxX - minX) * 0.5f).coerceAtLeast(1f)
+    val halfH: Float get() = ((maxY - minY) * 0.5f).coerceAtLeast(1f)
+}
+
 /**
  * 60-120fps Interactive zoomable, pannable print sheet canvas.
  * Zero per-frame Paint/PathEffect allocations and stable `rememberUpdatedState` gesture handlers
- * ensure smooth pinch-zoom and item dragging even with 80+ placed eyes.
+ * ensure smooth pinch-zoom, item nudging, and long-press drag-to-reorder even with 80+ placed eyes.
  */
 @Composable
 fun InteractiveSheetCanvas(
@@ -123,6 +180,7 @@ fun InteractiveSheetCanvas(
     onDeletePlacedInstance: (String) -> Unit,
     onReplacePlacedInstance: (String) -> Unit,
     onPageChange: (Int) -> Unit,
+    onReorderAssets: (String, String, CanvasReorderDropAction) -> Unit = { _, _, _ -> },
     onInteractingChange: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
@@ -242,14 +300,172 @@ fun InteractiveSheetCanvas(
 
     val metrics = remember { SheetViewportMetrics() }
     var flingJob by remember { mutableStateOf<Job?>(null) }
+    var dragReorderState by remember { mutableStateOf<CanvasDragReorderState?>(null) }
 
     // Keep latest references without restarting pointerInput mid-drag!
     val latestPage by rememberUpdatedState(page)
+    val latestTotalPages by rememberUpdatedState(totalPages)
+    val latestAssets by rememberUpdatedState(assets)
+    val latestAssetsById by rememberUpdatedState(assetsById)
+    val latestConfig by rememberUpdatedState(config)
     val latestSelectedId by rememberUpdatedState(selectedPlacedInstanceId)
     val latestOnSelect by rememberUpdatedState(onSelectPlacedInstance)
     val latestOnNudge by rememberUpdatedState(onNudgePlacedInstance)
+    val latestOnPageChange by rememberUpdatedState(onPageChange)
+    val latestOnReorderAssets by rememberUpdatedState(onReorderAssets)
     val latestOnInteracting by rememberUpdatedState(onInteractingChange)
     val latestStyle by rememberUpdatedState(style)
+
+    val isDragReordering = dragReorderState != null
+    val swapBadgePaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = with(density) { 12.dp.toPx() }
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+    }
+
+    fun buildPlacedUnitsForPage(pageNow: LayoutPage, mapById: Map<String, EyeAsset>): List<PlacedUnitBoundsMm> {
+        val groupedByPair = LinkedHashMap<String, MutableList<PlacedEyeItem>>()
+        val solo = mutableListOf<PlacedEyeItem>()
+        for (item in pageNow.items) {
+            if (item.deleted) continue
+            val pg = item.pairGroupId
+            if (!pg.isNullOrBlank()) {
+                groupedByPair.getOrPut(pg) { mutableListOf() }.add(item)
+            } else {
+                solo.add(item)
+            }
+        }
+        val out = ArrayList<PlacedUnitBoundsMm>(groupedByPair.size + solo.size)
+        for (pairItems in groupedByPair.values) {
+            val first = pairItems.first()
+            val asset = mapById[first.assetId] ?: continue
+            val gk = AssetReorderPlanner.designGroupKey(asset)
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (it in pairItems) {
+                minX = min(minX, it.effectiveCenterXMm - it.printedWidthMm * 0.5f)
+                maxX = max(maxX, it.effectiveCenterXMm + it.printedWidthMm * 0.5f)
+                minY = min(minY, it.effectiveCenterYMm - it.printedHeightMm * 0.5f)
+                maxY = max(maxY, it.effectiveCenterYMm + it.printedHeightMm * 0.5f)
+            }
+            out.add(PlacedUnitBoundsMm(first.assetId, gk, minX, maxX, minY, maxY))
+        }
+        for (it in solo) {
+            val asset = mapById[it.assetId] ?: continue
+            val gk = AssetReorderPlanner.designGroupKey(asset)
+            out.add(
+                PlacedUnitBoundsMm(
+                    assetId = it.assetId,
+                    groupKey = gk,
+                    minX = it.effectiveCenterXMm - it.printedWidthMm * 0.5f,
+                    maxX = it.effectiveCenterXMm + it.printedWidthMm * 0.5f,
+                    minY = it.effectiveCenterYMm - it.printedHeightMm * 0.5f,
+                    maxY = it.effectiveCenterYMm + it.printedHeightMm * 0.5f
+                )
+            )
+        }
+        return out
+    }
+
+    fun resolveDragTargetHit(
+        drag: CanvasDragReorderState,
+        fingerScreen: Offset,
+        prevHit: CanvasDragTargetHit?
+    ): CanvasDragTargetHit? {
+        val pxMm = metrics.pxPerMm
+        if (pxMm <= 0.01f) return null
+        val pageNow = latestPage
+        val mapById = latestAssetsById
+        val cfgNow = latestConfig
+        val fingerMmX = (fingerScreen.x - metrics.originX) / pxMm
+        val fingerMmY = (fingerScreen.y - metrics.originY) / pxMm
+
+        val units = buildPlacedUnitsForPage(pageNow, mapById)
+        val extraMarginMm = max(3.5f, with(density) { 18.dp.toPx() } / pxMm)
+        var bestUnit: PlacedUnitBoundsMm? = null
+        var bestDist = Float.POSITIVE_INFINITY
+        for (u in units) {
+            if (u.assetId == drag.sourceAssetId) continue
+            if (fingerMmX < u.minX - extraMarginMm || fingerMmX > u.maxX + extraMarginMm ||
+                fingerMmY < u.minY - extraMarginMm || fingerMmY > u.maxY + extraMarginMm
+            ) continue
+            val d = hypot(fingerMmX - u.centerX, fingerMmY - u.centerY)
+            if (d < bestDist) {
+                bestDist = d
+                bestUnit = u
+            }
+        }
+        val targetUnit = bestUnit ?: return null
+        val targetAsset = mapById[targetUnit.assetId] ?: return null
+        val isCrossGroup = targetUnit.groupKey != drag.sourceGroupKey
+        val minHalfMm = max(4f, with(density) { 14.dp.toPx() } / pxMm)
+        val effHalfW = max(targetUnit.halfW, minHalfMm)
+        val effHalfH = max(targetUnit.halfH, minHalfMm)
+        val relX = (fingerMmX - targetUnit.centerX) / effHalfW
+        val relY = (fingerMmY - targetUnit.centerY) / effHalfH
+
+        val sameTargetAsPrev = prevHit != null && prevHit.targetAssetId == targetUnit.assetId
+        val swapThreshold = if (sameTargetAsPrev && prevHit.action == CanvasReorderDropAction.SWAP) 0.57f
+        else if (sameTargetAsPrev) 0.46f
+        else 0.52f
+
+        val isTopBottomCrossGroup = isCrossGroup && cfgNow.groupSplitDirection == GroupSplitDirection.TOP_BOTTOM
+        val action = if (isTopBottomCrossGroup) {
+            when {
+                abs(relY) > swapThreshold && abs(relY) >= abs(relX) ->
+                    if (relY < 0f) CanvasReorderDropAction.INSERT_BEFORE else CanvasReorderDropAction.INSERT_AFTER
+                abs(relX) > swapThreshold ->
+                    if (relX < 0f) CanvasReorderDropAction.INSERT_BEFORE else CanvasReorderDropAction.INSERT_AFTER
+                else -> CanvasReorderDropAction.SWAP
+            }
+        } else {
+            when {
+                relX < -swapThreshold -> CanvasReorderDropAction.INSERT_BEFORE
+                relX > swapThreshold -> CanvasReorderDropAction.INSERT_AFTER
+                else -> CanvasReorderDropAction.SWAP
+            }
+        }
+
+        // Compute highlight bounds: full group band for cross-group drag, or target unit for same-group drag
+        var hMinX = targetUnit.minX
+        var hMaxX = targetUnit.maxX
+        var hMinY = targetUnit.minY
+        var hMaxY = targetUnit.maxY
+        if (isCrossGroup) {
+            val groupUnits = units.filter { it.groupKey == targetUnit.groupKey }
+            if (groupUnits.isNotEmpty()) {
+                hMinX = groupUnits.minOf { it.minX }
+                hMaxX = groupUnits.maxOf { it.maxX }
+                hMinY = groupUnits.minOf { it.minY }
+                hMaxY = groupUnits.maxOf { it.maxY }
+            }
+        }
+
+        val targetGroupAssets = latestAssets.filter { AssetReorderPlanner.designGroupKey(it) == targetUnit.groupKey }
+        val targetLabel = if (isCrossGroup && (targetGroupAssets.size > 1 || drag.sourceGroupSize > 1)) {
+            AssetReorderPlanner.groupDisplayName(targetGroupAssets)
+        } else {
+            targetAsset.name.ifBlank { targetAsset.code.ifBlank { "眼珠" } }
+        }
+
+        return CanvasDragTargetHit(
+            targetAssetId = targetUnit.assetId,
+            targetGroupKey = targetUnit.groupKey,
+            targetLabel = targetLabel,
+            action = action,
+            isCrossGroup = isCrossGroup,
+            highlightMinXMm = hMinX,
+            highlightMaxXMm = hMaxX,
+            highlightMinYMm = hMinY,
+            highlightMaxYMm = hMaxY,
+            horizontalBeam = isTopBottomCrossGroup
+        )
+    }
 
     // Only the zoom badge text subscribes to rounded integer %, keeping pan/zoom completely draw-phase only.
     val zoomPercent by remember { derivedStateOf { (zoomAnim.value * 100f).roundToInt() } }
@@ -261,6 +477,113 @@ fun InteractiveSheetCanvas(
         val maxX = (sw * 0.55f + metrics.width * 0.35f).coerceAtLeast(160f)
         val maxY = (sh * 0.55f + metrics.height * 0.35f).coerceAtLeast(160f)
         return Offset(rawPanX.coerceIn(-maxX, maxX), rawPanY.coerceIn(-maxY, maxY))
+    }
+
+    // 60fps edge auto-pan when zoomed in + multi-page left/right edge dwell auto-flip while dragging an eye
+    LaunchedEffect(isDragReordering) {
+        if (!isDragReordering) return@LaunchedEffect
+        val panZonePx = with(density) { 46.dp.toPx() }
+        val pageZonePx = with(density) { 38.dp.toPx() }
+        val rulerGuardPx = with(density) { 26.dp.toPx() }
+        val maxPanSpeedPx = with(density) { 420.dp.toPx() }
+        val pageDwellSec = 0.55f
+        val pageCooldownSec = 0.70f
+
+        var lastFrameNs = 0L
+        var edgeDir = 0
+        var dwellSec = 0f
+        var cooldownSec = 0f
+
+        while (true) {
+            val nowNs = withFrameNanos { it }
+            val cur = dragReorderState ?: break
+            val dt = if (lastFrameNs == 0L) 0f else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastFrameNs = nowNs
+            if (dt <= 0f) continue
+            if (cooldownSec > 0f) cooldownSec = (cooldownSec - dt).coerceAtLeast(0f)
+
+            val w = metrics.width
+            val h = metrics.height
+            if (w <= 1f || h <= 1f) continue
+            val finger = cur.fingerScreen
+
+            var pannedHorizontally = false
+            var pannedAny = false
+            if (zoomAnim.value > 1.04f) {
+                val leftRatio = ((panZonePx + rulerGuardPx - finger.x) / panZonePx).coerceIn(0f, 1f)
+                val rightRatio = ((finger.x - (w - panZonePx)) / panZonePx).coerceIn(0f, 1f)
+                val topRatio = ((panZonePx + rulerGuardPx - finger.y) / panZonePx).coerceIn(0f, 1f)
+                val bottomRatio = ((finger.y - (h - panZonePx)) / panZonePx).coerceIn(0f, 1f)
+
+                val dx = (leftRatio - rightRatio) * maxPanSpeedPx * dt
+                val dy = (topRatio - bottomRatio) * maxPanSpeedPx * dt
+                if (abs(dx) > 0.1f || abs(dy) > 0.1f) {
+                    val oldX = panXAnim.value
+                    val oldY = panYAnim.value
+                    val clamped = clampPanForZoom(oldX + dx, oldY + dy, zoomAnim.value)
+                    if (abs(clamped.x - oldX) > 0.15f) {
+                        panXAnim.snapTo(clamped.x)
+                        pannedHorizontally = true
+                        pannedAny = true
+                    }
+                    if (abs(clamped.y - oldY) > 0.15f) {
+                        panYAnim.snapTo(clamped.y)
+                        pannedAny = true
+                    }
+                }
+            }
+
+            var newEdgeDir = 0
+            var newProgress = 0f
+            val totalPg = latestTotalPages
+            val curPgIdx = latestPage.pageIndex
+            if (totalPg > 1 && !pannedHorizontally && cooldownSec <= 0f) {
+                val wantDir = when {
+                    finger.x <= pageZonePx + rulerGuardPx * 0.5f && curPgIdx > 0 -> -1
+                    finger.x >= w - pageZonePx && curPgIdx < totalPg - 1 -> 1
+                    else -> 0
+                }
+                if (wantDir != 0) {
+                    if (wantDir == edgeDir) {
+                        dwellSec += dt
+                    } else {
+                        edgeDir = wantDir
+                        dwellSec = dt
+                    }
+                    newEdgeDir = wantDir
+                    newProgress = (dwellSec / pageDwellSec).coerceIn(0f, 1f)
+                    if (dwellSec >= pageDwellSec) {
+                        val nextPage = (curPgIdx + wantDir).coerceIn(0, totalPg - 1)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnPageChange(nextPage)
+                        dwellSec = 0f
+                        edgeDir = 0
+                        cooldownSec = pageCooldownSec
+                        newEdgeDir = 0
+                        newProgress = 0f
+                    }
+                } else {
+                    edgeDir = 0
+                    dwellSec = 0f
+                }
+            } else {
+                edgeDir = 0
+                dwellSec = 0f
+            }
+
+            val refreshedHit = if (pannedAny || cur.edgePageDir != newEdgeDir) {
+                resolveDragTargetHit(cur, finger, cur.targetHit)
+            } else {
+                cur.targetHit
+            }
+            if (refreshedHit != cur.targetHit || cur.edgePageDir != newEdgeDir || abs(cur.edgePageProgress - newProgress) > 0.02f) {
+                dragReorderState = cur.copy(
+                    targetHit = refreshedHit,
+                    edgePageDir = newEdgeDir,
+                    edgePageProgress = newProgress
+                )
+            }
+        }
     }
 
     fun computeFocalZoomTarget(
@@ -304,10 +627,16 @@ fun InteractiveSheetCanvas(
                         flingJob?.cancel()
                         flingJob = null
 
-                        // Hit-test currently selected eye so dragging directly on it nudges the item instead of panning sheet
+                        // Hit-test placed item under pointer for both selected-item nudge & long-press drag reorder
                         val curPxPerMm = metrics.pxPerMm.coerceAtLeast(0.01f)
                         val downMmX = (firstDown.position.x - metrics.originX) / curPxPerMm
                         val downMmY = (firstDown.position.y - metrics.originY) / curPxPerMm
+                        val hitDownItem = latestPage.items.lastOrNull { item ->
+                            !item.deleted && hypot(
+                                downMmX - item.effectiveCenterXMm,
+                                downMmY - item.effectiveCenterYMm
+                            ) <= max(item.printedWidthMm * 0.62f, item.printedHeightMm * 0.62f)
+                        }
                         val activeSelId = latestSelectedId
                         var draggingSelectedId = if (activeSelId != null) {
                             val selItem = latestPage.items.firstOrNull { it.instanceId == activeSelId && !it.deleted }
@@ -329,76 +658,162 @@ fun InteractiveSheetCanvas(
                         var panAccum = Offset.Zero
                         var usedMultiTouch = false
                         var interactingSignaled = false
+                        var pointerStillDown = true
+                        var reorderDragActive = false
+                        var currentPointerPos = firstDown.position
                         val velocityTracker = VelocityTracker()
                         velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) break
+                        // Long-press (~300ms within touchSlop) on any eye lifts it for Swap/Insert reordering
+                        val distinctAssetsCount = latestAssets.count { it.enabled }
+                        val longPressJob = if (hitDownItem != null && distinctAssetsCount >= 2) {
+                            scope.launch {
+                                delay(300L)
+                                if (pointerStillDown && !pastSlop && !usedMultiTouch) {
+                                    val srcAsset = latestAssetsById[hitDownItem.assetId] ?: return@launch
+                                    val srcGroupKey = AssetReorderPlanner.designGroupKey(srcAsset)
+                                    val srcGroupAssets = latestAssets.filter { AssetReorderPlanner.designGroupKey(it) == srcGroupKey }
+                                    val useRight = hitDownItem.isRightEyeInPair && srcAsset.isPairedAsset
+                                    val sideTag = if (useRight) "R" else "L"
+                                    val sidePath = srcAsset.bitmapPathFor(hitDownItem.isRightEyeInPair)
+                                    val bmpKey = "${srcAsset.id}_${sideTag}_${sidePath}_${srcAsset.colorAdjustment}_${srcAsset.whiteBgRemoval}_${srcAsset.circularCrop}_${srcAsset.overlay}_${latestConfig.colorMode}"
 
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val centroid = event.calculateCentroid(useCurrent = false)
-
-                            if (pressed.size >= 2) {
-                                usedMultiTouch = true
-                                draggingSelectedId = null
-                            }
-
-                            if (!pastSlop) {
-                                zoomAccum *= zoomChange
-                                panAccum += panChange
-                                val centroidSize = if (pressed.size >= 2) 120f else 0f
-                                val zoomMotion = kotlin.math.abs(1f - zoomAccum) * centroidSize
-                                val panMotion = panAccum.getDistance()
-                                if (pressed.size >= 2 && (zoomMotion > slop || panMotion > slop) || panMotion > slop) {
-                                    pastSlop = true
-                                }
-                            }
-
-                            if (pastSlop) {
-                                if (!interactingSignaled) {
-                                    interactingSignaled = true
-                                    latestOnInteracting(true)
-                                }
-                                if (pressed.size >= 2 || usedMultiTouch) {
-                                    val (nextZ, nextX, nextY) = computeFocalZoomTarget(
-                                        focalScreen = centroid,
-                                        panDelta = panChange,
-                                        targetZoomRaw = zoomAnim.value * zoomChange
+                                    reorderDragActive = true
+                                    draggingSelectedId = null
+                                    if (!interactingSignaled) {
+                                        interactingSignaled = true
+                                        latestOnInteracting(true)
+                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val initialState = CanvasDragReorderState(
+                                        sourceAssetId = srcAsset.id,
+                                        sourceGroupKey = srcGroupKey,
+                                        sourceBitmapKey = bmpKey,
+                                        sourceLabel = srcAsset.name.ifBlank { srcAsset.code.ifBlank { "眼珠" } },
+                                        sourceGroupLabel = AssetReorderPlanner.groupDisplayName(srcGroupAssets),
+                                        sourceGroupSize = srcGroupAssets.size,
+                                        fingerScreen = currentPointerPos
                                     )
-                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                        zoomAnim.snapTo(nextZ)
-                                        panXAnim.snapTo(nextX)
-                                        panYAnim.snapTo(nextY)
-                                    }
-                                } else {
-                                    val single = pressed.first()
-                                    velocityTracker.addPosition(single.uptimeMillis, single.position)
-                                    val selDrag = draggingSelectedId
-                                    if (selDrag != null) {
-                                        val pxMm = metrics.pxPerMm
-                                        if (pxMm > 0.01f) {
-                                            latestOnNudge(selDrag, panChange.x / pxMm, panChange.y / pxMm)
-                                        }
-                                    } else {
-                                        val clamped = clampPanForZoom(
-                                            panXAnim.value + panChange.x,
-                                            panYAnim.value + panChange.y,
-                                            zoomAnim.value
-                                        )
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                            panXAnim.snapTo(clamped.x)
-                                            panYAnim.snapTo(clamped.y)
-                                        }
-                                    }
+                                    dragReorderState = initialState
                                 }
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
+                        } else {
+                            null
                         }
 
-                        if (pastSlop) {
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) {
+                                    if (reorderDragActive) {
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                    break
+                                }
+
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = false)
+
+                                if (pressed.size >= 2) {
+                                    usedMultiTouch = true
+                                    draggingSelectedId = null
+                                    longPressJob?.cancel()
+                                    if (reorderDragActive) {
+                                        reorderDragActive = false
+                                        dragReorderState = null
+                                    }
+                                }
+
+                                if (reorderDragActive) {
+                                    val single = pressed.first()
+                                    currentPointerPos = single.position
+                                    val curDrag = dragReorderState
+                                    if (curDrag != null) {
+                                        val nextHit = resolveDragTargetHit(curDrag, single.position, curDrag.targetHit)
+                                        val hitChanged = nextHit?.targetAssetId != curDrag.targetHit?.targetAssetId ||
+                                            nextHit?.action != curDrag.targetHit?.action
+                                        if (hitChanged && nextHit != null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        dragReorderState = curDrag.copy(
+                                            fingerScreen = single.position,
+                                            targetHit = nextHit
+                                        )
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+
+                                if (!pastSlop) {
+                                    currentPointerPos = pressed.first().position
+                                    zoomAccum *= zoomChange
+                                    panAccum += panChange
+                                    val centroidSize = if (pressed.size >= 2) 120f else 0f
+                                    val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                    val panMotion = panAccum.getDistance()
+                                    if (pressed.size >= 2 && (zoomMotion > slop || panMotion > slop) || panMotion > slop) {
+                                        pastSlop = true
+                                        longPressJob?.cancel()
+                                    }
+                                }
+
+                                if (pastSlop) {
+                                    if (!interactingSignaled) {
+                                        interactingSignaled = true
+                                        latestOnInteracting(true)
+                                    }
+                                    if (pressed.size >= 2 || usedMultiTouch) {
+                                        val (nextZ, nextX, nextY) = computeFocalZoomTarget(
+                                            focalScreen = centroid,
+                                            panDelta = panChange,
+                                            targetZoomRaw = zoomAnim.value * zoomChange
+                                        )
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            zoomAnim.snapTo(nextZ)
+                                            panXAnim.snapTo(nextX)
+                                            panYAnim.snapTo(nextY)
+                                        }
+                                    } else {
+                                        val single = pressed.first()
+                                        velocityTracker.addPosition(single.uptimeMillis, single.position)
+                                        val selDrag = draggingSelectedId
+                                        if (selDrag != null) {
+                                            val pxMm = metrics.pxPerMm
+                                            if (pxMm > 0.01f) {
+                                                latestOnNudge(selDrag, panChange.x / pxMm, panChange.y / pxMm)
+                                            }
+                                        } else {
+                                            val clamped = clampPanForZoom(
+                                                panXAnim.value + panChange.x,
+                                                panYAnim.value + panChange.y,
+                                                zoomAnim.value
+                                            )
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                panXAnim.snapTo(clamped.x)
+                                                panYAnim.snapTo(clamped.y)
+                                            }
+                                        }
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            }
+                        } finally {
+                            pointerStillDown = false
+                            longPressJob?.cancel()
+                        }
+
+                        if (reorderDragActive) {
+                            val finalDrag = dragReorderState
+                            dragReorderState = null
+                            latestOnInteracting(false)
+                            val hit = finalDrag?.targetHit
+                            if (finalDrag != null && hit != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnReorderAssets(finalDrag.sourceAssetId, hit.targetAssetId, hit.action)
+                            }
+                        } else if (pastSlop) {
                             if (!usedMultiTouch && draggingSelectedId == null) {
                                 val vel = velocityTracker.calculateVelocity()
                                 if (hypot(vel.x, vel.y) > 110f) {
@@ -553,10 +968,18 @@ fun InteractiveSheetCanvas(
             val eyeBaseStemGuideColor = Color(EyeBitmapProcessor.proofArgbColor(config.eyeBase.stemGuideColorArgb, config.colorMode))
             val eyeBaseStemEffect = if (config.eyeBase.stemGuideStyle == CutLineStyle.DASHED) irisDashEffect else null
             labelPaint.textSize = (2.3f * pxPerMm).coerceIn(14f, 40f)
+            val activeDrag = dragReorderState
+            val dragHighlightColor = palette.primary
 
             for (item in page.items) {
                 if (item.deleted) continue
                 val asset = assetsById[item.assetId] ?: continue
+                val isGhostSource = activeDrag != null && (
+                    item.assetId == activeDrag.sourceAssetId ||
+                        (activeDrag.targetHit?.isCrossGroup == true &&
+                            AssetReorderPlanner.designGroupKey(asset) == activeDrag.sourceGroupKey)
+                    )
+                val itemAlpha = if (isGhostSource) 0.28f else 1f
 
                 val cx = originX + item.effectiveCenterXMm * pxPerMm
                 val cy = originY + item.effectiveCenterYMm * pxPerMm
@@ -645,19 +1068,21 @@ fun InteractiveSheetCanvas(
                             drawImage(
                                 image = bmp,
                                 dstOffset = IntOffset(-drawW / 2, -drawH / 2),
-                                dstSize = IntSize(drawW, drawH)
+                                dstSize = IntSize(drawW, drawH),
+                                alpha = itemAlpha
                             )
                         }
                     } else {
                         drawImage(
                             image = bmp,
                             dstOffset = IntOffset((cx - drawW * 0.5f).roundToInt(), (cy - drawH * 0.5f).roundToInt()),
-                            dstSize = IntSize(drawW, drawH)
+                            dstSize = IntSize(drawW, drawH),
+                            alpha = itemAlpha
                         )
                     }
                 } else {
                     drawOval(
-                        color = palette.primary.copy(alpha = 0.25f),
+                        color = palette.primary.copy(alpha = 0.25f * itemAlpha),
                         topLeft = Offset(cx - wStemPx * 0.5f, cy - hStemPx * 0.5f),
                         size = Size(wStemPx, hStemPx)
                     )
@@ -824,10 +1249,160 @@ fun InteractiveSheetCanvas(
                     mm += stepMm
                 }
             }
+
+            // Canvas Long-Press Drag-to-Reorder visuals (target highlight / insertion beam + floating lifted eye)
+            if (activeDrag != null) {
+                val hit = activeDrag.targetHit
+                if (hit != null) {
+                    val padPx = 3.dp.toPx()
+                    val leftPx = originX + hit.highlightMinXMm * pxPerMm - padPx
+                    val rightPx = originX + hit.highlightMaxXMm * pxPerMm + padPx
+                    val topPx = originY + hit.highlightMinYMm * pxPerMm - padPx
+                    val bottomPx = originY + hit.highlightMaxYMm * pxPerMm + padPx
+                    val boxW = (rightPx - leftPx).coerceAtLeast(12f)
+                    val boxH = (bottomPx - topPx).coerceAtLeast(12f)
+                    val cr = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+
+                    when (hit.action) {
+                        CanvasReorderDropAction.SWAP -> {
+                            drawRoundRect(
+                                color = dragHighlightColor.copy(alpha = 0.16f),
+                                topLeft = Offset(leftPx, topPx),
+                                size = Size(boxW, boxH),
+                                cornerRadius = cr
+                            )
+                            drawRoundRect(
+                                color = dragHighlightColor,
+                                topLeft = Offset(leftPx, topPx),
+                                size = Size(boxW, boxH),
+                                cornerRadius = cr,
+                                style = Stroke(width = 2.6.dp.toPx())
+                            )
+                            val badgeCenter = Offset((leftPx + rightPx) * 0.5f, (topPx + bottomPx) * 0.5f)
+                            val badgeR = 13.dp.toPx()
+                            drawCircle(color = dragHighlightColor, radius = badgeR, center = badgeCenter)
+                            drawCircle(color = Color.White, radius = badgeR, center = badgeCenter, style = Stroke(width = 1.6.dp.toPx()))
+                            drawIntoCanvas { canvas ->
+                                val fm = swapBadgePaint.fontMetrics
+                                val shift = -(fm.ascent + fm.descent) * 0.5f
+                                canvas.nativeCanvas.drawText("⇄", badgeCenter.x, badgeCenter.y + shift, swapBadgePaint)
+                            }
+                        }
+                        CanvasReorderDropAction.INSERT_BEFORE,
+                        CanvasReorderDropAction.INSERT_AFTER -> {
+                            drawRoundRect(
+                                color = dragHighlightColor.copy(alpha = 0.08f),
+                                topLeft = Offset(leftPx, topPx),
+                                size = Size(boxW, boxH),
+                                cornerRadius = cr
+                            )
+                            val beamStroke = 3.6.dp.toPx()
+                            val capR = 4.5.dp.toPx()
+                            if (hit.horizontalBeam) {
+                                val yLine = if (hit.action == CanvasReorderDropAction.INSERT_BEFORE) topPx - 2.dp.toPx() else bottomPx + 2.dp.toPx()
+                                drawLine(
+                                    color = dragHighlightColor.copy(alpha = 0.30f),
+                                    start = Offset(leftPx, yLine),
+                                    end = Offset(rightPx, yLine),
+                                    strokeWidth = beamStroke * 2.2f,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = dragHighlightColor,
+                                    start = Offset(leftPx, yLine),
+                                    end = Offset(rightPx, yLine),
+                                    strokeWidth = beamStroke,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(leftPx, yLine))
+                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(rightPx, yLine))
+                            } else {
+                                val xLine = if (hit.action == CanvasReorderDropAction.INSERT_BEFORE) leftPx - 2.dp.toPx() else rightPx + 2.dp.toPx()
+                                drawLine(
+                                    color = dragHighlightColor.copy(alpha = 0.30f),
+                                    start = Offset(xLine, topPx),
+                                    end = Offset(xLine, bottomPx),
+                                    strokeWidth = beamStroke * 2.2f,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = dragHighlightColor,
+                                    start = Offset(xLine, topPx),
+                                    end = Offset(xLine, bottomPx),
+                                    strokeWidth = beamStroke,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(xLine, topPx))
+                                drawCircle(color = dragHighlightColor, radius = capR, center = Offset(xLine, bottomPx))
+                            }
+                        }
+                    }
+                }
+
+                // Floating lifted eye thumbnail elevated above the fingertip so thumb never obscures drop target
+                val finger = activeDrag.fingerScreen
+                val liftOffsetPx = 54.dp.toPx()
+                val previewR = 23.dp.toPx()
+                val previewCenter = Offset(
+                    x = finger.x.coerceIn(previewR + 8.dp.toPx(), (size.width - previewR - 8.dp.toPx()).coerceAtLeast(previewR + 8.dp.toPx())),
+                    y = (finger.y - liftOffsetPx).coerceAtLeast(previewR + 30.dp.toPx())
+                )
+                // Aim dot under finger + light tether line
+                drawLine(
+                    color = dragHighlightColor.copy(alpha = 0.55f),
+                    start = Offset(previewCenter.x, previewCenter.y + previewR),
+                    end = finger,
+                    strokeWidth = 1.6.dp.toPx(),
+                    pathEffect = irisDashEffect
+                )
+                drawCircle(color = dragHighlightColor.copy(alpha = 0.22f), radius = 10.dp.toPx(), center = finger)
+                drawCircle(color = dragHighlightColor, radius = 4.dp.toPx(), center = finger)
+
+                // Soft elevation shadow + white/primary halo ring
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.24f),
+                    radius = previewR + 3.dp.toPx(),
+                    center = Offset(previewCenter.x, previewCenter.y + 4.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = previewR + 2.5.dp.toPx(),
+                    center = previewCenter
+                )
+                val previewBmp = activeDrag.sourceBitmapKey?.let { bitmapCache[it] }
+                if (previewBmp != null) {
+                    val clipOval = Path().apply {
+                        addOval(
+                            Rect(
+                                left = previewCenter.x - previewR,
+                                top = previewCenter.y - previewR,
+                                right = previewCenter.x + previewR,
+                                bottom = previewCenter.y + previewR
+                            )
+                        )
+                    }
+                    clipPath(clipOval) {
+                        val d = (previewR * 2f).roundToInt().coerceAtLeast(2)
+                        drawImage(
+                            image = previewBmp,
+                            dstOffset = IntOffset((previewCenter.x - previewR).roundToInt(), (previewCenter.y - previewR).roundToInt()),
+                            dstSize = IntSize(d, d)
+                        )
+                    }
+                } else {
+                    drawCircle(color = dragHighlightColor.copy(alpha = 0.35f), radius = previewR, center = previewCenter)
+                }
+                drawCircle(
+                    color = dragHighlightColor,
+                    radius = previewR + 2.5.dp.toPx(),
+                    center = previewCenter,
+                    style = Stroke(width = 2.2.dp.toPx())
+                )
+            }
         }
 
-        // Top-right zoom controls
-        Surface(
+        // Top-right zoom controls (temporarily hidden while drag-reordering so top status pill stays unobstructed)
+        if (dragReorderState == null) Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.cardBackground.copy(alpha = 0.92f),
             shadowElevation = 4.dp,
@@ -951,7 +1526,76 @@ fun InteractiveSheetCanvas(
             }
         }
 
-        if (selectedPlacedInstanceId != null) {
+        val liveDrag = dragReorderState
+        if (liveDrag != null) {
+            val hit = liveDrag.targetHit
+            val hintText = if (hit == null) {
+                "拖到其他眼珠上（中心=互换 · 边缘=插队 · 空白松手取消）"
+            } else {
+                val multiGroupMove = hit.isCrossGroup && (liveDrag.sourceGroupSize > 1 || assets.count { AssetReorderPlanner.designGroupKey(it) == hit.targetGroupKey } > 1)
+                val scopeWord = if (multiGroupMove) "整组" else "款式"
+                val srcName = if (multiGroupMove) liveDrag.sourceGroupLabel else liveDrag.sourceLabel
+                when (hit.action) {
+                    CanvasReorderDropAction.SWAP -> "⇄ 互换$scopeWord：$srcName ↔ ${hit.targetLabel}"
+                    CanvasReorderDropAction.INSERT_BEFORE -> "┃ 将$scopeWord「$srcName」插队到「${hit.targetLabel}」之前"
+                    CanvasReorderDropAction.INSERT_AFTER -> "┃ 将$scopeWord「$srcName」插队到「${hit.targetLabel}」之后"
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = if (hit != null) palette.primary else palette.cardBackground.copy(alpha = 0.96f),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 30.dp, start = 16.dp, end = 16.dp)
+            ) {
+                Text(
+                    text = hintText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hit != null) palette.onPrimary else palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+
+            if (liveDrag.edgePageDir != 0 && totalPages > 1) {
+                val targetPageNumber = (page.pageIndex + liveDrag.edgePageDir + 1).coerceIn(1, totalPages)
+                val edgeAlign = if (liveDrag.edgePageDir < 0) Alignment.CenterStart else Alignment.CenterEnd
+                val edgeLabel = if (liveDrag.edgePageDir < 0) "◀ 翻至第 $targetPageNumber 页" else "翻至第 $targetPageNumber 页 ▶"
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.primary.copy(alpha = 0.95f),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(edgeAlign)
+                        .padding(horizontal = 10.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = edgeLabel,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onPrimary
+                        )
+                        LinearProgressIndicator(
+                            progress = { liveDrag.edgePageProgress.coerceIn(0f, 1f) },
+                            color = palette.onPrimary,
+                            trackColor = palette.onPrimary.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .width(72.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    }
+                }
+            }
+        }
+
+        if (selectedPlacedInstanceId != null && liveDrag == null) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = palette.cardBackground.copy(alpha = 0.96f),
