@@ -11,6 +11,10 @@ build/
 *.aab
 *.keystore
 *.jks
+*.p12
+*.pem
+key.properties
+keystore.properties
 backups/
 server-reference/.venv/
 server-reference/__pycache__/
@@ -18,4 +22,6 @@ server-reference/uploads/
 session-key.txt
 _lib/
 *.ps1
+上传到手机端.bat
+刷新天翼Session.bat
 使用说明.txt
