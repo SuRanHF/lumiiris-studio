@@ -1,11 +1,11 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
+  "versionCode": 42,
+  "versionName": "2.1.9",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "初始发布版本：支持 PNG/JPG/PSD(A/B/C) 导入、蜂窝/网格排版、光学补偿、4套现代 UI 风格切换与悬浮底栏。",
-  "apkUrl": "http://127.0.0.1:8080/files/IrisCraft-v1.0.0.apk",
+  "changelog": "示例发布清单：请替换为实际构建版本号、APK 下载地址与 SHA-256 校验值。",
+  "apkUrl": "http://127.0.0.1:8080/files/LumiIris-v2.1.9.apk",
   "sha256": "",
   "fileSizeBytes": 0,
-  "publishedAt": "2026-11-16T22:00:00+08:00"
+  "publishedAt": "2026-12-14T15:50:00+08:00"
 }

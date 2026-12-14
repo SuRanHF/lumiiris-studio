@@ -1,14 +1,14 @@
 {
   "notices": [
     {
-      "id": "welcome_20261116",
-      "title": "欢迎使用瞳排工坊 (IrisCraft)",
-      "body": "支持导入 PNG/PSD 一键排好 BJD 眼珠打印纸与展示色卡！打印店建议直接导出 PDF 锁定物理毫米尺寸。",
+      "id": "welcome_lumiiris",
+      "title": "欢迎使用璃瞳 (LumiIris Studio)",
+      "body": "支持导入 PNG/PSD 一键排好 BJD 眼珠打印纸、展示色卡与 2.5D 试戴！打印店交付建议直接导出 1:1 物理尺寸 PDF 或可编辑分层 PSD。",
       "priority": "NORMAL",
       "actionLabel": "开始排版",
       "actionUrl": null,
       "showAsModalOnStartup": true,
-      "publishedAt": "2026-11-16T22:00:00+08:00",
+      "publishedAt": "2026-12-14T15:50:00+08:00",
       "expiresAt": null
     }
   ]

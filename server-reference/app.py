@@ -3,7 +3,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 import json
 
-app = FastAPI(title="IrisCraft Aliyun Remote Server", version="1.0.0")
+app = FastAPI(title="LumiIris Studio Remote Server", version="2.1.9")
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
