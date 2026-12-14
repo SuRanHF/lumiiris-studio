@@ -122,8 +122,17 @@ jobs:
             exit 1
           fi
           KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          python3 - <<'PY'
+          import base64, os
+          raw = "".join(os.environ["ANDROID_KEYSTORE_BASE64"].split())
+          out_path = os.path.join(os.environ["RUNNER_TEMP"], "release.keystore")
+          with open(out_path, "wb") as f:
+              f.write(base64.b64decode(raw))
+          PY
           export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PASSWORD="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          export ANDROID_KEY_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')"
+          export ANDROID_KEY_PASSWORD="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
 
           ./gradlew :app:assembleRelease --stacktrace --console=plain
 
