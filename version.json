@@ -1,14 +1,14 @@
 {
-  "versionCode": 42,
-  "versionName": "2.1.9",
+  "versionCode": 43,
+  "versionName": "2.1.10-beta.43",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "璃瞳 LumiIris v2.1.9 正式版（开源主仓库合一发布 + 全量电脑版对齐体验）\n本次正式版将官方发布渠道正式合并至开源主仓库 SuRanHF/lumiiris-studio（包体 24.77 MB，签名一致可直接覆盖升级）：\n• 【开源主仓库正式合一】源码、官方 Releases、在线更新与内置公告统一由开源主仓库 SuRanHF/lumiiris-studio 提供（优先走 jsDelivr CDN 国内加速，自动回退 GitHub 官方源与天翼云盘），旧版升级后自动完成更新源迁移；测试版继续保留在独立仓库 lumiiris-test-releases 不刷屏主仓库\n• 【包含 v2.1.0 ~ v2.1.8 全部重磅功能】\n  - 导入自动分组与外环虹膜 LAB/HSV 同色系分组 1:1 对齐电脑版 EXE（含分区色块同色紧贴/异色宽过道与分组面板手动「绑同色组/解绑/拆组」）\n  - 画布 0.22 秒长按实时让位拖拽（插队/互换、单对/整款）+ 「123 调序」4 列编号快速重排板\n  - 常驻眼珠库、单款与整组铺满权重、极速多尺寸队列批量出图、左右眼独立分图、可拖拽分区标注、同心眼底垫片、2400 DPI、真 CMYK/8 & RGB/8 分层 PSD 导出与 .lumiiris 工程包\n  - 经典 / 方案 A / B / C 四套工作台布局实时切换 × 四大视觉体系 × 自定义主题色板",
-  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/v2.1.9/LumiIris-v2.1.9.apk",
-  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/v2.1.9/LumiIris-v2.1.9.apk",
+  "changelog": "璃瞳 LumiIris v2.1.10-beta.43 滚动测试版（云端 CI 自动签名构建 · 包体 24.77 MB · Commit ae8de1d）\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n• fix(oss): restore standard multi-line formatting in GPL-3.0 LICENSE\n• docs(oss): add GPL-3.0 LICENSE, CONTRIBUTING guide, refresh README, and harden .gitignore\n• 签名与正式版完全一致，可直接覆盖升级安装。",
+  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.10-beta.43.apk",
+  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.10-beta.43.apk",
   "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
   "accessCode": "9tv6",
-  "sha256": "098a0f35a93914ca7266c2de65c74c94e0d070027e9da19f7008b2a243ae8e01",
-  "fileSizeBytes": 25972570,
-  "publishedAt": "2026-12-14T15:50:00+08:00"
+  "sha256": "125c56c2bd72776fb5eaf8cfad82f64cacfc87989ebc300ec97ea620c8415b91",
+  "fileSizeBytes": 25972562,
+  "publishedAt": "2026-12-14T16:27:33+08:00"
 }
