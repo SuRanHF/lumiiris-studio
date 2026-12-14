@@ -145,15 +145,16 @@ class SettingsViewModel(
         val targetUrl = if (isTestChannel) {
             RemoteApiClient.GITEE_TEST_REPO
         } else {
-            RemoteApiClient.GITEE_OFFICIAL_REPO
+            RemoteApiClient.DEFAULT_OFFICIAL_REPO
         }
         viewModelScope.launch {
             prefsStore.setServerBaseUrl(targetUrl)
             val label = if (isTestChannel) "测试版" else "正式版"
+            val route = if (isTestChannel) "Gitee → GitHub → 天翼云盘" else "jsDelivr CDN → GitHub 主仓库 → 天翼云盘"
             _uiState.update {
                 it.copy(
                     pingStatusText = null,
-                    actionMessage = "已切换为${label}更新源：Gitee → GitHub → 天翼云盘"
+                    actionMessage = "已切换为${label}更新源：$route"
                 )
             }
         }

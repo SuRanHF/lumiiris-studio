@@ -33,23 +33,55 @@ class RemoteApiClientTest {
     }
 
     @Test
-    fun officialChannelTriesGiteeFirstThenFallsBackToGitHub() = runBlocking {
+    fun officialChannelTriesJsDelivrThenFallsBackToGitHubRawOnMaster() = runBlocking {
         val officialJson = """
-            {"versionCode":26,"versionName":"2.0.0","apkUrl":"https://github.com/SuRanHF/lumiiris-releases/releases/download/v2.0.0/LumiIris-v2.0.0.apk"}
+            {"versionCode":42,"versionName":"2.1.9","apkUrl":"https://github.com/SuRanHF/lumiiris-studio/releases/download/v2.1.9/LumiIris-v2.1.9.apk"}
         """.trimIndent()
         val (client, visited) = fakeClient { url ->
             when {
-                url.contains("gitee.com") -> 503 to ""
-                url == "https://raw.githubusercontent.com/SuRanHF/lumiiris-releases/main/version.json" -> 200 to officialJson
+                url.contains("cdn.jsdelivr.net") -> 503 to ""
+                url == "https://raw.githubusercontent.com/SuRanHF/lumiiris-studio/master/version.json" -> 200 to officialJson
                 else -> 404 to ""
             }
         }
         val api = RemoteApiClient(client)
-        val result = api.fetchLatestVersion(RemoteApiClient.GITEE_OFFICIAL_REPO)
+        val result = api.fetchLatestVersion(RemoteApiClient.DEFAULT_OFFICIAL_REPO)
         assertTrue(result.isSuccess)
-        assertEquals(26, result.getOrThrow().versionCode)
-        assertTrue(visited.first().startsWith("https://gitee.com/wanoujj/lumiiris-releases"))
-        assertTrue(visited.any { it == "https://raw.githubusercontent.com/SuRanHF/lumiiris-releases/main/version.json" })
+        assertEquals(42, result.getOrThrow().versionCode)
+        assertTrue(visited.first() == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/version.json")
+        assertTrue(visited.any { it == "https://raw.githubusercontent.com/SuRanHF/lumiiris-studio/master/version.json" })
+    }
+
+    @Test
+    fun legacyOfficialUrlRedirectsDirectlyToMainStudioRepoWithoutHittingStaleGitee() = runBlocking {
+        assertEquals(
+            RemoteApiClient.GITHUB_OFFICIAL_REPO,
+            RemoteApiClient.migrateLegacyServerUrl("https://gitee.com/wanoujj/lumiiris-releases")
+        )
+        assertEquals(
+            RemoteApiClient.GITHUB_OFFICIAL_REPO,
+            RemoteApiClient.migrateLegacyServerUrl("https://github.com/SuRanHF/lumiiris-releases")
+        )
+        assertEquals(
+            RemoteApiClient.GITEE_TEST_REPO,
+            RemoteApiClient.migrateLegacyServerUrl(RemoteApiClient.GITEE_TEST_REPO)
+        )
+
+        val officialJson = """
+            {"versionCode":42,"versionName":"2.1.9","apkUrl":"https://github.com/SuRanHF/lumiiris-studio/releases/download/v2.1.9/LumiIris-v2.1.9.apk"}
+        """.trimIndent()
+        val (client, visited) = fakeClient { url ->
+            when {
+                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/version.json" -> 200 to officialJson
+                else -> 404 to ""
+            }
+        }
+        val api = RemoteApiClient(client)
+        val result = api.fetchLatestVersion("https://gitee.com/wanoujj/lumiiris-releases")
+        assertTrue(result.isSuccess)
+        assertEquals("2.1.9", result.getOrThrow().versionName)
+        assertTrue(visited.none { it.contains("lumiiris-releases") })
+        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/version.json" })
     }
 
     @Test
@@ -70,7 +102,7 @@ class RemoteApiClientTest {
         assertEquals("2.0.6", result.getOrThrow().versionName)
         assertTrue(visited.first().startsWith("https://gitee.com/wanoujj/lumiiris-test-releases"))
         assertTrue(visited.any { it == "https://raw.githubusercontent.com/SuRanHF/lumiiris-test-releases/main/version.json" })
-        assertTrue(visited.none { it.contains("SuRanHF/lumiiris-releases/") })
+        assertTrue(visited.none { it.contains("SuRanHF/lumiiris-studio/") })
     }
 
     @Test
@@ -85,41 +117,39 @@ class RemoteApiClientTest {
     }
 
     @Test
-    fun officialChannelUsesJsDelivrWhenGiteeFailsAndRawBlocked() = runBlocking {
+    fun officialChannelUsesJsDelivrOnMainStudioRepo() = runBlocking {
         val cdnJson = """
-            {"versionCode":31,"versionName":"2.0.11","apkUrl":"https://github.com/SuRanHF/lumiiris-releases/releases/download/v2.0.11/LumiIris-v2.0.11.apk"}
+            {"versionCode":42,"versionName":"2.1.9","apkUrl":"https://github.com/SuRanHF/lumiiris-studio/releases/download/v2.1.9/LumiIris-v2.1.9.apk"}
         """.trimIndent()
         val (client, visited) = fakeClient { url ->
             when {
-                url.contains("gitee.com") -> 503 to ""
-                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/version.json" -> 200 to cdnJson
+                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/version.json" -> 200 to cdnJson
                 else -> 404 to ""
             }
         }
         val api = RemoteApiClient(client)
-        val result = api.fetchLatestVersion(RemoteApiClient.GITEE_OFFICIAL_REPO)
+        val result = api.fetchLatestVersion(RemoteApiClient.GITHUB_OFFICIAL_REPO)
         assertTrue(result.isSuccess)
-        assertEquals(31, result.getOrThrow().versionCode)
-        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/version.json" })
+        assertEquals(42, result.getOrThrow().versionCode)
+        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/version.json" })
     }
 
     @Test
-    fun fetchNoticesUsesJsDelivrFallbackWhenGiteeFails() = runBlocking {
+    fun fetchNoticesUsesJsDelivrOnMainStudioRepo() = runBlocking {
         val noticesJson = """
-            {"notices":[{"id":"release_2011","title":"正式版更新公告","body":"已修复问题"}]}
+            {"notices":[{"id":"release_219","title":"正式版更新公告","body":"正式版已合并至开源主仓库"}]}
         """.trimIndent()
         val (client, visited) = fakeClient { url ->
             when {
-                url.contains("gitee.com") -> 503 to ""
-                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/notices.json" -> 200 to noticesJson
+                url == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/notices.json" -> 200 to noticesJson
                 else -> 404 to ""
             }
         }
         val api = RemoteApiClient(client)
-        val result = api.fetchNotices(RemoteApiClient.GITEE_OFFICIAL_REPO)
+        val result = api.fetchNotices(RemoteApiClient.DEFAULT_OFFICIAL_REPO)
         assertTrue(result.isSuccess)
         assertEquals(1, result.getOrThrow().size)
-        assertEquals("release_2011", result.getOrThrow()[0].id)
-        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-releases@main/notices.json" })
+        assertEquals("release_219", result.getOrThrow()[0].id)
+        assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@master/notices.json" })
     }
 }

@@ -1,0 +1,13 @@
+{
+  "notices": [
+    {
+      "id": "release_219",
+      "title": "璃瞳 v2.1.9 正式版上线（开源主仓库正式合一）",
+      "body": "璃瞳 (LumiIris Studio) 已以 GPL-3.0 协议开源，官方正式版发布与更新源现已正式合并至开源主仓库 SuRanHF/lumiiris-studio（包体 24.77 MB，可直接覆盖升级）：\n1. 升级到 v2.1.9 后，应用内更新源将自动从旧仓库迁移至开源主仓库 SuRanHF/lumiiris-studio（支持 jsDelivr CDN 国内加速 + GitHub 官方源 + 天翼云盘备用下载）。\n2. 完整包含 v2.1.8 全部能力：导入自动分组与外环同色系分组 1:1 对齐电脑版 EXE、画布实时让位拖拽 + 123 编号快速调序板、常驻眼珠库、极速多尺寸批量出图、真 CMYK/8 分层 PSD 导出与四套工作台布局自由切换。\n\n推荐所有正式版用户及时升级，确保后续持续接收主仓库更新。",
+      "priority": "HIGH",
+      "actionLabel": "我知道了",
+      "showAsModalOnStartup": true,
+      "publishedAt": "2026-12-14T15:50:00+08:00"
+    }
+  ]
+}

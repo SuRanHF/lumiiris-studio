@@ -457,7 +457,7 @@ fun SettingsScreen(
                         value = serverInput,
                         onValueChange = { serverInput = it },
                         label = { Text("Gitee / GitHub / version.json 更新源地址") },
-                        placeholder = { Text(RemoteApiClient.GITEE_OFFICIAL_REPO) },
+                        placeholder = { Text(RemoteApiClient.DEFAULT_OFFICIAL_REPO) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -478,7 +478,11 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "更新通道切换（当前：${if (isTestChannel) "测试版" else "正式版"} · Gitee → GitHub → 天翼云盘）",
+                        text = if (isTestChannel) {
+                            "更新通道切换（当前：测试版 · Gitee → GitHub → 天翼云盘）"
+                        } else {
+                            "更新通道切换（当前：正式版 · jsDelivr CDN → GitHub 主仓库 → 天翼云盘）"
+                        },
                         fontSize = 11.sp,
                         color = palette.textSecondary
                     )
@@ -488,7 +492,7 @@ fun SettingsScreen(
                             text = "正式版更新",
                             secondary = isTestChannel,
                             onClick = {
-                                serverInput = RemoteApiClient.GITEE_OFFICIAL_REPO
+                                serverInput = RemoteApiClient.DEFAULT_OFFICIAL_REPO
                                 viewModel.switchUpdateChannel(isTestChannel = false)
                             },
                             modifier = Modifier.weight(1f)

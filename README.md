@@ -1,6 +1,6 @@
 # 璃瞳 · LumiIris Studio
 
-[![Version](https://img.shields.io/badge/release-v2.1.8-4F46E5.svg)](https://github.com/SuRanHF/lumiiris-releases/releases/latest)
+[![Version](https://img.shields.io/badge/release-v2.1.9-4F46E5.svg)](https://github.com/SuRanHF/lumiiris-studio/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%2B%20Compose-7F52FF.svg)](https://kotlinlang.org)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
@@ -11,8 +11,8 @@
 
 ## 下载与体验
 
-- **官方正式版（推荐）**：前往 [SuRanHF/lumiiris-releases](https://github.com/SuRanHF/lumiiris-releases/releases/latest) 下载签名构建 APK（包体约 `24.8 MB`，支持应用内检查更新与国内加速镜像）
-- **测试版尝鲜通道**：前往 [SuRanHF/lumiiris-test-releases](https://github.com/SuRanHF/lumiiris-test-releases/releases) 体验最新预览版本
+- **官方正式版（推荐）**：直接在本仓库 [Releases](https://github.com/SuRanHF/lumiiris-studio/releases/latest) 下载签名构建 APK（包体约 `24.8 MB`，支持应用内检查更新与 jsDelivr CDN / 国内镜像加速）
+- **测试版尝鲜通道**：前往独立测试仓库 [SuRanHF/lumiiris-test-releases](https://github.com/SuRanHF/lumiiris-test-releases/releases) 体验日常预览构建（不打扰主仓库 Releases）
 
 ---
 
@@ -116,4 +116,4 @@
 - **你可以**：自由学习、使用、修改源码、二次开发与分发。
 - **你必须**：保留原作者版权声明；任何基于本项目修改、换皮或二次分发的衍生作品，**必须同样以 GPL-3.0 协议完整公开源代码**，禁止闭源打包分发或闭源商业售卖。
 - **补充许可说明（GPL-3.0 第 7 条）**：作为 GPL-3.0 的附加许可，允许将本程序源码与 Android 平台组件及 Google ML Kit SDK（`com.google.mlkit:face-detection`）链接编译并随应用分发。
-- **品牌与发布源说明**：`璃瞳 · LumiIris Studio` 官方安装包仅由本仓库作者在 [SuRanHF/lumiiris-releases](https://github.com/SuRanHF/lumiiris-releases) 发布；二次修改分发时请使用独立的应用名称与包名（`applicationId`），避免与官方更新渠道混淆。
+- **品牌与发布源说明**：`璃瞳 · LumiIris Studio` 官方安装包仅由本仓库作者在本仓库 [Releases](https://github.com/SuRanHF/lumiiris-studio/releases) 发布；二次修改分发时请使用独立的应用名称与包名（`applicationId`），避免与官方更新渠道混淆。

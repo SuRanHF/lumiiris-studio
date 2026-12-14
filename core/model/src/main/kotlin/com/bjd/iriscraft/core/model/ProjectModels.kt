@@ -68,7 +68,7 @@ data class AppPreferencesModel(
     val lastQuickBatchFormat: QuickBatchExportFormat = QuickBatchExportFormat.PSD,
     val lastQuickBatchJobs: List<QuickBatchJobItem> = emptyList(),
     val savedQuickBatchPresets: List<QuickBatchExportPreset> = emptyList(),
-    val serverBaseUrl: String = "https://gitee.com/wanoujj/lumiiris-releases",
+    val serverBaseUrl: String = "https://github.com/SuRanHF/lumiiris-studio",
     val autoCheckUpdateOnLaunch: Boolean = true,
     val enableBackgroundNoticeSync: Boolean = true,
     val lastSeenNoticeVersion: Int = 0,

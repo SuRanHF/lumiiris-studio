@@ -74,7 +74,7 @@ class AppPreferencesStore(private val context: Context) {
             savedQuickBatchPresets = prefs[Keys.SAVED_QUICK_BATCH_PRESETS_JSON]?.let { raw ->
                 runCatching { json.decodeFromString<List<QuickBatchExportPreset>>(raw) }.getOrNull()
             }.orEmpty(),
-            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://gitee.com/wanoujj/lumiiris-releases",
+            serverBaseUrl = RemoteApiClient.migrateLegacyServerUrl(prefs[Keys.SERVER_BASE_URL]),
             autoCheckUpdateOnLaunch = prefs[Keys.AUTO_UPDATE] ?: true,
             enableBackgroundNoticeSync = prefs[Keys.BACKGROUND_SYNC] ?: true,
             lastSeenNoticeVersion = prefs[Keys.LAST_NOTICE_VER] ?: 0,
