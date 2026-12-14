@@ -12,8 +12,8 @@
 
 ## 下载与体验
 
-- **官方正式版（推荐）**：直接在本仓库 [Releases](https://github.com/SuRanHF/lumiiris-studio/releases/latest) 下载签名构建 APK（包体约 `24.8 MB`，支持应用内检查更新与 jsDelivr CDN / 国内镜像加速）
-- **测试版尝鲜通道**：前往独立测试仓库 [SuRanHF/lumiiris-test-releases](https://github.com/SuRanHF/lumiiris-test-releases/releases) 体验日常预览构建（不打扰主仓库 Releases）
+- **官方正式版（推荐）**：直接在本仓库 [Releases (Latest)](https://github.com/SuRanHF/lumiiris-studio/releases/latest) 下载签名构建 APK（包体约 `24.8 MB`，支持应用内检查更新与 jsDelivr CDN 国内加速）
+- **持续测试版（Rolling Beta）**：直接在本仓库 [Pre-release (`beta-latest`)](https://github.com/SuRanHF/lumiiris-studio/releases/tag/beta-latest) 体验 `dev` 分支最新预览构建（应用内开发者模式切「测试版(dev)」即可直接在线更新）
 
 ---
 

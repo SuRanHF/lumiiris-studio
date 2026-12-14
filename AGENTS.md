@@ -6,9 +6,9 @@
 - **应用名称与包名**：桌面展示名称 `璃瞳`（应用内 `璃瞳 · LumiIris`），包名 `applicationId = "com.lumiiris.studio"`。
 - **开源协议**：本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 开源发布。
 - **版本号递增铁律**：每次代码修改、功能更新或重新打包发布前，必须在 `app/build.gradle.kts` 同步递增 `versionCode`（+1）与 `versionName`；常规小版本更新与修复仅递增 **+0.01**（例如 `2.1.8` -> `2.1.9`），仅在用户明确说明大版本更新时才跳跃升级次/主版本号。（纯文档/CI 修改不打包发布 APK 时无需递增。）
-- **发布通道约定**：
-  - **官方正式版（默认）**：统一托管在开源主仓库 `SuRanHF/lumiiris-studio`（GitHub Releases + 根目录 `version.json` / `notices.json` / `resources.json` + jsDelivr CDN）。
-  - **内部测试版**：独立托管在 `SuRanHF/lumiiris-test-releases`（不刷屏主仓库 Releases）。
+- **发布通道约定（开源单仓双分支全自动发版）**：
+  - **官方正式版（默认）**：托管在开源主仓库 `SuRanHF/lumiiris-studio` `master` 分支（推送 `vX.Y.Z` Tag 或手动触发 `.github/workflows/release-apk.yml` `official` 自动跑单测、云端签名编译、发布 Latest Release、更新 `master` 分支 `version.json`/`notices.json` 并刷新 jsDelivr CDN）。
+  - **滚动测试版（dev）**：托管在同一主仓库 `dev` 分支（推送 `vX.Y.Z-beta.N` / `test-*` Tag 或手动触发 `release-apk.yml` `beta`，自动覆盖更新唯一滚动预发布 `beta-latest` 并更新 `dev` 分支 `version.json`/`notices.json`，既方便远程手机在线更新又不刷屏主仓库 Releases）。
 - **产品定位**：BJD 眼珠排版与生产 Android 应用，覆盖 **打印生产模式（真实毫米物理尺寸 + 最高 2400 DPI + 裁切/同心眼底/色系过道辅助）**、**展示色卡模式（九宫格/图鉴/长详情图 + 水印）** 与 **2.5D 娃头试戴室**。
 - **最低系统要求**：`minSdk = 29`（Android 10），`targetSdk = 35`，`compileSdk = 36`。
 - **默认 UI 风格与布局**：默认 `UiDesignStyle.CUPERTINO` + `WorkspaceLayoutScheme.LIGHT_STUDIO`，可在设置中实时切换 `MIUIX`、`LIQUID_GLASS`、`MATERIAL_EXPRESSIVE`、四套工作台布局、自定义主题色板以及浅色/暗房深色主题。

@@ -1,0 +1,362 @@
+name: Release APK (Official & Rolling Beta)
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'test-*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel: beta (rolling Pre-release beta-latest on dev) or official (Latest Release on master)'
+        required: true
+        default: 'beta'
+        type: choice
+        options:
+          - beta
+          - official
+      changelog:
+        description: 'Optional custom release notes / changelog summary'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Test, Sign & Publish APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Resolve version and release channel
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -n1)
+          VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | head -n1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "Failed to parse versionCode/versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            CHANNEL="$INPUT_CHANNEL"
+          elif echo "$REF_NAME" | grep -qiE '(^test-|-(beta|alpha|rc|test))'; then
+            CHANNEL="beta"
+          else
+            CHANNEL="official"
+          fi
+
+          if [ "$CHANNEL" = "beta" ]; then
+            TARGET_BRANCH="dev"
+            RELEASE_TAG="beta-latest"
+            APK_NAME="LumiIris-v${VERSION_NAME}-beta.${VERSION_CODE}.apk"
+            DISPLAY_VERSION="${VERSION_NAME}-beta.${VERSION_CODE}"
+          else
+            TARGET_BRANCH="master"
+            RELEASE_TAG="v${VERSION_NAME}"
+            APK_NAME="LumiIris-v${VERSION_NAME}.apk"
+            DISPLAY_VERSION="${VERSION_NAME}"
+          fi
+
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "display_version=${DISPLAY_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "target_branch=${TARGET_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved: channel=${CHANNEL}, branch=${TARGET_BRANCH}, tag=${RELEASE_TAG}, version=${VERSION_NAME} (${VERSION_CODE}), apk=${APK_NAME}"
+
+      - name: Run all core module unit tests
+        run: >
+          ./gradlew
+          :core:model:test
+          :core:layout:test
+          :core:psd:testDebugUnitTest
+          :core:image:testDebugUnitTest
+          :core:project:testDebugUnitTest
+          :core:network:testDebugUnitTest
+          --stacktrace --console=plain
+
+      - name: Decode signing keystore and build Release APK
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret! Aborting to prevent unsigned/mismatched APK release." >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+
+          ./gradlew :app:assembleRelease --stacktrace --console=plain
+
+          SRC_APK="app/build/outputs/apk/release/app-release.apk"
+          OUT_APK="${RUNNER_TEMP}/${APK_NAME}"
+          cp "$SRC_APK" "$OUT_APK"
+          rm -f "$KEYSTORE_FILE"
+
+          APK_BYTES=$(stat -c%s "$OUT_APK")
+          APK_SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          APK_MB=$(python3 -c "print(f'{int(${APK_BYTES}) / (1024*1024):.2f}')")
+
+          echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "apk_bytes=${APK_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "apk_mb=${APK_MB}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Built ${APK_NAME}: ${APK_BYTES} bytes (${APK_MB} MB), sha256=${APK_SHA256}"
+
+      - name: Generate release notes and manifests
+        env:
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          DISPLAY_VERSION: ${{ steps.meta.outputs.display_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          APK_BYTES: ${{ steps.build.outputs.apk_bytes }}
+          APK_MB: ${{ steps.build.outputs.apk_mb }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          REPO: ${{ github.repository }}
+          SHA_SHORT: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          channel = os.environ["CHANNEL"]
+          vcode = int(os.environ["VERSION_CODE"])
+          vname = os.environ["VERSION_NAME"]
+          dver = os.environ["DISPLAY_VERSION"]
+          rtag = os.environ["RELEASE_TAG"]
+          apk_name = os.environ["APK_NAME"]
+          apk_bytes = int(os.environ["APK_BYTES"])
+          apk_mb = os.environ["APK_MB"]
+          sha256 = os.environ["APK_SHA256"]
+          repo = os.environ["REPO"]
+          custom_notes = os.environ.get("INPUT_CHANGELOG", "").strip()
+          sha_short = os.environ["SHA_SHORT"][:7]
+
+          tz_cn = datetime.timezone(datetime.timedelta(hours=8))
+          published_at = datetime.datetime.now(tz_cn).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+          if custom_notes:
+              summary_lines = custom_notes
+          else:
+              git_log = subprocess.check_output(
+                  ["git", "log", "-n", "6", "--no-merges", "--pretty=format:• %s"],
+                  text=True,
+              ).strip()
+              summary_lines = git_log or "• 例行功能迭代与稳定性优化"
+
+          apk_url = f"https://github.com/{repo}/releases/download/{rtag}/{apk_name}"
+          fallback_url = f"https://ghfast.top/{apk_url}"
+
+          if channel == "beta":
+              title = f"璃瞳 LumiIris 持续测试版 (v{dver})"
+              changelog = (
+                  f"璃瞳 LumiIris v{dver} 滚动测试版（云端 CI 自动签名构建 · 包体 {apk_mb} MB · Commit {sha_short}）\n"
+                  f"{summary_lines}\n"
+                  f"• 签名与正式版完全一致，可直接覆盖升级安装。"
+              )
+              notice_id = f"beta_{vcode}_{sha_short}"
+              notice_title = f"璃瞳滚动测试版 v{dver} 已更新"
+              notice_body = (
+                  f"云端已自动构建最新测试包（{apk_mb} MB，同签名直接覆盖安装）：\n"
+                  f"{summary_lines}\n\n"
+                  f"前往底部「设置 → 立即检查更新」即可在线升级体验。"
+              )
+              action_label = "立即体验测试版"
+              release_md = (
+                  f"## 璃瞳 LumiIris Studio 滚动测试版 (`v{dver}` · `versionCode = {vcode}`)\n\n"
+                  f"> 本 Release 为 `dev` 分支的**滚动预览测试版（Rolling Pre-release）**，由 GitHub Actions 自动跑完全量单测后签名构建并更新最新 APK。\n\n"
+                  f"### 近期提交摘要\n{summary_lines}\n\n"
+                  f"### 校验与下载\n"
+                  f"- **构建提交**：`{sha_short}`\n"
+                  f"- **文件名**：`{apk_name}`\n"
+                  f"- **大小**：`{apk_bytes:,}` 字节（**`{apk_mb} MB`**）\n"
+                  f"- **SHA-256**：`{sha256}`\n"
+                  f"- **国内加速镜像**：[ghfast.top 加速下载]({fallback_url})\n"
+              )
+          else:
+              title = f"LumiIris Studio v{vname}"
+              changelog = (
+                  f"璃瞳 LumiIris v{vname} 正式版（云端 CI 自动签名构建 · 包体 {apk_mb} MB）\n"
+                  f"{summary_lines}\n"
+                  f"• 签名与历史正式版完全一致，可直接覆盖升级安装。"
+              )
+              notice_id = f"release_{vcode}"
+              notice_title = f"璃瞳 v{vname} 正式版已发布"
+              notice_body = (
+                  f"璃瞳 v{vname} 正式版现已上线（{apk_mb} MB，同签名可直接覆盖升级）：\n"
+                  f"{summary_lines}\n\n"
+                  f"前往底部「设置 → 立即检查更新」即可在线升级。"
+              )
+              action_label = "我知道了"
+              release_md = (
+                  f"## 璃瞳 LumiIris Studio v{vname} 正式版（`versionCode = {vcode}`）\n\n"
+                  f"### 更新内容\n{summary_lines}\n\n"
+                  f"### 校验与下载\n"
+                  f"- **文件名**：`{apk_name}`\n"
+                  f"- **大小**：`{apk_bytes:,}` 字节（**`{apk_mb} MB`**）\n"
+                  f"- **SHA-256**：`{sha256}`\n"
+                  f"- **国内加速镜像**：[ghfast.top 加速下载]({fallback_url})\n"
+                  f"- **天翼云盘备用下载**：https://cloud.189.cn/web/share?code=NRfquinUjm6r （访问码：**`9tv6`**）\n"
+              )
+
+          version_json = {
+              "versionCode": vcode,
+              "versionName": dver if channel == "beta" else vname,
+              "minSupportedVersionCode": 1,
+              "forceUpdate": False,
+              "changelog": changelog,
+              "apkUrl": apk_url,
+              "fallbackApkUrl": fallback_url,
+              "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
+              "accessCode": "9tv6",
+              "sha256": sha256,
+              "fileSizeBytes": apk_bytes,
+              "publishedAt": published_at,
+          }
+
+          notices_json = {
+              "notices": [
+                  {
+                      "id": notice_id,
+                      "title": notice_title,
+                      "body": notice_body,
+                      "priority": "HIGH",
+                      "actionLabel": action_label,
+                      "showAsModalOnStartup": True,
+                      "publishedAt": published_at,
+                  }
+              ]
+          }
+
+          runner_temp = os.environ["RUNNER_TEMP"]
+          with open(os.path.join(runner_temp, "release_title.txt"), "w", encoding="utf-8") as f:
+              f.write(title)
+          with open(os.path.join(runner_temp, "release_notes.md"), "w", encoding="utf-8") as f:
+              f.write(release_md)
+          with open(os.path.join(runner_temp, "version.json"), "w", encoding="utf-8") as f:
+              json.dump(version_json, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          with open(os.path.join(runner_temp, "notices.json"), "w", encoding="utf-8") as f:
+              json.dump(notices_json, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+        run: |
+          RELEASE_TITLE=$(cat "${RUNNER_TEMP}/release_title.txt")
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+
+          if [ "$CHANNEL" = "beta" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f beta-latest HEAD
+            git push origin refs/tags/beta-latest --force
+
+            if gh release view beta-latest >/dev/null 2>&1; then
+              OLD_ASSETS=$(gh release view beta-latest --json assets -q '.assets[].name' || true)
+              for asset in $OLD_ASSETS; do
+                if [[ "$asset" == *.apk ]]; then
+                  gh release delete-asset beta-latest "$asset" --yes || true
+                fi
+              done
+              gh release upload beta-latest "$APK_PATH" --clobber
+              gh release edit beta-latest --prerelease --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
+            else
+              gh release create beta-latest "$APK_PATH" --prerelease --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
+            fi
+          else
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$APK_PATH" --clobber
+              gh release edit "$RELEASE_TAG" --latest --prerelease=false --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$RELEASE_TAG" "$APK_PATH" --latest --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
+            fi
+          fi
+
+      - name: Update branch manifests and purge jsDelivr CDN
+        env:
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          TARGET_BRANCH: ${{ steps.meta.outputs.target_branch }}
+          DISPLAY_VERSION: ${{ steps.meta.outputs.display_version }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$TARGET_BRANCH"
+          git checkout -B "$TARGET_BRANCH" "origin/${TARGET_BRANCH}"
+
+          cp "${RUNNER_TEMP}/version.json" version.json
+          cp "${RUNNER_TEMP}/notices.json" notices.json
+
+          if [ "$CHANNEL" = "official" ] && [ -f README.md ]; then
+            python3 - <<'PY'
+          import os, re
+          vname = os.environ["VERSION_NAME"]
+          with open("README.md", "r", encoding="utf-8") as f:
+              text = f.read()
+          updated = re.sub(r"release-v[0-9]+\.[0-9]+\.[0-9]+", f"release-v{vname}", text)
+          with open("README.md", "w", encoding="utf-8") as f:
+              f.write(updated)
+          PY
+          fi
+
+          git add version.json notices.json
+          if [ "$CHANNEL" = "official" ] && [ -f README.md ]; then
+            git add README.md
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): update ${TARGET_BRANCH} manifests for v${DISPLAY_VERSION} [skip ci]"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          fi
+
+          curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/version.json" || true
+          echo ""
+          curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/notices.json" || true
+          echo ""

@@ -6,12 +6,12 @@
 ## 1. 支持的三类更新源模式
 客户端在底部 **「设置」→ 开发者模式** 中配置 `serverBaseUrl`，`RemoteApiClient` 按地址类型自动路由：
 
-1. **开源主仓库静态清单模式（官方默认，推荐）**
-   - 官方正式版默认指向开源主仓库：`https://github.com/SuRanHF/lumiiris-studio`
-   - 拉取优先级：**jsDelivr CDN**（`https://cdn.jsdelivr.net/gh/{owner}/{repo}@{master|main}/{file}`）→ **GitHub Raw**（`https://raw.githubusercontent.com/{owner}/{repo}/{master|main}/{file}`）→ **GitHub Releases API**（`/releases/latest` 兜底）。
-   - 老版本（`v2.0.12 ~ v2.1.8`）保存的旧源 `lumiiris-releases` 在升级后由 `RemoteApiClient.migrateLegacyServerUrl()` 自动迁移至 `SuRanHF/lumiiris-studio`。
-2. **独立测试通道 / Gitee 镜像仓库模式**
-   - 内部测试版默认指向独立仓库：`https://gitee.com/wanoujj/lumiiris-test-releases`（自动回退至 `https://github.com/SuRanHF/lumiiris-test-releases`）。
+1. **开源主仓库单仓双分支模式（官方默认，推荐）**
+   - 官方正式版默认指向开源主仓库 `master` 分支：`https://github.com/SuRanHF/lumiiris-studio`
+   - 滚动测试版默认指向开源主仓库 `dev` 分支：`https://github.com/SuRanHF/lumiiris-studio/tree/dev`
+   - 拉取优先级：**jsDelivr CDN**（`https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{file}`）→ **GitHub Raw**（`https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{file}`）→ **GitHub Releases API**（正式版 `/releases/latest`，测试版 `/releases/tags/beta-latest`）。
+   - 老版本（`v2.0.12 ~ v2.1.9`）保存的旧源 `lumiiris-releases` / `lumiiris-test-releases` 在升级后由 `RemoteApiClient.migrateLegacyServerUrl()` 自动迁移至主仓库对应分支。
+2. **自定义 Gitee / GitHub 镜像仓库模式**
    - 也支持任意自定义 Gitee / GitHub 仓库地址。
 3. **自建 HTTP REST API / 静态 JSON 模式（可选）**
    - 直接填入静态 `.json` 地址，或自建域名/公网 IP（如 `https://api.yourdomain.com`），按下方 REST 路径请求 `GET` + `application/json`（UTF-8）。

@@ -1,12 +1,14 @@
 # 06. 发布通道、热更新与远端推送接入指南
 
-## 1. 开源单仓发布体系（当前默认架构）
-自 `v2.1.9` 起，**璃瞳 · LumiIris Studio** 采用「正式版开源主仓库合一 + 测试版独立仓库」双通道结构：
+## 1. 开源单仓双分支自动发布体系（当前默认架构）
+**璃瞳 · LumiIris Studio** 将正式版与测试版统一收敛在开源主仓库 [`SuRanHF/lumiiris-studio`](https://github.com/SuRanHF/lumiiris-studio) 内，通过分支与 GitHub Actions（`.github/workflows/release-apk.yml`）全自动运行：
 
-| 通道 | 托管仓库 | 作用与拉取链路 |
+| 通道 | 分支 / Release | 触发方式与拉取链路 |
 | :--- | :--- | :--- |
-| **官方正式版（默认）** | [`SuRanHF/lumiiris-studio`](https://github.com/SuRanHF/lumiiris-studio) | 源码、GitHub Releases（APK）、根目录 `version.json` / `notices.json` / `resources.json` 合一托管；App 优先经 **jsDelivr CDN** 国内加速拉取，自动回退 GitHub Raw / Releases API 与备用加速/网盘直链。 |
-| **内部测试版** | [`SuRanHF/lumiiris-test-releases`](https://github.com/SuRanHF/lumiiris-test-releases) | 独立托管高频日常预览构建与预发布（Pre-release），避免刷屏打扰开源主仓库 Star/Watch 用户；支持 Gitee → jsDelivr → GitHub 回退。 |
+| **官方正式版（默认）** | `master` 分支 + `vX.Y.Z` Latest Release | 推送 `vX.Y.Z` 正式 Tag（或手动触发 `channel=official`）→ 云端跑 6 模块单测 → 使用 GitHub Secrets 签名编译 Release APK → 发布 Latest Release、更新 `master` 根目录 `version.json`/`notices.json` 并刷新 jsDelivr `@master` CDN。 |
+| **滚动测试版（Beta）** | `dev` 分支 + 唯一滚动 Pre-release `beta-latest` | 推送 `vX.Y.Z-beta.N` / `test-*` Tag（或手动触发 `channel=beta`）→ 云端跑单测并签名编译 → 覆盖更新唯一滚动预发布 `beta-latest`、更新 `dev` 分支 `version.json`/`notices.json` 并刷新 jsDelivr `@dev` CDN（方便随时远程更新手机且不刷屏主仓库 Releases）。 |
+
+> 旧版本（`v2.0.12 ~ v2.1.9`）遗留的 `lumiiris-releases` / `lumiiris-test-releases` 地址在客户端升级后均由 `RemoteApiClient.migrateLegacyServerUrl()` 自动迁移至单仓对应分支。
 
 ### 发布新正式版标准流程
 1. 在 `app/build.gradle.kts` 同步递增 `versionCode`（+1）与 `versionName`（常规迭代 +0.01）。

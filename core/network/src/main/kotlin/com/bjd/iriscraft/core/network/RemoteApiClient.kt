@@ -59,18 +59,25 @@ class RemoteApiClient(
     companion object {
         const val GITHUB_OFFICIAL_REPO = "https://github.com/SuRanHF/lumiiris-studio"
         const val DEFAULT_OFFICIAL_REPO = GITHUB_OFFICIAL_REPO
+        const val GITHUB_TEST_REPO = "https://github.com/SuRanHF/lumiiris-studio/tree/dev"
+        const val DEFAULT_TEST_REPO = GITHUB_TEST_REPO
         const val GITEE_OFFICIAL_REPO = "https://gitee.com/wanoujj/lumiiris-releases"
         const val GITEE_TEST_REPO = "https://gitee.com/wanoujj/lumiiris-test-releases"
-        const val GITHUB_TEST_REPO = "https://github.com/SuRanHF/lumiiris-test-releases"
         const val DEFAULT_CLOUD_DRIVE_URL = "https://cloud.189.cn/web/share?code=NRfquinUjm6r"
         const val DEFAULT_CLOUD_DRIVE_ACCESS_CODE = "9tv6"
         const val GITHUB_FALLBACK_REPO = GITHUB_OFFICIAL_REPO
 
-        fun isTestChannelUrl(url: String): Boolean =
+        private val DEV_BRANCH_URL_REGEX =
+            Regex("lumiiris-studio(?:/tree/|@|#|\\?branch=)dev(?:$|/|\\?|#)", RegexOption.IGNORE_CASE)
+
+        fun isLegacyTestChannelUrl(url: String): Boolean =
             url.contains("lumiiris-test-releases", ignoreCase = true)
 
+        fun isTestChannelUrl(url: String): Boolean =
+            isLegacyTestChannelUrl(url) || DEV_BRANCH_URL_REGEX.containsMatchIn(url)
+
         fun isLegacyOfficialChannelUrl(url: String): Boolean =
-            url.contains("lumiiris-releases", ignoreCase = true) && !isTestChannelUrl(url)
+            url.contains("lumiiris-releases", ignoreCase = true) && !isLegacyTestChannelUrl(url)
 
         fun isOfficialChannelUrl(url: String): Boolean =
             (url.contains("lumiiris-studio", ignoreCase = true) || isLegacyOfficialChannelUrl(url)) &&
@@ -78,10 +85,10 @@ class RemoteApiClient(
 
         fun migrateLegacyServerUrl(storedUrl: String?): String {
             val clean = storedUrl?.trim().orEmpty()
-            return if (clean.isBlank() || isLegacyOfficialChannelUrl(clean)) {
-                DEFAULT_OFFICIAL_REPO
-            } else {
-                clean
+            return when {
+                clean.isBlank() || isLegacyOfficialChannelUrl(clean) -> DEFAULT_OFFICIAL_REPO
+                isLegacyTestChannelUrl(clean) -> DEFAULT_TEST_REPO
+                else -> clean
             }
         }
     }
@@ -98,7 +105,7 @@ class RemoteApiClient(
             val clean = normalizeBaseUrl(baseUrl)
             val channelRepos = resolveBuiltinChannelRepos(clean)
             if (channelRepos != null) {
-                val (giteeRepo, ghRepo, channelLabel) = channelRepos
+                val (giteeRepo, ghRepo, preferredBranches, _, channelLabel) = channelRepos
                 var giteeMsg: String? = null
                 if (giteeRepo != null) {
                     val giteeAttempt = runCatching {
@@ -109,13 +116,13 @@ class RemoteApiClient(
                     }
                     giteeMsg = giteeAttempt.exceptionOrNull()?.message ?: "未知错误"
                 }
-                for (branch in listOf("master", "main")) {
+                for (branch in preferredBranches) {
                     val cdnAttempt = runCatching {
                         probeSingleUrl(jsDelivrUrl(ghRepo.first, ghRepo.second, "version.json", branch))
                     }
                     if (cdnAttempt.isSuccess) {
                         val suffix = if (giteeMsg != null) " · Gitee 暂不可用" else ""
-                        return@runCatching cdnAttempt.getOrThrow() to "jsDelivr CDN 加速源（$channelLabel$suffix）"
+                        return@runCatching cdnAttempt.getOrThrow() to "jsDelivr CDN 加速源（$channelLabel @$branch$suffix）"
                     }
                 }
                 val ghAttempt = runCatching {
@@ -163,14 +170,16 @@ class RemoteApiClient(
             val clean = normalizeBaseUrl(baseUrl)
             val channelRepos = resolveBuiltinChannelRepos(clean)
             if (channelRepos != null) {
-                val (giteeRepo, ghRepo, channelLabel) = channelRepos
+                val (giteeRepo, ghRepo, preferredBranches, releaseApiEndpoint, channelLabel) = channelRepos
                 var giteeMsg: String? = null
                 if (giteeRepo != null) {
                     val primaryResult = runCatching { fetchFromGitee(giteeRepo.first, giteeRepo.second) }
                     if (primaryResult.isSuccess) return@runCatching primaryResult.getOrThrow()
                     giteeMsg = primaryResult.exceptionOrNull()?.message ?: "不可达"
                 }
-                val ghResult = runCatching { fetchFromGitHub(ghRepo.first, ghRepo.second) }
+                val ghResult = runCatching {
+                    fetchFromGitHub(ghRepo.first, ghRepo.second, preferredBranches, releaseApiEndpoint)
+                }
                 if (ghResult.isSuccess) return@runCatching ghResult.getOrThrow()
                 val ghMsg = ghResult.exceptionOrNull()?.message ?: "不可达"
                 if (giteeMsg != null) {
@@ -206,19 +215,26 @@ class RemoteApiClient(
     private data class BuiltinChannelRepos(
         val giteeRepo: Pair<String, String>?,
         val githubRepo: Pair<String, String>,
+        val preferredBranches: List<String>,
+        val releaseApiEndpoint: String,
         val channelLabel: String
     )
 
     private fun resolveBuiltinChannelRepos(cleanUrl: String): BuiltinChannelRepos? = when {
         isTestChannelUrl(cleanUrl) -> BuiltinChannelRepos(
-            giteeRepo = parseGiteeRepo(cleanUrl) ?: parseGiteeRepo(GITEE_TEST_REPO)!!,
-            githubRepo = parseGitHubRepo(cleanUrl) ?: parseGitHubRepo(GITHUB_TEST_REPO)!!,
+            giteeRepo = parseGiteeRepo(cleanUrl)?.takeIf { !isLegacyTestChannelUrl(cleanUrl) },
+            githubRepo = parseGitHubRepo(cleanUrl)?.takeIf { !isLegacyTestChannelUrl(cleanUrl) }
+                ?: parseGitHubRepo(GITHUB_OFFICIAL_REPO)!!,
+            preferredBranches = listOf("dev"),
+            releaseApiEndpoint = "tags/beta-latest",
             channelLabel = "测试版"
         )
         isOfficialChannelUrl(cleanUrl) -> BuiltinChannelRepos(
             giteeRepo = parseGiteeRepo(cleanUrl)?.takeIf { !isLegacyOfficialChannelUrl(cleanUrl) },
             githubRepo = parseGitHubRepo(cleanUrl)?.takeIf { !isLegacyOfficialChannelUrl(cleanUrl) }
                 ?: parseGitHubRepo(GITHUB_OFFICIAL_REPO)!!,
+            preferredBranches = listOf("master", "main"),
+            releaseApiEndpoint = "latest",
             channelLabel = "正式版"
         )
         else -> null
@@ -257,12 +273,19 @@ class RemoteApiClient(
     private fun jsDelivrUrl(owner: String, repo: String, file: String, branch: String = "master"): String =
         "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$file"
 
-    private fun githubCandidateUrls(owner: String, repo: String, file: String): List<String> = listOf(
-        jsDelivrUrl(owner, repo, file, "master"),
-        jsDelivrUrl(owner, repo, file, "main"),
-        "https://raw.githubusercontent.com/$owner/$repo/master/$file",
-        "https://raw.githubusercontent.com/$owner/$repo/main/$file"
-    )
+    private fun githubCandidateUrls(
+        owner: String,
+        repo: String,
+        file: String,
+        branches: List<String> = listOf("master", "main")
+    ): List<String> = buildList {
+        for (branch in branches) {
+            add(jsDelivrUrl(owner, repo, file, branch))
+        }
+        for (branch in branches) {
+            add("https://raw.githubusercontent.com/$owner/$repo/$branch/$file")
+        }
+    }
 
     private fun tryFetchJsonFromUrl(url: String): String? = runCatching {
         okHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
@@ -271,15 +294,20 @@ class RemoteApiClient(
         }
     }.getOrNull()
 
-    private fun fetchFromGitHub(owner: String, repo: String): AppVersionInfo {
-        for (url in githubCandidateUrls(owner, repo, "version.json")) {
+    private fun fetchFromGitHub(
+        owner: String,
+        repo: String,
+        branches: List<String> = listOf("master", "main"),
+        releaseApiEndpoint: String = "latest"
+    ): AppVersionInfo {
+        for (url in githubCandidateUrls(owner, repo, "version.json", branches)) {
             val body = tryFetchJsonFromUrl(url)
             if (body != null) {
                 runCatching { return json.decodeFromString<AppVersionInfo>(body) }
             }
         }
 
-        val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+        val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/$releaseApiEndpoint"
         val apiReq = Request.Builder()
             .url(apiUrl)
             .header("Accept", "application/vnd.github+json")
@@ -367,7 +395,7 @@ class RemoteApiClient(
         val clean = normalizeBaseUrl(baseUrl)
         val channelRepos = resolveBuiltinChannelRepos(clean)
         if (channelRepos != null) {
-            val (giteeRepo, ghRepo, _) = channelRepos
+            val (giteeRepo, ghRepo, preferredBranches, _, _) = channelRepos
             if (giteeRepo != null) {
                 for (branch in listOf("main", "master")) {
                     val url = "https://gitee.com/${giteeRepo.first}/${giteeRepo.second}/raw/$branch/$repoFileName"
@@ -380,7 +408,7 @@ class RemoteApiClient(
                     if (parsed != null) return parsed
                 }
             }
-            for (ghTryUrl in githubCandidateUrls(ghRepo.first, ghRepo.second, repoFileName)) {
+            for (ghTryUrl in githubCandidateUrls(ghRepo.first, ghRepo.second, repoFileName, preferredBranches)) {
                 val body = tryFetchJsonFromUrl(ghTryUrl)
                 if (body != null) {
                     runCatching { return parseJson(body) }

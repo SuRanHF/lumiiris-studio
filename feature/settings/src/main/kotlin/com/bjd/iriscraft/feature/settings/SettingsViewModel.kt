@@ -143,14 +143,14 @@ class SettingsViewModel(
 
     fun switchUpdateChannel(isTestChannel: Boolean) {
         val targetUrl = if (isTestChannel) {
-            RemoteApiClient.GITEE_TEST_REPO
+            RemoteApiClient.DEFAULT_TEST_REPO
         } else {
             RemoteApiClient.DEFAULT_OFFICIAL_REPO
         }
         viewModelScope.launch {
             prefsStore.setServerBaseUrl(targetUrl)
             val label = if (isTestChannel) "测试版" else "正式版"
-            val route = if (isTestChannel) "Gitee → GitHub → 天翼云盘" else "jsDelivr CDN → GitHub 主仓库 → 天翼云盘"
+            val route = if (isTestChannel) "jsDelivr CDN (@dev) → GitHub 滚动测试版" else "jsDelivr CDN (@master) → GitHub 主仓库"
             _uiState.update {
                 it.copy(
                     pingStatusText = null,

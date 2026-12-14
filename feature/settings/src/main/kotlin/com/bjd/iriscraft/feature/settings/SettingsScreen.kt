@@ -479,9 +479,9 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (isTestChannel) {
-                            "更新通道切换（当前：测试版 · Gitee → GitHub → 天翼云盘）"
+                            "更新通道切换（当前：测试版 · jsDelivr CDN @dev → GitHub 滚动测试版）"
                         } else {
-                            "更新通道切换（当前：正式版 · jsDelivr CDN → GitHub 主仓库 → 天翼云盘）"
+                            "更新通道切换（当前：正式版 · jsDelivr CDN @master → GitHub 主仓库）"
                         },
                         fontSize = 11.sp,
                         color = palette.textSecondary
@@ -498,10 +498,10 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         StudioPrimaryButton(
-                            text = "测试版(测试)",
+                            text = "测试版(dev)",
                             secondary = !isTestChannel,
                             onClick = {
-                                serverInput = RemoteApiClient.GITEE_TEST_REPO
+                                serverInput = RemoteApiClient.DEFAULT_TEST_REPO
                                 viewModel.switchUpdateChannel(isTestChannel = true)
                             },
                             modifier = Modifier.weight(1f)
