@@ -1,14 +1,14 @@
 {
-  "versionCode": 43,
-  "versionName": "2.1.10-beta.43",
+  "versionCode": 44,
+  "versionName": "2.1.11-beta.44",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "璃瞳 LumiIris v2.1.10-beta.43 滚动测试版（云端 CI 自动签名构建 · 包体 24.77 MB · Commit ae8de1d）\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n• fix(oss): restore standard multi-line formatting in GPL-3.0 LICENSE\n• docs(oss): add GPL-3.0 LICENSE, CONTRIBUTING guide, refresh README, and harden .gitignore\n• 签名与正式版完全一致，可直接覆盖升级安装。",
-  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.10-beta.43.apk",
-  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.10-beta.43.apk",
+  "changelog": "璃瞳 LumiIris v2.1.11-beta.44 滚动测试版（云端 CI 自动签名构建 · 包体 24.77 MB · Commit b908de0）\n• fix(psd): prevent hidden draft layers on tiled sheets from triggering false 2x color-variant duplication (v2.1.11)\n• chore(release): update dev manifests for v2.1.10-beta.43 [skip ci]\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n• 签名与正式版完全一致，可直接覆盖升级安装。",
+  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.11-beta.44.apk",
+  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.11-beta.44.apk",
   "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
   "accessCode": "9tv6",
-  "sha256": "125c56c2bd72776fb5eaf8cfad82f64cacfc87989ebc300ec97ea620c8415b91",
+  "sha256": "f83968384eee9b84efc9cc79f39d0f0e0cddbee1d61550887a28b62cb23bfe9c",
   "fileSizeBytes": 25972562,
-  "publishedAt": "2026-12-14T16:27:33+08:00"
+  "publishedAt": "2026-12-16T20:20:59+08:00"
 }

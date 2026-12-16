@@ -1,13 +1,13 @@
 {
   "notices": [
     {
-      "id": "beta_43_ae8de1d",
-      "title": "璃瞳滚动测试版 v2.1.10-beta.43 已更新",
-      "body": "云端已自动构建最新测试包（24.77 MB，同签名直接覆盖安装）：\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n• fix(oss): restore standard multi-line formatting in GPL-3.0 LICENSE\n• docs(oss): add GPL-3.0 LICENSE, CONTRIBUTING guide, refresh README, and harden .gitignore\n\n前往底部「设置 → 立即检查更新」即可在线升级体验。",
+      "id": "beta_44_b908de0",
+      "title": "璃瞳滚动测试版 v2.1.11-beta.44 已更新",
+      "body": "云端已自动构建最新测试包（24.77 MB，同签名直接覆盖安装）：\n• fix(psd): prevent hidden draft layers on tiled sheets from triggering false 2x color-variant duplication (v2.1.11)\n• chore(release): update dev manifests for v2.1.10-beta.43 [skip ci]\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n\n前往底部「设置 → 立即检查更新」即可在线升级体验。",
       "priority": "HIGH",
       "actionLabel": "立即体验测试版",
       "showAsModalOnStartup": true,
-      "publishedAt": "2026-12-14T16:27:33+08:00"
+      "publishedAt": "2026-12-16T20:20:59+08:00"
     }
   ]
 }
