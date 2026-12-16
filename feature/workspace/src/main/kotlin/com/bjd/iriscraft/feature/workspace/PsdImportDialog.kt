@@ -96,13 +96,7 @@ fun PsdImportDialog(
     }
 
     var modeIndex by remember(doc, hasColorVariants) {
-        mutableIntStateOf(
-            when {
-                hasColorVariants -> 3
-                splittableItems.size > 1 -> 2
-                else -> 0
-            }
-        )
+        mutableIntStateOf(if (hasColorVariants) 3 else 0)
     }
     var editableLayers by remember(session) {
         mutableStateOf(

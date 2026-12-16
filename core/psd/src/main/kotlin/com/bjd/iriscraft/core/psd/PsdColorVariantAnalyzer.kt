@@ -97,6 +97,19 @@ class PsdColorVariantAnalyzer(
             // Verify there are meaningfully distinct colors (not just shading layers of the same color)
             if (!hasDistinctColors(overlappingCluster)) continue
 
+            // Prevent tiled multi-eye sheets (e.g. 15 visible non-overlapping color tiles plus
+            // 2 hidden backup/draft layers that happen to overlap at one tile) from being misclassified
+            // as stacked single-position color variants (1:1 PC PsdAnalyzers.cs parity).
+            if (!inExplicitColorFolder) {
+                val overlapIds = overlappingCluster.mapTo(HashSet()) { it.layer.node.id }
+                val visibleInCluster = overlappingCluster.count { it.layer.node.visible }
+                val visibleOutsideCluster = nonStructural.count {
+                    it.layer.node.id !in overlapIds && it.layer.node.visible
+                }
+                if (visibleInCluster == 0 && visibleOutsideCluster >= 2) continue
+                if (visibleOutsideCluster >= 4 && visibleOutsideCluster > overlappingCluster.size) continue
+            }
+
             if (overlappingCluster.size > bestCluster.size) {
                 bestCluster = overlappingCluster
                 bestParentName = groupName
