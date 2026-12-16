@@ -37,6 +37,88 @@ class PsdColorVariantAnalyzerTest {
         }
     }
 
+    @Test
+    fun `tiledSheetWithHiddenOverlappingDraftLayersIsNotMisclassifiedAsColorVariants`() {
+        val bytes = buildTiledSheetWithHiddenOverlappingDraftsPsd()
+        val tmp = File.createTempFile("tiled_hidden_drafts_", ".psd")
+        try {
+            tmp.writeBytes(bytes)
+            val doc = parser.parseMetadata(tmp)
+            val analysis = analyzer.analyze(tmp, doc)
+
+            assertTrue(
+                "Expected tiled multi-eye sheet with hidden overlapping drafts not to trigger Mode D variants, got=${analysis.variants.map { it.name }}",
+                analysis.variants.isEmpty()
+            )
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun buildTiledSheetWithHiddenOverlappingDraftsPsd(): ByteArray {
+        val w = 128
+        val h = 96
+        val baos = ByteArrayOutputStream()
+        val dos = DataOutputStream(baos)
+
+        dos.writeBytes("8BPS")
+        dos.writeShort(1)
+        dos.write(ByteArray(6))
+        dos.writeShort(4)
+        dos.writeInt(h)
+        dos.writeInt(w)
+        dos.writeShort(8)
+        dos.writeShort(3)
+        dos.writeInt(0)
+        dos.writeInt(0)
+
+        val tileSize = 16
+        val tileLen = 2 + tileSize * tileSize
+        // 6 visible non-overlapping root tiles + 2 hidden overlapping draft layers at a separate slot
+        data class TileSpec(val left: Int, val top: Int, val name: String, val hidden: Boolean, val r: Int, val g: Int, val b: Int)
+        val specs = listOf(
+            TileSpec(8, 8, "tile_1", false, 230, 50, 70),
+            TileSpec(32, 8, "tile_2", false, 235, 185, 35),
+            TileSpec(56, 8, "tile_3", false, 45, 165, 230),
+            TileSpec(80, 8, "tile_4", false, 100, 195, 75),
+            TileSpec(8, 32, "tile_5", false, 155, 85, 225),
+            TileSpec(32, 32, "tile_6", false, 225, 115, 185),
+            TileSpec(56, 64, "draft_13", true, 240, 60, 60),
+            TileSpec(58, 66, "draft_17", true, 40, 140, 240)
+        )
+
+        val layerInfo = ByteArrayOutputStream()
+        val lOut = DataOutputStream(layerInfo)
+        lOut.writeShort(specs.size)
+
+        for (s in specs) {
+            writeLayerRec(
+                out = lOut,
+                top = s.top,
+                left = s.left,
+                bottom = s.top + tileSize,
+                right = s.left + tileSize,
+                chLen = tileLen,
+                name = s.name,
+                hidden = s.hidden,
+                lsct = null
+            )
+        }
+        for (s in specs) {
+            writeSolidRgbaChannels(lOut, tileSize, tileSize, s.r, s.g, s.b, 255)
+        }
+
+        val layerBytes = layerInfo.toByteArray()
+        dos.writeInt(4 + layerBytes.size)
+        dos.writeInt(layerBytes.size)
+        dos.write(layerBytes)
+
+        dos.writeShort(0)
+        repeat(4) { repeat(w * h) { dos.writeByte(255) } }
+        dos.flush()
+        return baos.toByteArray()
+    }
+
     private fun buildMultiColorEyePsd(): ByteArray {
         val w = 32
         val h = 32

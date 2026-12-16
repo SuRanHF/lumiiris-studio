@@ -244,32 +244,39 @@ class EyeAutoSplitAnalyzer {
                 cropHeight = r.height
             )
         }
-        val fps = rasters.map { raster ->
+        val tightBounds = rasters.map { raster ->
+            OuterIrisColorCore.findTightVisibleBounds(raster.argbPixels, raster.width, raster.height)
+        }
+        val fps = rasters.mapIndexed { idx, raster ->
+            val b = tightBounds[idx]
             val hasAlpha = raster.argbPixels.any { ((it ushr 24) and 0xFF) < 32 }
             val (bgR, bgG, bgB) = if (hasAlpha) {
                 Triple(255, 255, 255)
             } else {
                 estimateBorderBgColor(raster.argbPixels, raster.width, raster.height)
             }
+            val bw = (b[2] - b[0]).coerceAtLeast(1)
+            val bh = (b[3] - b[1]).coerceAtLeast(1)
             val reg = DetectedEyeRegion(
                 index = 0,
-                boundsLeft = 0,
-                boundsTop = 0,
-                boundsRight = raster.width,
-                boundsBottom = raster.height,
-                cropLeft = 0,
-                cropTop = 0,
-                cropSize = min(raster.width, raster.height),
-                centerX = raster.width * 0.5f,
-                centerY = raster.height * 0.5f,
-                areaPixels = raster.width * raster.height,
+                boundsLeft = b[0],
+                boundsTop = b[1],
+                boundsRight = b[2],
+                boundsBottom = b[3],
+                cropLeft = b[0],
+                cropTop = b[1],
+                cropSize = min(bw, bh),
+                centerX = (b[0] + b[2]) * 0.5f,
+                centerY = (b[1] + b[3]) * 0.5f,
+                areaPixels = bw * bh,
                 rowIndex = 0,
                 colIndex = 0
             )
             buildFingerprint(raster, reg, hasAlpha, bgR, bgG, bgB)
         }
-        val outerFps = rasters.map { raster ->
-            OuterIrisColorCore.extractFromArgb(raster.argbPixels, raster.width, raster.height, 0, 0, raster.width, raster.height)
+        val outerFps = rasters.mapIndexed { idx, raster ->
+            val b = tightBounds[idx]
+            OuterIrisColorCore.extractFromArgb(raster.argbPixels, raster.width, raster.height, b[0], b[1], b[2], b[3])
         }
         return buildSplitPlan(rasters[0].width, rasters[0].height, regions, fps, outerFps)
     }

@@ -479,6 +479,42 @@ class EyeAutoSplitAnalyzerTest {
         assertTrue(pairCx(plan.pairGroups[2]) - pairCx(plan.pairGroups[0]) > 200f)
     }
 
+    @Test
+    fun `analyzePreSegmentedRasters detects plain and heart color family despite transparent outer padding`() {
+        fun makePaddedEye(irisArgb: Int, withHeartPupil: Boolean): DecodedRaster {
+            val side = 128
+            val px = IntArray(side * side) // 0x00000000 transparent padding around the eyeball
+            val cx = side * 0.5f
+            val cy = side * 0.5f
+            val r = 40f // leaves ~24px transparent margin on every side
+            for (y in 0 until side) {
+                for (x in 0 until side) {
+                    val dx = (x - cx) / r
+                    val dy = (y - cy) / r
+                    val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (d > 1.0f) continue
+                    var col = 0xFF1C2028.toInt()
+                    if (d < 0.86f) col = irisArgb
+                    if (d < 0.36f) col = if (withHeartPupil) 0xFFFDF2F8.toInt() else 0xFF111318.toInt()
+                    px[y * side + x] = col
+                }
+            }
+            return DecodedRaster(side, side, px)
+        }
+
+        val roseIris = 0xFFC82848.toInt()
+        val rasters = listOf(
+            makePaddedEye(roseIris, false),
+            makePaddedEye(roseIris, false),
+            makePaddedEye(roseIris, true),
+            makePaddedEye(roseIris, true)
+        )
+        val plan = analyzer.analyzePreSegmentedRasters(rasters)
+        assertEquals(2, plan.pairGroups.size)
+        assertEquals(2, plan.dedupedPairGroups.size)
+        assertEquals(listOf(1, 1), plan.pairColorFamilyIndices)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,
