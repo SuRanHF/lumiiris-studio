@@ -1,7 +1,7 @@
 # 璃瞳 · LumiIris Studio
 
 [![Android CI](https://github.com/SuRanHF/lumiiris-studio/actions/workflows/android-ci.yml/badge.svg)](https://github.com/SuRanHF/lumiiris-studio/actions/workflows/android-ci.yml)
-[![Version](https://img.shields.io/badge/release-v2.1.9-4F46E5.svg)](https://github.com/SuRanHF/lumiiris-studio/releases/latest)
+[![Version](https://img.shields.io/badge/release-v2.1.11-4F46E5.svg)](https://github.com/SuRanHF/lumiiris-studio/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-3DDC84.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%2B%20Compose-7F52FF.svg)](https://kotlinlang.org)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
