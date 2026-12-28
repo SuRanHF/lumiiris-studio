@@ -1,5 +1,11 @@
 package com.bjd.iriscraft.feature.workspace
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +39,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +61,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedImportIcon
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedLibraryIcon
 import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
 import com.bjd.iriscraft.core.model.ArrangementMode
@@ -253,6 +264,8 @@ internal fun EmptyHomeWorkbenchScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             // 1. Primary Hero Row: Import (Primary Solid) + Eye Library (Secondary Card)
+            var heroImportNonce by remember { mutableIntStateOf(0) }
+            var heroLibraryNonce by remember { mutableIntStateOf(0) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -265,7 +278,10 @@ internal fun EmptyHomeWorkbenchScreen(
                         .weight(1.32f)
                         .height(106.dp)
                         .spotlightTarget("import")
-                        .studioBounceClick(withHaptic = true, onClick = onImportFiles)
+                        .studioBounceClick(withHaptic = true) {
+                            heroImportNonce++
+                            onImportFiles()
+                        }
                 ) {
                     Column(
                         modifier = Modifier
@@ -273,11 +289,11 @@ internal fun EmptyHomeWorkbenchScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            Icons.Rounded.AddPhotoAlternate,
-                            contentDescription = null,
+                        StudioAnimatedImportIcon(
                             tint = palette.onPrimary,
-                            modifier = Modifier.size(24.dp)
+                            triggerNonce = heroImportNonce,
+                            ambientBreath = true,
+                            size = 25.dp
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
@@ -305,7 +321,10 @@ internal fun EmptyHomeWorkbenchScreen(
                         .height(106.dp)
                         .spotlightTarget("library")
                         .border(0.6.dp, palette.divider, RoundedCornerShape(16.dp))
-                        .studioBounceClick(withHaptic = true, onClick = onOpenEyeLibrary)
+                        .studioBounceClick(withHaptic = true) {
+                            heroLibraryNonce++
+                            onOpenEyeLibrary()
+                        }
                 ) {
                     Column(
                         modifier = Modifier
@@ -313,11 +332,10 @@ internal fun EmptyHomeWorkbenchScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            Icons.Rounded.FolderSpecial,
-                            contentDescription = null,
+                        StudioAnimatedLibraryIcon(
                             tint = palette.primary,
-                            modifier = Modifier.size(22.dp)
+                            triggerNonce = heroLibraryNonce,
+                            size = 24.dp
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
@@ -575,6 +593,16 @@ private fun QuickStartStarterCard(
 ) {
     val palette = LocalStudioPalette.current
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 4f)) }
+    val infinite = rememberInfiniteTransition(label = "starterIcon_${spec.id}")
+    val breathe by infinite.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "starterBreathe"
+    )
 
     Surface(
         shape = RoundedCornerShape(13.dp),
@@ -590,7 +618,7 @@ private fun QuickStartStarterCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // Miniature crisp geometric eye icon indicating the preset topology
+            // Miniature crisp animated vector eye icon indicating the preset topology
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -603,27 +631,30 @@ private fun QuickStartStarterCard(
                     val cy = size.height * 0.5f
                     when (spec.id) {
                         "pair_14", "pair_12" -> {
-                            val r = if (spec.id == "pair_12") 4.2.dp.toPx() else 5.dp.toPx()
-                            drawCircle(palette.primary.copy(alpha = 0.22f), r, Offset(cx - r * 1.1f, cy))
-                            drawCircle(palette.primary, r * 0.45f, Offset(cx - r * 1.1f, cy))
-                            drawCircle(palette.primary.copy(alpha = 0.22f), r, Offset(cx + r * 1.1f, cy))
-                            drawCircle(palette.primary, r * 0.45f, Offset(cx + r * 1.1f, cy))
+                            val r = (if (spec.id == "pair_12") 4.2.dp.toPx() else 5.dp.toPx()) * breathe
+                            drawCircle(palette.primary.copy(alpha = 0.22f), r, Offset(cx - r * 1.08f, cy))
+                            drawCircle(palette.primary, r * 0.45f, Offset(cx - r * 1.08f, cy))
+                            drawCircle(Color.White.copy(alpha = 0.9f), r * 0.16f, Offset(cx - r * 1.24f, cy - r * 0.16f))
+                            drawCircle(palette.primary.copy(alpha = 0.22f), r, Offset(cx + r * 1.08f, cy))
+                            drawCircle(palette.primary, r * 0.45f, Offset(cx + r * 1.08f, cy))
+                            drawCircle(Color.White.copy(alpha = 0.9f), r * 0.16f, Offset(cx + r * 1.24f, cy - r * 0.16f))
                         }
                         "base_16" -> {
-                            val rOuter = 9.dp.toPx()
+                            val rOuter = 9.dp.toPx() * breathe
                             drawCircle(
-                                color = palette.primary.copy(alpha = 0.6f),
+                                color = palette.primary.copy(alpha = 0.62f),
                                 radius = rOuter,
                                 center = Offset(cx, cy),
                                 style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash)
                             )
-                            drawCircle(palette.primary.copy(alpha = 0.24f), rOuter * 0.65f, Offset(cx, cy))
-                            drawCircle(palette.primary, rOuter * 0.32f, Offset(cx, cy))
+                            drawCircle(palette.primary.copy(alpha = 0.24f), 5.8.dp.toPx(), Offset(cx, cy))
+                            drawCircle(palette.primary, 2.9.dp.toPx(), Offset(cx, cy))
                         }
                         else -> {
-                            val r = 6.5.dp.toPx()
+                            val r = 6.5.dp.toPx() * breathe
                             drawCircle(palette.primary.copy(alpha = 0.22f), r, Offset(cx, cy))
                             drawCircle(palette.primary, r * 0.48f, Offset(cx, cy))
+                            drawCircle(Color.White.copy(alpha = 0.9f), r * 0.16f, Offset(cx - r * 0.18f, cy - r * 0.18f))
                         }
                     }
                 }

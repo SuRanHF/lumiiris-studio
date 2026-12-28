@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,6 +86,7 @@ import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioChip
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedUndoRedoIcon
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.spotlightTarget
@@ -818,6 +820,8 @@ internal fun CanvasFirstPhoneWorkspace(
     val style = LocalUiStyle.current
     // null | "weight" | "eyebase" | "gap"
     var activeTool by remember { mutableStateOf<String?>(null) }
+    var schemeAUndoNonce by remember { mutableIntStateOf(0) }
+    var schemeARedoNonce by remember { mutableIntStateOf(0) }
     val dockFloating = style != UiDesignStyle.CUPERTINO
 
     Column(
@@ -867,20 +871,34 @@ internal fun CanvasFirstPhoneWorkspace(
 
                     Spacer(Modifier.weight(1f))
 
-                    IconButton(onClick = viewModel::undo, enabled = state.canUndo, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = "撤销",
+                    IconButton(
+                        onClick = {
+                            schemeAUndoNonce++
+                            viewModel.undo()
+                        },
+                        enabled = state.canUndo,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        StudioAnimatedUndoRedoIcon(
+                            isRedo = false,
+                            triggerNonce = schemeAUndoNonce,
                             tint = if (state.canUndo) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(17.dp)
+                            size = 17.dp
                         )
                     }
-                    IconButton(onClick = viewModel::redo, enabled = state.canRedo, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Redo,
-                            contentDescription = "重做",
+                    IconButton(
+                        onClick = {
+                            schemeARedoNonce++
+                            viewModel.redo()
+                        },
+                        enabled = state.canRedo,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        StudioAnimatedUndoRedoIcon(
+                            isRedo = true,
+                            triggerNonce = schemeARedoNonce,
                             tint = if (state.canRedo) palette.textPrimary else palette.textSecondary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(17.dp)
+                            size = 17.dp
                         )
                     }
                     Surface(

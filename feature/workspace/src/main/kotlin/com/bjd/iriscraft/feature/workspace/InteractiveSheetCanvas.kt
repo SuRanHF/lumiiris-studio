@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedFlipIcon
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.spotlightTarget
@@ -1893,6 +1894,7 @@ fun InteractiveSheetCanvas(
         }
 
         if (selectedPlacedInstanceId != null && liveDrag == null) {
+            var flipAnimNonce by remember(selectedPlacedInstanceId) { androidx.compose.runtime.mutableIntStateOf(0) }
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = palette.cardBackground.copy(alpha = 0.97f),
@@ -1915,14 +1917,16 @@ fun InteractiveSheetCanvas(
                         modifier = Modifier.padding(end = 4.dp)
                     )
                     IconButton(
-                        onClick = { onToggleMirrorPlacedInstance(selectedPlacedInstanceId) },
+                        onClick = {
+                            flipAnimNonce++
+                            onToggleMirrorPlacedInstance(selectedPlacedInstanceId)
+                        },
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.Flip,
-                            contentDescription = "水平翻转这一颗",
+                        StudioAnimatedFlipIcon(
+                            triggerNonce = flipAnimNonce,
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(17.dp)
+                            size = 17.dp
                         )
                     }
                     IconButton(

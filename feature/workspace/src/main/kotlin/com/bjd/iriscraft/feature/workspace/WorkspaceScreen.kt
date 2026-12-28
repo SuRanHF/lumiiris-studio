@@ -88,7 +88,12 @@ import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedExportIcon
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedImportIcon
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedLibraryIcon
+import com.bjd.iriscraft.core.designsystem.StudioAnimatedUndoRedoIcon
 import com.bjd.iriscraft.core.designsystem.StudioChip
+import com.bjd.iriscraft.core.designsystem.StudioIrisSpinnerLoader
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
@@ -144,6 +149,11 @@ fun WorkspaceScreen(
     var showExportSheet by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var pendingStarterDiameterMm by remember { mutableStateOf<Float?>(null) }
+    var undoAnimNonce by remember { mutableIntStateOf(0) }
+    var redoAnimNonce by remember { mutableIntStateOf(0) }
+    var exportAnimNonce by remember { mutableIntStateOf(0) }
+    var importAnimNonce by remember { mutableIntStateOf(0) }
+    var libraryAnimNonce by remember { mutableIntStateOf(0) }
     var showBatchResizeDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<WorkspaceAssetGroupSummary?>(null) }
     var renameGroupInput by remember { mutableStateOf("") }
@@ -281,40 +291,48 @@ fun WorkspaceScreen(
                     subtitle = "${state.plan.statistics.totalActiveItems}颗 · ${state.plan.statistics.pageCount}页",
                     actions = {
                         IconButton(
-                            onClick = viewModel::undo,
+                            onClick = {
+                                undoAnimNonce++
+                                viewModel.undo()
+                            },
                             enabled = state.canUndo,
                             modifier = Modifier.size(38.dp)
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Undo,
-                                contentDescription = "撤销",
+                            StudioAnimatedUndoRedoIcon(
+                                isRedo = false,
+                                triggerNonce = undoAnimNonce,
                                 tint = if (state.canUndo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp)
+                                size = 20.dp
                             )
                         }
                         IconButton(
-                            onClick = viewModel::redo,
+                            onClick = {
+                                redoAnimNonce++
+                                viewModel.redo()
+                            },
                             enabled = state.canRedo,
                             modifier = Modifier.size(38.dp)
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Redo,
-                                contentDescription = "重做",
+                            StudioAnimatedUndoRedoIcon(
+                                isRedo = true,
+                                triggerNonce = redoAnimNonce,
                                 tint = if (state.canRedo) palette.primary else palette.textSecondary.copy(alpha = 0.35f),
-                                modifier = Modifier.size(20.dp)
+                                size = 20.dp
                             )
                         }
                         IconButton(
-                            onClick = { showExportSheet = true },
+                            onClick = {
+                                exportAnimNonce++
+                                showExportSheet = true
+                            },
                             modifier = Modifier
                                 .size(38.dp)
                                 .spotlightTarget("export")
                         ) {
-                            Icon(
-                                Icons.Rounded.IosShare,
-                                contentDescription = "导出与打印",
+                            StudioAnimatedExportIcon(
+                                triggerNonce = exportAnimNonce,
                                 tint = palette.primary,
-                                modifier = Modifier.size(20.dp)
+                                size = 20.dp
                             )
                         }
                     }
@@ -561,18 +579,20 @@ fun WorkspaceScreen(
                                 color = palette.primary.copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .spotlightTarget("import")
-                                    .studioBounceClick(onClick = launchImport)
+                                    .studioBounceClick {
+                                        importAnimNonce++
+                                        launchImport()
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Add,
-                                        contentDescription = "导入图或PSD",
+                                    StudioAnimatedImportIcon(
                                         tint = palette.primary,
-                                        modifier = Modifier.size(15.dp)
+                                        triggerNonce = importAnimNonce,
+                                        size = 15.dp
                                     )
                                     Text(
                                         "导入",
@@ -590,18 +610,20 @@ fun WorkspaceScreen(
                                 modifier = Modifier
                                     .spotlightTarget("library")
                                     .border(0.6.dp, palette.divider, RoundedCornerShape(18.dp))
-                                    .studioBounceClick { viewModel.setShowEyeLibrarySheet(true) }
+                                    .studioBounceClick {
+                                        libraryAnimNonce++
+                                        viewModel.setShowEyeLibrarySheet(true)
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.FolderSpecial,
-                                        contentDescription = "常驻眼珠库",
+                                    StudioAnimatedLibraryIcon(
                                         tint = palette.primary,
-                                        modifier = Modifier.size(14.dp)
+                                        triggerNonce = libraryAnimNonce,
+                                        size = 15.dp
                                     )
                                     Text(
                                         if (state.eyeLibraryGroups.isNotEmpty()) "眼珠库(${state.eyeLibraryGroups.size})" else "眼珠库",
@@ -934,10 +956,31 @@ fun WorkspaceScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f)),
+                    .background(Color.Black.copy(alpha = 0.24f)),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = palette.primary)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.cardBackground.copy(alpha = 0.96f),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(18.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StudioIrisSpinnerLoader(color = palette.primary, size = 42.dp)
+                        Text(
+                            text = state.statusMessage?.take(22)?.ifBlank { null } ?: "正在处理...",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
