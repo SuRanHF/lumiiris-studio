@@ -287,8 +287,14 @@ class RemoteApiClient(
         }
     }
 
-    private fun tryFetchJsonFromUrl(url: String): String? = runCatching {
-        okHttpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+    private fun tryFetchJsonFromUrl(url: String, client: OkHttpClient = okHttpClient): String? = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) null
             else resp.body?.string()?.takeIf { it.trimStart().startsWith("{") }
         }
@@ -300,12 +306,22 @@ class RemoteApiClient(
         branches: List<String> = listOf("master", "main"),
         releaseApiEndpoint: String = "latest"
     ): AppVersionInfo {
+        var best: AppVersionInfo? = null
+        val secondaryClient = okHttpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
         for (url in githubCandidateUrls(owner, repo, "version.json", branches)) {
-            val body = tryFetchJsonFromUrl(url)
+            val client = if (best == null) okHttpClient else secondaryClient
+            val body = tryFetchJsonFromUrl(url, client)
             if (body != null) {
-                runCatching { return json.decodeFromString<AppVersionInfo>(body) }
+                val parsed = runCatching { json.decodeFromString<AppVersionInfo>(body) }.getOrNull()
+                if (parsed != null && (best == null || parsed.versionCode > best.versionCode)) {
+                    best = parsed
+                }
             }
         }
+        if (best != null) return best
 
         val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/$releaseApiEndpoint"
         val apiReq = Request.Builder()

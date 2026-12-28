@@ -71,6 +71,7 @@ private data class QuickStartStarterSpec(
     val title: String,
     val detail: String,
     val badge: String,
+    val defaultDiameterMm: Float?,
     val transformConfig: (LayoutConfig) -> LayoutConfig
 )
 
@@ -80,6 +81,7 @@ private val quickStartSpecs = listOf(
         title = "14mm 经典成对",
         detail = "蜂窝铺满 · 5mm 间距",
         badge = "14",
+        defaultDiameterMm = 14f,
         transformConfig = { cfg ->
             cfg.copy(
                 unitMode = LayoutUnitMode.PAIR,
@@ -97,6 +99,7 @@ private val quickStartSpecs = listOf(
         title = "12mm 高密小眼",
         detail = "蜂窝铺满 · 3mm 间距",
         badge = "12",
+        defaultDiameterMm = 12f,
         transformConfig = { cfg ->
             cfg.copy(
                 unitMode = LayoutUnitMode.PAIR,
@@ -114,6 +117,7 @@ private val quickStartSpecs = listOf(
         title = "16mm 同心眼底",
         detail = "自带 16mm 白色眼底垫片",
         badge = "底",
+        defaultDiameterMm = 16f,
         transformConfig = { cfg ->
             cfg.copy(
                 unitMode = LayoutUnitMode.PAIR,
@@ -128,6 +132,7 @@ private val quickStartSpecs = listOf(
         title = "单颗独立排布",
         detail = "左右眼原图分导防翻倍",
         badge = "单",
+        defaultDiameterMm = null,
         transformConfig = { cfg ->
             cfg.copy(
                 unitMode = LayoutUnitMode.SINGLE,
@@ -140,14 +145,11 @@ private val quickStartSpecs = listOf(
 )
 
 /**
- * Shared compact single-row header for both Option 2 (Workbench) and Option 4 (Minimal Canvas)
- * empty home screens, including a 1-tap pill to switch styles live on device.
+ * Clean single-row header for the empty home screen (brand + live paper/DPI badge + spotlight guide).
  */
 @Composable
 private fun EmptyHomeTopHeader(
     config: LayoutConfig,
-    emptyHomeStyle: EmptyHomeStyle,
-    onSelectEmptyHomeStyle: (EmptyHomeStyle) -> Unit,
     onOpenOnboarding: () -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -161,72 +163,36 @@ private fun EmptyHomeTopHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "璃瞳",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = palette.surfaceElevated.copy(alpha = 0.9f),
+                modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(6.dp))
             ) {
                 Text(
-                    text = "璃瞳",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
+                    text = "$paperTag · ${config.dpi}DPI",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = palette.surfaceElevated.copy(alpha = 0.9f),
-                    modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(6.dp))
-                ) {
-                    Text(
-                        text = "$paperTag · ${config.dpi}DPI",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        color = palette.textSecondary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-
-        // Live 1-tap toggle between Option 2 (起步台) & Option 4 (极简画布)
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = palette.surfaceElevated.copy(alpha = 0.9f),
-            modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(999.dp))
-        ) {
-            Row(
-                modifier = Modifier.padding(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                EmptyHomeStyle.entries.forEach { option ->
-                    val active = option == emptyHomeStyle
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) palette.cardBackground else Color.Transparent)
-                            .then(
-                                if (active) Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(999.dp))
-                                else Modifier
-                            )
-                            .clickable { onSelectEmptyHomeStyle(option) }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = option.shortName,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) palette.textPrimary else palette.textSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
             }
         }
 
         IconButton(
             onClick = onOpenOnboarding,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(36.dp)
         ) {
             Icon(
                 Icons.AutoMirrored.Rounded.HelpOutline,
@@ -239,20 +205,18 @@ private fun EmptyHomeTopHeader(
 }
 
 /**
- * Option 2 · Start Workbench (起步工作台)
- * Replaces the cold blank A4 sheet on launch with primary Import + Library actions,
- * 1-tap BJD specification starters, and real recent project drafts.
+ * Start Workbench (起步工作台)
+ * Default empty home experience with primary Import + Library actions,
+ * 1-tap BJD specification starters (with matching diameter pre-selection), and real recent project drafts.
  */
 @Composable
 internal fun EmptyHomeWorkbenchScreen(
     state: WorkspaceUiState,
     recentProjects: List<IrisProject>,
-    emptyHomeStyle: EmptyHomeStyle,
-    onSelectEmptyHomeStyle: (EmptyHomeStyle) -> Unit,
     onImportFiles: () -> Unit,
     onOpenEyeLibrary: () -> Unit,
     onOpenInspector: () -> Unit,
-    onQuickStartWithConfig: ((LayoutConfig) -> LayoutConfig) -> Unit,
+    onQuickStartWithConfig: (Float?, (LayoutConfig) -> LayoutConfig) -> Unit,
     onLoadProject: (IrisProject) -> Unit,
     onOpenOnboarding: () -> Unit,
     bottomBarInsetPadding: PaddingValues,
@@ -272,8 +236,6 @@ internal fun EmptyHomeWorkbenchScreen(
     ) {
         EmptyHomeTopHeader(
             config = state.config,
-            emptyHomeStyle = emptyHomeStyle,
-            onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
             onOpenOnboarding = onOpenOnboarding
         )
 
@@ -431,7 +393,7 @@ internal fun EmptyHomeWorkbenchScreen(
                             pair.forEach { spec ->
                                 QuickStartStarterCard(
                                     spec = spec,
-                                    onClick = { onQuickStartWithConfig(spec.transformConfig) },
+                                    onClick = { onQuickStartWithConfig(spec.defaultDiameterMm, spec.transformConfig) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -701,8 +663,6 @@ private fun QuickStartStarterCard(
 internal fun EmptyHomeMinimalCanvasScreen(
     state: WorkspaceUiState,
     currentPage: LayoutPage,
-    emptyHomeStyle: EmptyHomeStyle,
-    onSelectEmptyHomeStyle: (EmptyHomeStyle) -> Unit,
     onImportFiles: () -> Unit,
     onOpenEyeLibrary: () -> Unit,
     onOpenInspector: () -> Unit,
@@ -721,8 +681,6 @@ internal fun EmptyHomeMinimalCanvasScreen(
         // Layer 1: Single slim top bar
         EmptyHomeTopHeader(
             config = state.config,
-            emptyHomeStyle = emptyHomeStyle,
-            onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
             onOpenOnboarding = onOpenOnboarding
         )
 

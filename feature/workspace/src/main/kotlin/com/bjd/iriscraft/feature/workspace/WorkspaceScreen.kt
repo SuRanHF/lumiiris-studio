@@ -143,6 +143,7 @@ fun WorkspaceScreen(
     var quickTuneTab by remember { mutableStateOf<Int?>(null) } // null=collapsed, 0=间距, 1=眼底, 2=模式
     var showExportSheet by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var pendingStarterDiameterMm by remember { mutableStateOf<Float?>(null) }
     var showBatchResizeDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<WorkspaceAssetGroupSummary?>(null) }
     var renameGroupInput by remember { mutableStateOf("") }
@@ -199,12 +200,14 @@ fun WorkspaceScreen(
                 EmptyHomeWorkbenchScreen(
                     state = state,
                     recentProjects = recentProjects,
-                    emptyHomeStyle = emptyHomeStyle,
-                    onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
-                    onImportFiles = launchImport,
+                    onImportFiles = {
+                        pendingStarterDiameterMm = null
+                        launchImport()
+                    },
                     onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
                     onOpenInspector = { showPhoneInspectorSheet = true },
-                    onQuickStartWithConfig = { transform ->
+                    onQuickStartWithConfig = { targetDiameterMm, transform ->
+                        pendingStarterDiameterMm = targetDiameterMm
                         viewModel.updateConfig(false, transform)
                         launchImport()
                     },
@@ -216,9 +219,10 @@ fun WorkspaceScreen(
                 EmptyHomeMinimalCanvasScreen(
                     state = state,
                     currentPage = currentPage,
-                    emptyHomeStyle = emptyHomeStyle,
-                    onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
-                    onImportFiles = launchImport,
+                    onImportFiles = {
+                        pendingStarterDiameterMm = null
+                        launchImport()
+                    },
                     onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
                     onOpenInspector = { showPhoneInspectorSheet = true },
                     onOpenOnboarding = onOpenOnboarding,
@@ -1192,8 +1196,13 @@ fun WorkspaceScreen(
             currentConfig = state.config,
             isOnlyAsset = state.assets.size <= 1,
             batchCount = state.pendingQuickImportAssetIds.size.coerceAtLeast(1),
-            onDismiss = viewModel::dismissQuickImportDialog,
+            preferredDiameterMm = pendingStarterDiameterMm,
+            onDismiss = {
+                pendingStarterDiameterMm = null
+                viewModel.dismissQuickImportDialog()
+            },
             onConfirmAndLayout = { dMm, ratio, strategy, count, unitMode, hGap, vGap, useOrigDpi, saveLib, customGroupName ->
+                pendingStarterDiameterMm = null
                 viewModel.confirmQuickImport(
                     asset = importedAsset,
                     diameterMm = dMm,
