@@ -389,6 +389,34 @@ class WorkspaceViewModel(
         }
     }
 
+    fun toggleMirrorPlacedItem(instanceId: String) {
+        val exists = _uiState.value.plan.pages.any { page ->
+            page.items.any { it.instanceId == instanceId && !it.deleted }
+        }
+        if (!exists) return
+        _uiState.update { state ->
+            pushUndoSnapshot(state)
+            state.copy(
+                plan = printEngine.toggleMirrorItem(state.plan, instanceId),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已水平翻转选中的单颗眼珠"
+            )
+        }
+        flushProjectSaveNow()
+    }
+
+    fun openEditorForPlacedInstance(instanceId: String) {
+        val state = _uiState.value
+        val placed = state.plan.pages.asSequence()
+            .flatMap { it.items.asSequence() }
+            .firstOrNull { it.instanceId == instanceId && !it.deleted }
+            ?: return
+        val asset = state.assets.firstOrNull { it.id == placed.assetId } ?: return
+        _uiState.update { it.copy(selectedAssetId = asset.id) }
+        openFissionEditor(asset)
+    }
+
     fun reorderCanvasSlot(
         sourceUnitKey: String,
         targetUnitKey: String,

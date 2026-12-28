@@ -664,4 +664,27 @@ class DefaultPrintLayoutEngineTest {
         assertEquals(false, pOnL.mirrorHorizontal)
         assertEquals(true, pOnR.mirrorHorizontal)
     }
+
+    @Test
+    fun `toggleMirrorItem flips only target placed instance without affecting sibling eye`() {
+        val asset = sampleAsset(id = "flip_eye", diameterMm = 14f).copy(desiredCount = 1)
+        val cfg = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            pairRightEyeMirror = false
+        )
+        val plan = engine.generatePlan(listOf(asset), cfg)
+        val items = plan.pages.single().items
+        assertEquals(2, items.size)
+        val target = items.first()
+        val sibling = items.last()
+
+        val flippedOnce = engine.toggleMirrorItem(plan, target.instanceId)
+        val itemsAfterOnce = flippedOnce.pages.single().items
+        assertEquals(!target.mirrorHorizontal, itemsAfterOnce.first { it.instanceId == target.instanceId }.mirrorHorizontal)
+        assertEquals(sibling.mirrorHorizontal, itemsAfterOnce.first { it.instanceId == sibling.instanceId }.mirrorHorizontal)
+
+        val flippedTwice = engine.toggleMirrorItem(flippedOnce, target.instanceId)
+        assertEquals(target.mirrorHorizontal, flippedTwice.pages.single().items.first { it.instanceId == target.instanceId }.mirrorHorizontal)
+    }
 }

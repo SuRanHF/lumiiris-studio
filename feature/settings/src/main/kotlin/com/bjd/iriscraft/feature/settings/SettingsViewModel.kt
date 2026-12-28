@@ -168,6 +168,10 @@ class SettingsViewModel(
         viewModelScope.launch { prefsStore.setBackgroundSync(enabled) }
     }
 
+    fun setOnboardingCompleted(completed: Boolean) {
+        viewModelScope.launch { prefsStore.setOnboardingCompleted(completed) }
+    }
+
     fun testServerConnection(urlOverride: String? = null) {
         val url = urlOverride ?: _uiState.value.preferences.serverBaseUrl
         viewModelScope.launch {

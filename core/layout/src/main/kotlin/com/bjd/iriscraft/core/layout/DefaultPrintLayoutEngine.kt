@@ -1653,6 +1653,21 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
         return plan.copy(pages = newPages)
     }
 
+    override fun toggleMirrorItem(plan: LayoutPlan, instanceId: String): LayoutPlan {
+        val newPages = plan.pages.map { page ->
+            page.copy(
+                items = page.items.map { item ->
+                    if (item.instanceId == instanceId) {
+                        item.copy(mirrorHorizontal = !item.mirrorHorizontal)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+        return plan.copy(pages = newPages)
+    }
+
     private fun computeStats(
         pages: List<LayoutPage>,
         usableW: Float,

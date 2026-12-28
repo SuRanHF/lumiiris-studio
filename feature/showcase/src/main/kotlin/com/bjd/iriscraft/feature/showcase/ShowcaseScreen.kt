@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -191,25 +192,29 @@ fun ShowcaseScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 8.dp,
-                            bottom = bottomBarInsetPadding.calculateBottomPadding() + 16.dp
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(top = 6.dp)
                 ) {
                     ShowcasePreviewCardBoard(
                         state = state,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(360.dp)
+                            .weight(0.43f)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
                     ShowcaseInspectorColumn(
                         state = state,
                         viewModel = viewModel,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(0.57f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = bottomBarInsetPadding.calculateBottomPadding() + 18.dp
+                            )
                     )
                 }
             }

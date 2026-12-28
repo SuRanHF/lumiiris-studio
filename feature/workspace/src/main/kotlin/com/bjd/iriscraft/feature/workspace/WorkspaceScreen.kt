@@ -63,12 +63,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,6 +107,7 @@ import com.bjd.iriscraft.core.model.QuickBatchExportPreset
 import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
+import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,6 +122,9 @@ fun WorkspaceScreen(
     onSelectLayoutScheme: (WorkspaceLayoutScheme) -> Unit = {},
     onPersistExportNaming: (ExportNamingConfig) -> Unit = {},
     onPersistQuickBatchState: (QuickBatchExportFormat, List<QuickBatchJobItem>, List<QuickBatchExportPreset>?) -> Unit = { _, _, _ -> },
+    hasCompletedOnboarding: Boolean = true,
+    replayOnboardingNonce: Int = 0,
+    onCompleteOnboarding: () -> Unit = {},
     bottomBarInsetPadding: PaddingValues,
     onCanvasInteractingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -132,6 +138,8 @@ fun WorkspaceScreen(
     var showMoreWorkshopSheet by remember { mutableStateOf(false) }
     var quickTuneTab by remember { mutableStateOf<Int?>(null) } // null=collapsed, 0=间距, 1=眼底, 2=模式
     var showExportSheet by remember { mutableStateOf(false) }
+    var showOnboardingTutorial by rememberSaveable { mutableStateOf(false) }
+    var handledAutoOnboarding by rememberSaveable { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var showBatchResizeDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<WorkspaceAssetGroupSummary?>(null) }
@@ -168,6 +176,24 @@ fun WorkspaceScreen(
         )
     }
 
+    val latestAssets by rememberUpdatedState(state.assets)
+    LaunchedEffect(hasCompletedOnboarding) {
+        if (!hasCompletedOnboarding && !handledAutoOnboarding) {
+            delay(450)
+            handledAutoOnboarding = true
+            if (latestAssets.isEmpty()) {
+                showOnboardingTutorial = true
+            } else {
+                onCompleteOnboarding()
+            }
+        }
+    }
+    LaunchedEffect(replayOnboardingNonce) {
+        if (replayOnboardingNonce > 0) {
+            showOnboardingTutorial = true
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -196,6 +222,7 @@ fun WorkspaceScreen(
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
                     onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+                    onOpenOnboarding = { showOnboardingTutorial = true },
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             } else {
@@ -214,6 +241,7 @@ fun WorkspaceScreen(
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
                     onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+                    onOpenOnboarding = { showOnboardingTutorial = true },
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             }
@@ -377,9 +405,14 @@ fun WorkspaceScreen(
                             onNudgePlacedInstance = viewModel::nudgePlacedItem,
                             onDeletePlacedInstance = viewModel::deletePlacedItem,
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                            onToggleMirrorPlacedInstance = viewModel::toggleMirrorPlacedItem,
+                            onEditAssetForPlacedInstance = viewModel::openEditorForPlacedInstance,
                             onPageChange = viewModel::selectPage,
                             onReorderSlot = viewModel::reorderCanvasSlot,
                             onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+                            onQuickImport = launchImport,
+                            onQuickOpenLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                            onOpenOnboarding = { showOnboardingTutorial = true },
                             onInteractingChange = onCanvasInteractingChange
                         )
                         if (state.config.workMode == WorkMode.SHOWCASE) {
@@ -470,6 +503,7 @@ fun WorkspaceScreen(
                         onEditGroupEyeBase = { grp -> eyeBaseEditingGroup = grp },
                         onNavigateToShowcase = onNavigateToShowcase,
                         onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+                        onOpenOnboarding = { showOnboardingTutorial = true },
                         onCanvasInteractingChange = onCanvasInteractingChange
                     )
                 }
@@ -596,9 +630,14 @@ fun WorkspaceScreen(
                             onNudgePlacedInstance = viewModel::nudgePlacedItem,
                             onDeletePlacedInstance = viewModel::deletePlacedItem,
                             onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                            onToggleMirrorPlacedInstance = viewModel::toggleMirrorPlacedItem,
+                            onEditAssetForPlacedInstance = viewModel::openEditorForPlacedInstance,
                             onPageChange = viewModel::selectPage,
                             onReorderSlot = viewModel::reorderCanvasSlot,
                             onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+                            onQuickImport = launchImport,
+                            onQuickOpenLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                            onOpenOnboarding = { showOnboardingTutorial = true },
                             onInteractingChange = onCanvasInteractingChange,
                             bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 58.dp,
                             modifier = Modifier.fillMaxSize()
@@ -668,31 +707,22 @@ fun WorkspaceScreen(
                             }
 
                             if (selectedAsset == null) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = palette.cardBackground.copy(alpha = 0.95f),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .border(0.6.dp, palette.divider, RoundedCornerShape(22.dp))
+                                        .studioBounceClick(withHaptic = true) { showPhoneInspectorSheet = true }
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(22.dp),
-                                        color = palette.cardBackground.copy(alpha = 0.95f),
-                                        shadowElevation = 6.dp,
-                                        modifier = Modifier
-                                            .border(0.6.dp, palette.divider, RoundedCornerShape(22.dp))
-                                            .studioBounceClick(withHaptic = true) { showPhoneInspectorSheet = true }
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                                            Text("参数", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                                        }
+                                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                                        Text("排版参数", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
                                     }
-                                    StudioPrimaryButton(
-                                        text = "导入图 / PSD 开始排版",
-                                        onClick = launchImport
-                                    )
                                 }
                             } else {
                                 Surface(
@@ -1332,6 +1362,8 @@ fun WorkspaceScreen(
             asset = asset,
             globalEyeBase = state.config.eyeBase,
             globalPairRightEyeMirror = state.config.pairRightEyeMirror,
+            isPairUnitMode = state.config.unitMode == LayoutUnitMode.PAIR,
+            colorMode = state.config.colorMode,
             onDismiss = { viewModel.openFissionEditor(null) },
             onApplyAssetEdit = { updated ->
                 viewModel.updateAsset(asset.id) { updated }
@@ -1356,6 +1388,20 @@ fun WorkspaceScreen(
             onDeleteAsset = {
                 viewModel.removeAsset(asset.id)
                 viewModel.openFissionEditor(null)
+            }
+        )
+    }
+
+    if (showOnboardingTutorial) {
+        OnboardingTutorialDialog(
+            onDismiss = {
+                showOnboardingTutorial = false
+                onCompleteOnboarding()
+            },
+            onFinishAndImport = {
+                showOnboardingTutorial = false
+                onCompleteOnboarding()
+                launchImport()
             }
         )
     }

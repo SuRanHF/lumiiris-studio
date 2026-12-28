@@ -46,6 +46,7 @@ class AppPreferencesStore(private val context: Context) {
         val BACKGROUND_SYNC = booleanPreferencesKey("background_notice_sync")
         val LAST_NOTICE_VER = intPreferencesKey("last_notice_ver")
         val DISMISSED_NOTICES = stringSetPreferencesKey("dismissed_notices")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
     }
 
     val preferences: Flow<AppPreferencesModel> = context.appDataStore.data.map { prefs ->
@@ -78,7 +79,8 @@ class AppPreferencesStore(private val context: Context) {
             autoCheckUpdateOnLaunch = prefs[Keys.AUTO_UPDATE] ?: true,
             enableBackgroundNoticeSync = prefs[Keys.BACKGROUND_SYNC] ?: true,
             lastSeenNoticeVersion = prefs[Keys.LAST_NOTICE_VER] ?: 0,
-            dismissedNoticeIds = prefs[Keys.DISMISSED_NOTICES] ?: emptySet()
+            dismissedNoticeIds = prefs[Keys.DISMISSED_NOTICES] ?: emptySet(),
+            hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false
         )
     }
 
@@ -142,5 +144,9 @@ class AppPreferencesStore(private val context: Context) {
             val current = prefs[Keys.DISMISSED_NOTICES] ?: emptySet()
             prefs[Keys.DISMISSED_NOTICES] = current + noticeId
         }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.appDataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
     }
 }
