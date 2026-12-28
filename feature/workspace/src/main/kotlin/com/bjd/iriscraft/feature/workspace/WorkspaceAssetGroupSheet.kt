@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,11 +104,17 @@ internal fun WorkspaceAssetGroupSheet(
     onUnbindColorFamily: (String) -> Unit = {},
     onDissolveColorFamily: (String) -> Unit = {},
     onOpenQuickBatchExport: () -> Unit = {},
-    onOpenQuickOrderSheet: () -> Unit = {}
+    onOpenQuickOrderSheet: () -> Unit = {},
+    onSplitPairedAsset: (String) -> Unit = {},
+    onPairTwoSingleAssets: (String, String) -> Unit = { _, _ -> }
 ) {
     val palette = LocalStudioPalette.current
     var colorBindMode by remember { mutableStateOf(false) }
     var selectedForColorBind by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pairMergeMode by remember { mutableStateOf(false) }
+    var selectedForPairMerge by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchToolsExpanded by remember { mutableStateOf(false) }
+    val singleAssetCount = remember(groups) { groups.sumOf { g -> g.assets.count { !it.isPairedAsset } } }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -114,7 +122,7 @@ internal fun WorkspaceAssetGroupSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.84f)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -122,15 +130,10 @@ internal fun WorkspaceAssetGroupSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "素材分组与权重（${groups.size} 组 · $totalAssetCount 款）",
+                        text = "素材分组（${groups.size} 组 · $totalAssetCount 款）",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.textPrimary
-                    )
-                    Text(
-                        text = "点击头像暂停/恢复，点 ± 调整铺满占比，点 ⋮ 管理整组",
-                        fontSize = 11.sp,
-                        color = palette.textSecondary
                     )
                 }
                 IconButton(onClick = onDismiss) {
@@ -138,232 +141,272 @@ internal fun WorkspaceAssetGroupSheet(
                 }
             }
 
-            // Consolidated Top Action Row (zero duplication on main canvas)
+            // Primary Hero Row: ONE primary CTA (Import) + Secondary Library + Overflow Batch Tools
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.primary,
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.35f)
                         .clickable {
                             onDismiss()
                             onImportFiles()
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("导入", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.primary)
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = palette.onPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("导入图片 / PSD", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onPrimary, maxLines = 1)
                     }
                 }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.primary.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surfaceElevated,
                     modifier = Modifier
-                        .weight(1.1f)
+                        .weight(1f)
+                        .border(0.5.dp, palette.divider, RoundedCornerShape(10.dp))
                         .clickable {
                             onDismiss()
                             onOpenEyeLibrary()
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            if (eyeLibraryGroupCount > 0) "眼珠库($eyeLibraryGroupCount)" else "眼珠库",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.primary
+                            if (eyeLibraryGroupCount > 0) "眼珠库 ($eyeLibraryGroupCount)" else "眼珠库",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            maxLines = 1
                         )
                     }
                 }
                 if (totalAssetCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.surfaceElevated,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable {
-                                onDismiss()
-                                onBatchResizeAll()
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.surfaceElevated,
+                            modifier = Modifier
+                                .border(0.5.dp, palette.divider, RoundedCornerShape(10.dp))
+                                .clickable { batchToolsExpanded = true }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "批量工具", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
                             }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("改大小", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFEF4444).copy(alpha = 0.12f),
-                        modifier = Modifier.clickable {
-                            onDismiss()
-                            onClearAll()
-                        }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                            contentAlignment = Alignment.Center
+                        DropdownMenu(
+                            expanded = batchToolsExpanded,
+                            onDismissRequest = { batchToolsExpanded = false }
                         ) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "一键清空", tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                            DropdownMenuItem(
+                                text = { Text("统一改全部大小") },
+                                onClick = {
+                                    batchToolsExpanded = false
+                                    onDismiss()
+                                    onBatchResizeAll()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("批量多尺寸出图") },
+                                onClick = {
+                                    batchToolsExpanded = false
+                                    onDismiss()
+                                    onOpenQuickBatchExport()
+                                }
+                            )
+                            if (groups.any { g -> g.assets.any { it.hasColorFamily } }) {
+                                DropdownMenuItem(
+                                    text = { Text("清空全部同色组") },
+                                    onClick = {
+                                        batchToolsExpanded = false
+                                        onClearColorFamilies()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("一键清空全部眼珠", color = Color(0xFFDC2626)) },
+                                onClick = {
+                                    batchToolsExpanded = false
+                                    onDismiss()
+                                    onClearAll()
+                                }
+                            )
                         }
                     }
                 }
             }
 
-            if (totalAssetCount > 0) {
-                val hasColorFamilies = groups.any { g -> g.assets.any { it.hasColorFamily } }
+            if (totalAssetCount >= 2) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = palette.surfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.surfaceElevated.copy(alpha = 0.7f),
                         modifier = Modifier
                             .weight(1f)
+                            .border(0.5.dp, palette.divider, RoundedCornerShape(8.dp))
                             .clickable {
                                 colorBindMode = false
                                 selectedForColorBind = emptyList()
+                                pairMergeMode = false
+                                selectedForPairMerge = emptyList()
                                 onAutoGroupColorFamilies()
                             }
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "同色自动归组",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        Text(
+                            "自动同色",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                        )
                     }
-                    if (totalAssetCount >= 2) {
-                        Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = if (colorBindMode) palette.primary else palette.primary.copy(alpha = 0.13f),
-                            modifier = Modifier.clickable {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (colorBindMode) palette.primary else palette.surfaceElevated.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(
+                                0.5.dp,
+                                if (colorBindMode) palette.primary else palette.divider,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
                                 colorBindMode = !colorBindMode
-                                if (!colorBindMode) selectedForColorBind = emptyList()
+                                if (colorBindMode) {
+                                    pairMergeMode = false
+                                    selectedForPairMerge = emptyList()
+                                } else {
+                                    selectedForColorBind = emptyList()
+                                }
                             }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Link,
-                                    contentDescription = null,
-                                    tint = if (colorBindMode) Color.White else palette.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    if (colorBindMode) "取消绑色" else "绑同色组",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (colorBindMode) Color.White else palette.primary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
+                    ) {
+                        Text(
+                            if (colorBindMode) "取消绑色" else "绑同色组",
+                            fontSize = 11.sp,
+                            fontWeight = if (colorBindMode) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (colorBindMode) Color.White else palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                        )
                     }
-                    if (hasColorFamilies) {
+                    if (singleAssetCount >= 2) {
                         Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = palette.surfaceElevated,
-                            modifier = Modifier.clickable { onClearColorFamilies() }
-                        ) {
-                            Text(
-                                "清色组",
-                                fontSize = 11.sp,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (totalAssetCount >= 2) {
-                        Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = palette.primary.copy(alpha = 0.13f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (pairMergeMode) palette.primary else palette.surfaceElevated.copy(alpha = 0.7f),
                             modifier = Modifier
                                 .weight(1f)
+                                .border(
+                                    0.5.dp,
+                                    if (pairMergeMode) palette.primary else palette.divider,
+                                    RoundedCornerShape(8.dp)
+                                )
                                 .clickable {
-                                    onDismiss()
-                                    onOpenQuickOrderSheet()
+                                    pairMergeMode = !pairMergeMode
+                                    if (pairMergeMode) {
+                                        colorBindMode = false
+                                        selectedForColorBind = emptyList()
+                                    } else {
+                                        selectedForPairMerge = emptyList()
+                                    }
                                 }
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "123 调序",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.primary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            Text(
+                                if (pairMergeMode) "取消配对" else "单眼配对",
+                                fontSize = 11.sp,
+                                fontWeight = if (pairMergeMode) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (pairMergeMode) Color.White else palette.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                            )
                         }
                     }
                     Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = palette.primary.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.surfaceElevated.copy(alpha = 0.7f),
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(0.85f)
+                            .border(0.5.dp, palette.divider, RoundedCornerShape(8.dp))
                             .clickable {
                                 onDismiss()
-                                onOpenQuickBatchExport()
+                                onOpenQuickOrderSheet()
                             }
                     ) {
+                        Text(
+                            "123 调序",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+                if (pairMergeMode) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.primary.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.8.dp, palette.primary.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "极速批量出图 →",
+                                text = "点选 2 颗独立单眼合并为 1 对（先左后右，已选 ${selectedForPairMerge.size}/2）",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.primary,
-                                maxLines = 1,
-                                softWrap = false
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f)
                             )
+                            val canMerge = selectedForPairMerge.size == 2
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (canMerge) palette.primary else palette.divider,
+                                modifier = Modifier.clickable(enabled = canMerge) {
+                                    onPairTwoSingleAssets(selectedForPairMerge[0], selectedForPairMerge[1])
+                                    selectedForPairMerge = emptyList()
+                                    pairMergeMode = false
+                                }
+                            ) {
+                                Text(
+                                    text = "合并为 1 对",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (canMerge) Color.White else palette.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -454,6 +497,16 @@ internal fun WorkspaceAssetGroupSheet(
                                     selectedForColorBind + id
                                 }
                             },
+                            pairMergeMode = pairMergeMode,
+                            selectedForPairMerge = selectedForPairMerge,
+                            onTogglePairMergeSelect = { id ->
+                                selectedForPairMerge = when {
+                                    id in selectedForPairMerge -> selectedForPairMerge - id
+                                    selectedForPairMerge.size < 2 -> selectedForPairMerge + id
+                                    else -> listOf(selectedForPairMerge[1], id)
+                                }
+                            },
+                            onSplitPairedAsset = onSplitPairedAsset,
                             onUnbindColorFamily = onUnbindColorFamily,
                             onDissolveColorFamily = onDissolveColorFamily,
                             onSelectAsset = {
@@ -495,6 +548,10 @@ private fun AssetGroupCardInSheet(
     colorBindMode: Boolean,
     selectedForColorBind: Set<String>,
     onToggleColorBindSelect: (String) -> Unit,
+    pairMergeMode: Boolean,
+    selectedForPairMerge: List<String>,
+    onTogglePairMergeSelect: (String) -> Unit,
+    onSplitPairedAsset: (String) -> Unit,
     onUnbindColorFamily: (String) -> Unit,
     onDissolveColorFamily: (String) -> Unit,
     onSelectAsset: (String) -> Unit,
@@ -515,18 +572,18 @@ private fun AssetGroupCardInSheet(
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = palette.cardBackground,
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.6.dp, palette.divider, RoundedCornerShape(16.dp))
+            .border(0.5.dp, palette.divider, RoundedCornerShape(14.dp))
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surfaceElevated.copy(alpha = 0.42f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -585,9 +642,13 @@ private fun AssetGroupCardInSheet(
                 }
             }
 
-            group.assets.forEach { asset ->
+            group.assets.forEachIndexed { idx, asset ->
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider.copy(alpha = 0.65f))
                 val isSelected = asset.id == selectedAssetId
                 val isPickedForColorBind = asset.id in selectedForColorBind
+                val pairMergeIdx = selectedForPairMerge.indexOf(asset.id)
+                val isPickedForPairMerge = pairMergeIdx >= 0
+                val canPickForPairMerge = !asset.isPairedAsset
                 var colorMenuExpanded by remember(asset.id) { mutableStateOf(false) }
                 val thumbReq = remember(asset.localBitmapPath) {
                     ImageRequest.Builder(context)
@@ -598,27 +659,29 @@ private fun AssetGroupCardInSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             when {
-                                colorBindMode && isPickedForColorBind -> palette.primary.copy(alpha = 0.16f)
-                                isSelected -> palette.primary.copy(alpha = 0.11f)
-                                else -> palette.surfaceElevated.copy(alpha = 0.52f)
+                                colorBindMode && isPickedForColorBind -> palette.primary.copy(alpha = 0.11f)
+                                pairMergeMode && isPickedForPairMerge -> palette.primary.copy(alpha = 0.11f)
+                                isSelected -> palette.primary.copy(alpha = 0.06f)
+                                else -> Color.Transparent
                             }
                         )
-                        .then(
-                            if (colorBindMode && isPickedForColorBind) {
-                                Modifier.border(1.dp, palette.primary, RoundedCornerShape(12.dp))
-                            } else {
-                                Modifier
+                        .alpha(
+                            when {
+                                pairMergeMode && !canPickForPairMerge -> 0.42f
+                                !asset.enabled -> 0.48f
+                                else -> 1f
                             }
                         )
-                        .alpha(if (asset.enabled) 1f else 0.48f)
                         .clickable {
-                            if (colorBindMode) onToggleColorBindSelect(asset.id)
-                            else onSelectAsset(asset.id)
+                            when {
+                                colorBindMode -> onToggleColorBindSelect(asset.id)
+                                pairMergeMode -> if (canPickForPairMerge) onTogglePairMergeSelect(asset.id)
+                                else -> onSelectAsset(asset.id)
+                            }
                         }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -629,6 +692,28 @@ private fun AssetGroupCardInSheet(
                             tint = if (isPickedForColorBind) palette.primary else palette.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
+                    } else if (pairMergeMode) {
+                        if (isPickedForPairMerge) {
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.primary
+                            ) {
+                                Text(
+                                    text = if (pairMergeIdx == 0) "左" else "右",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = if (canPickForPairMerge) "选择此单眼" else "已成对不可再合并",
+                                tint = palette.textSecondary.copy(alpha = if (canPickForPairMerge) 1f else 0.35f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -636,8 +721,11 @@ private fun AssetGroupCardInSheet(
                             .clip(CircleShape)
                             .background(palette.cardBackground)
                             .clickable {
-                                if (colorBindMode) onToggleColorBindSelect(asset.id)
-                                else onToggleAssetEnabled(asset.id)
+                                when {
+                                    colorBindMode -> onToggleColorBindSelect(asset.id)
+                                    pairMergeMode -> if (canPickForPairMerge) onTogglePairMergeSelect(asset.id)
+                                    else -> onToggleAssetEnabled(asset.id)
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -736,19 +824,41 @@ private fun AssetGroupCardInSheet(
                                 }
                             }
                         }
-                        Text(
-                            text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}" +
-                                if (!asset.enabled) " · 已暂停" else "",
-                            fontSize = 10.sp,
-                            color = palette.textSecondary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "${formatSheetMm(asset.nominalDiameterMm)} · ${if (asset.isPairedAsset) "左右成对" else "单颗"}" +
+                                    if (!asset.enabled) " · 已暂停" else "",
+                                fontSize = 10.sp,
+                                color = palette.textSecondary
+                            )
+                            if (asset.isPairedAsset && !colorBindMode && !pairMergeMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = palette.primary.copy(alpha = 0.12f),
+                                    modifier = Modifier.clickable { onSplitPairedAsset(asset.id) }
+                                ) {
+                                    Text(
+                                        text = "拆开",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    // Spacious tactile weight stepper
+                    // Clean borderless tabular weight stepper (highlight only when weight != 1x)
+                    val isCustomWeight = abs(asset.effectiveLayoutWeight - 1f) > 0.05f
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = palette.cardBackground,
-                        modifier = Modifier.border(0.5.dp, palette.divider, RoundedCornerShape(10.dp))
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (isCustomWeight) palette.primary.copy(alpha = 0.10f) else palette.surfaceElevated.copy(alpha = 0.72f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
@@ -760,21 +870,22 @@ private fun AssetGroupCardInSheet(
                                 contentDescription = "降权重",
                                 tint = palette.textSecondary,
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(18.dp)
                                     .clickable { onAssetWeightDelta(asset.id, -0.5f) }
                             )
                             Text(
                                 text = formatSheetWeight(asset.effectiveLayoutWeight),
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (asset.effectiveLayoutWeight > 1.01f) palette.primary else palette.textPrimary
+                                fontWeight = if (isCustomWeight) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCustomWeight) palette.primary else palette.textSecondary,
+                                style = TextStyle(fontFeatureSettings = "tnum")
                             )
                             Icon(
                                 Icons.Rounded.Add,
                                 contentDescription = "加权重",
                                 tint = palette.primary,
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(18.dp)
                                     .clickable { onAssetWeightDelta(asset.id, 0.5f) }
                             )
                         }

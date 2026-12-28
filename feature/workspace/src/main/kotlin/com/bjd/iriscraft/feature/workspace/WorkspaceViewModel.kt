@@ -492,6 +492,157 @@ class WorkspaceViewModel(
         }
     }
 
+    fun duplicateAsset(assetId: String, mirrorHorizontally: Boolean = false) {
+        var createdName = ""
+        _uiState.update { state ->
+            val idx = state.assets.indexOfFirst { it.id == assetId }
+            val target = state.assets.getOrNull(idx) ?: return@update state
+            pushUndoSnapshot(state)
+            val cleanBase = target.name
+                .removeSuffix("·镜像")
+                .removeSuffix("·副本")
+                .take(14)
+                .ifBlank { "眼珠" }
+            val suffix = if (mirrorHorizontally) "·镜像" else "·副本"
+            val copy = target.copy(
+                id = "copy_${UUID.randomUUID().toString().take(8)}",
+                name = "$cleanBase$suffix",
+                code = "#%02d".format(state.assets.size + 1),
+                mirrorHorizontal = if (mirrorHorizontally) !target.mirrorHorizontal else target.mirrorHorizontal
+            )
+            createdName = copy.name
+            val newAssets = state.assets.toMutableList().apply { add(idx + 1, copy) }
+            val newPlan = printEngine.generatePlan(newAssets, state.config, copy.id)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, state.config)
+            state.copy(
+                assets = newAssets,
+                selectedAssetId = copy.id,
+                editingAssetForFission = null,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = if (mirrorHorizontally) "已镜像复制一份：$createdName" else "已复制一份：$createdName"
+            )
+        }
+        if (createdName.isNotEmpty()) flushProjectSaveNow()
+    }
+
+    fun splitPairedAssetIntoSingles(assetId: String) {
+        var didSplit = false
+        _uiState.update { state ->
+            val idx = state.assets.indexOfFirst { it.id == assetId }
+            val target = state.assets.getOrNull(idx) ?: return@update state
+            val rightPath = target.pairedRightBitmapPath?.takeIf { it.isNotBlank() } ?: return@update state
+            pushUndoSnapshot(state)
+            val cleanBase = target.name
+                .removeSuffix("·对眼")
+                .replace(Regex("·第\\d+对$"), "")
+                .take(14)
+                .ifBlank { "眼珠" }
+            val leftSingle = target.copy(
+                name = "$cleanBase·左",
+                pairedRightBitmapPath = null,
+                rightEyeMirrorOverride = null
+            )
+            val rightSingle = target.copy(
+                id = "splitr_${UUID.randomUUID().toString().take(8)}",
+                name = "$cleanBase·右",
+                code = "#%02d".format(state.assets.size + 1),
+                localBitmapPath = rightPath,
+                pairedRightBitmapPath = null,
+                mirrorHorizontal = target.resolveRightEyeMirrorHorizontal(state.config.pairRightEyeMirror),
+                rightEyeMirrorOverride = null
+            )
+            val newAssets = state.assets.toMutableList().apply {
+                removeAt(idx)
+                add(idx, rightSingle)
+                add(idx, leftSingle)
+            }
+            val switchedToSingle = state.config.unitMode == LayoutUnitMode.PAIR
+            val newCfg = if (switchedToSingle) {
+                state.config.copy(unitMode = LayoutUnitMode.SINGLE)
+            } else {
+                state.config
+            }
+            val newPlan = printEngine.generatePlan(newAssets, newCfg, leftSingle.id)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
+            didSplit = true
+            state.copy(
+                assets = newAssets,
+                config = newCfg,
+                selectedAssetId = leftSingle.id,
+                selectedPlacedInstanceId = null,
+                editingAssetForFission = null,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = if (switchedToSingle) {
+                    "已将「${target.name}」拆开为 2 颗独立单眼，并切换为单颗模式防翻倍"
+                } else {
+                    "已将「${target.name}」拆开为 2 颗独立单眼（左 / 右）"
+                }
+            )
+        }
+        if (didSplit) flushProjectSaveNow()
+    }
+
+    fun pairTwoSingleAssets(firstAssetId: String, secondAssetId: String) {
+        if (firstAssetId.isBlank() || secondAssetId.isBlank() || firstAssetId == secondAssetId) return
+        var didPair = false
+        _uiState.update { state ->
+            val idxA = state.assets.indexOfFirst { it.id == firstAssetId }
+            val idxB = state.assets.indexOfFirst { it.id == secondAssetId }
+            val a = state.assets.getOrNull(idxA) ?: return@update state
+            val b = state.assets.getOrNull(idxB) ?: return@update state
+            if (a.isPairedAsset || b.isPairedAsset) {
+                return@update state.copy(statusMessage = "仅支持将两颗独立单眼合并为 1 对，已成对素材请先拆开")
+            }
+            pushUndoSnapshot(state)
+            val cleanBase = a.name
+                .removeSuffix("·左")
+                .removeSuffix("·右")
+                .take(12)
+                .ifBlank { "眼珠" }
+            val rightMirrorRelative = a.mirrorHorizontal xor b.mirrorHorizontal
+            val merged = a.copy(
+                name = "$cleanBase·对眼",
+                pairedRightBitmapPath = b.localBitmapPath,
+                rightEyeMirrorOverride = rightMirrorRelative
+            )
+            val newAssets = cleanupSingletonColorFamilies(
+                state.assets.mapNotNull { item ->
+                    when (item.id) {
+                        a.id -> merged
+                        b.id -> null
+                        else -> item
+                    }
+                }
+            )
+            val newCfg = state.config.copy(unitMode = LayoutUnitMode.PAIR)
+            val newPlan = printEngine.generatePlan(newAssets, newCfg, merged.id)
+            val newShowcase = showcaseEngine.generateShowcase(newAssets, newCfg)
+            didPair = true
+            state.copy(
+                assets = newAssets,
+                config = newCfg,
+                selectedAssetId = merged.id,
+                selectedPlacedInstanceId = null,
+                editingAssetForFission = null,
+                plan = newPlan,
+                showcasePlan = newShowcase,
+                layoutPulseNonce = state.layoutPulseNonce + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                statusMessage = "已将「${a.name}」与「${b.name}」合并为 1 对（左+右）"
+            )
+        }
+        if (didPair) flushProjectSaveNow()
+    }
+
     fun removeAsset(assetId: String) {
         _uiState.update { state ->
             pushUndoSnapshot(state)
@@ -1865,9 +2016,7 @@ class WorkspaceViewModel(
                 val newAssets = state.assets + addedAssets
                 val desiredUnitMode = when {
                     chosenCandidates.size == 1 && forcePairModeIfSingle -> LayoutUnitMode.PAIR
-                    chosenCandidates.size == 2 && !forcePairModeIfSingle &&
-                        (pending.plan.topology == EyeSheetTopology.ONE_PAIR_ASYMMETRIC ||
-                            chosen == pending.plan.pairRepresentativeIndices) -> LayoutUnitMode.SINGLE
+                    !forcePairModeIfSingle -> LayoutUnitMode.SINGLE
                     else -> state.config.unitMode
                 }
                 val newCfg = state.config.copy(unitMode = desiredUnitMode)
@@ -3820,7 +3969,7 @@ class WorkspaceViewModel(
                             rightEyeScale = 1f
                         ),
                         statusMessage = if (detectedAny) {
-                            "✨ ${cropPrefix}已通过${methodLabel}精准抠出「${created.name}」眼眶并嵌入头内"
+                            "${cropPrefix}已通过${methodLabel}抠出「${created.name}」眼眶并嵌入头内"
                         } else {
                             "${cropPrefix}已导入「${created.name}」（未检测到正面双眼），请用「涂抹自动识别」轻涂眼眶松手自动抠出"
                         }
@@ -3926,7 +4075,7 @@ class WorkspaceViewModel(
                             savedDollHeads = updated,
                             tryOnMaskVersion = state.tryOnMaskVersion + 1,
                             tryOnConfig = state.tryOnConfig.copy(cutoutToolMode = SocketCutoutToolMode.ADJUST_EYES),
-                            statusMessage = "✨ ${cropPrefix}已通过${methodLabel}重新抠出双眼眼眶，眼珠已嵌入娃头内"
+                            statusMessage = "${cropPrefix}已通过${methodLabel}重新抠出双眼眼眶，眼珠已嵌入娃头内"
                         )
                     }
                 }
@@ -4069,7 +4218,7 @@ class WorkspaceViewModel(
                         savedDollHeads = updated,
                         tryOnMaskVersion = state.tryOnMaskVersion + 1,
                         tryOnConfig = state.tryOnConfig.copy(cutoutToolMode = SocketCutoutToolMode.SMART_BRUSH),
-                        statusMessage = "已清空娃头眼眶遮罩，可点「✨ AI 一键自动抠眼眶」或手动涂抹"
+                        statusMessage = "已清空娃头眼眶遮罩，可点「自动抠眼眶」或手动涂抹"
                     )
                 }
             }

@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,9 +63,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -313,15 +316,15 @@ fun StudioCard(
             UiDesignStyle.MIUIX -> {
                 MiuixCard(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    insideMargin = PaddingValues(16.dp)
+                    cornerRadius = 16.dp,
+                    insideMargin = PaddingValues(14.dp)
                 ) {
                     Column(content = content)
                 }
             }
 
             UiDesignStyle.LIQUID_GLASS -> {
-                val shape = RoundedCornerShape(24.dp)
+                val shape = RoundedCornerShape(18.dp)
                 val cardBrush = if (palette.isDark) {
                     Brush.verticalGradient(listOf(Color(0x99232938), Color(0x88191E2A)))
                 } else {
@@ -339,7 +342,7 @@ fun StudioCard(
                         .fillMaxWidth()
                         .clip(shape)
                         .background(cardBrush)
-                        .border(1.1.dp, rimBrush, shape)
+                        .border(1.dp, rimBrush, shape)
                         .padding(contentPadding)
                 ) {
                     Column(content = content)
@@ -347,23 +350,24 @@ fun StudioCard(
             }
 
             UiDesignStyle.CUPERTINO -> {
-                // Authentic iOS inset grouped container (flat clean white/dark card, 12dp radius, zero shadow)
+                // Crisp iOS inset grouped container (flat surface, restrained 12dp radius, hairline rim, zero heavy shadow)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = palette.cardBackground
+                    color = palette.cardBackground,
+                    border = BorderStroke(0.5.dp, palette.divider.copy(alpha = 0.72f))
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), content = content)
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), content = content)
                 }
             }
 
             UiDesignStyle.MATERIAL_EXPRESSIVE -> {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), content = content)
+                    Column(modifier = Modifier.padding(14.dp), content = content)
                 }
             }
         }
@@ -383,13 +387,16 @@ fun StudioSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp),
+            .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(title, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = palette.textSecondary, fontSize = 11.sp)
+                Text(subtitle, color = palette.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
             }
         }
         Spacer(Modifier.width(10.dp))
@@ -456,18 +463,19 @@ fun StudioSliderRow(
             )
             Spacer(Modifier.width(8.dp))
             Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.primary.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.32f)),
+                shape = RoundedCornerShape(7.dp),
+                color = palette.surfaceElevated.copy(alpha = 0.85f),
+                border = BorderStroke(0.5.dp, palette.divider),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .clickable { showDirectInput = true }
             ) {
                 Text(
-                    text = "$valueText ✎",
-                    color = palette.primary,
+                    text = valueText,
+                    color = palette.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
@@ -555,6 +563,62 @@ fun StudioSliderRow(
 private fun formatCleanEditableNumber(v: Float): String {
     val formatted = if (kotlin.math.abs(v) >= 100f) "%.1f".format(v) else "%.2f".format(v)
     return formatted.trimEnd('0').trimEnd('.').ifEmpty { "0" }
+}
+
+/**
+ * Visual choice tile row replacing verbose text-only option selectors with compact geometric diagrams.
+ */
+@Composable
+fun <T> StudioVisualOptionRow(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    drawGraphic: DrawScope.(option: T, primaryColor: Color, mutedColor: Color) -> Unit
+) {
+    val palette = LocalStudioPalette.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            val shape = RoundedCornerShape(10.dp)
+            val fgColor = if (isSelected) palette.primary else palette.textSecondary
+            val mutedColor = if (isSelected) palette.primary.copy(alpha = 0.38f) else palette.textSecondary.copy(alpha = 0.32f)
+            Surface(
+                shape = shape,
+                color = if (isSelected) palette.primary.copy(alpha = 0.10f) else palette.surfaceElevated.copy(alpha = 0.55f),
+                border = BorderStroke(
+                    width = if (isSelected) 1.2.dp else 0.5.dp,
+                    color = if (isSelected) palette.primary else palette.divider
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .clickable { onSelect(option) }
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(width = 30.dp, height = 18.dp)) {
+                        drawGraphic(option, fgColor, mutedColor)
+                    }
+                    Text(
+                        text = labelOf(option),
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) palette.primary else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

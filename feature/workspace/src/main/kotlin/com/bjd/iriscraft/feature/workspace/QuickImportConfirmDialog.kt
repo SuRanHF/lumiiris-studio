@@ -224,6 +224,15 @@ fun QuickImportConfirmDialog(
                     labelOf = { it.displayName },
                     onSelect = { unitMode = it }
                 )
+                Text(
+                    text = if (unitMode == LayoutUnitMode.PAIR) {
+                        "左右成对：每张单眼图自动补出右眼凑成 1 对；若已分别导入左/右两张图请选「单颗独立」"
+                    } else {
+                        "单颗独立：每张图按单颗原样排布，不会自动多生成对称眼"
+                    },
+                    fontSize = 10.5.sp,
+                    color = palette.textSecondary
+                )
 
                 StudioSliderRow(
                     label = "横向宽距（列距）",

@@ -25,6 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +40,7 @@ import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
+import com.bjd.iriscraft.core.designsystem.StudioVisualOptionRow
 import com.bjd.iriscraft.core.model.ArrangementMode
 import com.bjd.iriscraft.core.model.CutLineStyle
 import com.bjd.iriscraft.core.model.ExportFileNameBuilder
@@ -90,7 +94,7 @@ fun InspectorPanel(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Mode switcher (Print vs Showcase)
         StudioSegmentedSelector(
@@ -211,54 +215,85 @@ fun InspectorPanel(
                 }
 
                 StudioCard(title = "排列方式与宽距间距") {
-                    StudioSegmentedSelector(
+                    StudioVisualOptionRow(
                         options = ArrangementMode.entries,
                         selected = config.arrangementMode,
                         labelOf = { it.displayName },
                         onSelect = { a -> onUpdateConfig(false) { it.copy(arrangementMode = a) } }
-                    )
-                    Spacer(Modifier.height(6.dp))
+                    ) { mode, fg, muted ->
+                        val r = size.height * 0.16f
+                        val cols = 3
+                        val dx = size.width / (cols + 0.6f)
+                        val y1 = size.height * 0.28f
+                        val y2 = size.height * 0.72f
+                        for (c in 0 until cols) {
+                            val x1 = dx * (c + 0.6f)
+                            drawCircle(fg, radius = r, center = Offset(x1, y1))
+                            val shift = if (mode == ArrangementMode.HONEYCOMB) dx * 0.45f else 0f
+                            val x2 = (x1 + shift).coerceAtMost(size.width - r)
+                            drawCircle(muted, radius = r, center = Offset(x2, y2))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     StudioSegmentedSelector(
                         options = LayoutUnitMode.entries,
                         selected = config.unitMode,
                         labelOf = { it.displayName },
                         onSelect = { u -> onUpdateConfig(false) { it.copy(unitMode = u) } }
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     StudioSegmentedSelector(
                         options = FillStrategy.entries,
                         selected = config.fillStrategy,
                         labelOf = { it.displayName },
                         onSelect = { f -> onUpdateConfig(true) { it.copy(fillStrategy = f) } }
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text("多色 / 多款排布样式", fontSize = 11.sp, color = palette.textSecondary)
-                    Spacer(Modifier.height(3.dp))
-                    StudioSegmentedSelector(
+                    Spacer(Modifier.height(12.dp))
+                    Text("多款排布", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    StudioVisualOptionRow(
                         options = MultiColorOrderMode.entries,
                         selected = config.multiColorOrderMode,
-                        labelOf = {
-                            if (it == MultiColorOrderMode.GROUPED_BLOCKS) {
-                                "同色分块（红红红）"
-                            } else {
-                                "颜色交替（红蓝绿）"
-                            }
-                        },
+                        labelOf = { it.displayName },
                         onSelect = { order ->
                             onUpdateConfig(false) { it.copy(multiColorOrderMode = order) }
                         }
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("多组 / 多尺寸分排方向（PC 1:1 对齐）", fontSize = 11.sp, color = palette.textSecondary)
-                    Spacer(Modifier.height(3.dp))
-                    StudioSegmentedSelector(
+                    ) { mode, fg, muted ->
+                        val r = size.height * 0.17f
+                        val xs = listOf(size.width * 0.2f, size.width * 0.5f, size.width * 0.8f)
+                        val ys = listOf(size.height * 0.28f, size.height * 0.72f)
+                        if (mode == MultiColorOrderMode.GROUPED_BLOCKS) {
+                            xs.forEach { x -> drawCircle(fg, r, Offset(x, ys[0])) }
+                            xs.forEach { x -> drawCircle(muted, r, Offset(x, ys[1])) }
+                        } else {
+                            ys.forEachIndexed { row, y ->
+                                xs.forEachIndexed { col, x ->
+                                    val c = if ((row + col) % 2 == 0) fg else muted
+                                    drawCircle(c, r, Offset(x, y))
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("多组分排方向", fontSize = 11.sp, color = palette.textSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    StudioVisualOptionRow(
                         options = GroupSplitDirection.entries,
                         selected = config.groupSplitDirection,
                         labelOf = { it.displayName },
                         onSelect = { dir ->
                             onUpdateConfig(false) { it.copy(groupSplitDirection = dir) }
                         }
-                    )
+                    ) { dir, fg, muted ->
+                        val cr = CornerRadius(3f, 3f)
+                        if (dir == GroupSplitDirection.TOP_BOTTOM) {
+                            drawRoundRect(fg, Offset(2f, 1f), Size(size.width - 4f, size.height * 0.40f), cr)
+                            drawRoundRect(muted, Offset(2f, size.height * 0.56f), Size(size.width - 4f, size.height * 0.40f), cr)
+                        } else {
+                            drawRoundRect(fg, Offset(2f, 2f), Size(size.width * 0.42f, size.height - 4f), cr)
+                            drawRoundRect(muted, Offset(size.width * 0.54f, 2f), Size(size.width * 0.42f, size.height - 4f), cr)
+                        }
+                    }
 
                     StudioSliderRow(
                         label = "横向宽距（列间距）",
@@ -309,17 +344,39 @@ fun InspectorPanel(
                         }
                     )
 
+                    Spacer(Modifier.height(8.dp))
+                    Text("页边距对齐", fontSize = 11.sp, color = palette.textSecondary)
                     Spacer(Modifier.height(4.dp))
-                    Text("页边距对齐方式", fontSize = 11.sp, color = palette.textSecondary)
-                    Spacer(Modifier.height(3.dp))
-                    StudioSegmentedSelector(
+                    StudioVisualOptionRow(
                         options = MarginAlignmentMode.entries,
                         selected = config.marginAlignment,
                         labelOf = { it.displayName },
                         onSelect = { align ->
                             onUpdateConfig(false) { it.copy(marginAlignment = align) }
                         }
-                    )
+                    ) { align, fg, muted ->
+                        val r = size.height * 0.16f
+                        val y = size.height * 0.5f
+                        when (align) {
+                            MarginAlignmentMode.DISTRIBUTE_TO_MARGINS -> {
+                                drawCircle(fg, r, Offset(r + 2f, y))
+                                drawCircle(muted, r, Offset(size.width * 0.5f, y))
+                                drawCircle(fg, r, Offset(size.width - r - 2f, y))
+                            }
+                            MarginAlignmentMode.ANCHOR_TOP_LEFT -> {
+                                val topY = size.height * 0.30f
+                                drawCircle(fg, r, Offset(r + 2f, topY))
+                                drawCircle(muted, r, Offset(r * 3.4f + 2f, topY))
+                                drawCircle(muted, r, Offset(r * 5.8f + 2f, topY))
+                            }
+                            MarginAlignmentMode.CENTER_COMPACT -> {
+                                val cx = size.width * 0.5f
+                                drawCircle(muted, r, Offset(cx - r * 2.5f, y))
+                                drawCircle(fg, r, Offset(cx, y))
+                                drawCircle(muted, r, Offset(cx + r * 2.5f, y))
+                            }
+                        }
+                    }
 
                     StudioSwitchRow(
                         title = "安全间距守护（防压边/防重叠）",

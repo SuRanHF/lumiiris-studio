@@ -48,7 +48,8 @@ data class EyeAutoSplitPlan(
     val summaryTitle: String,
     val summaryDetail: String,
     val pairColorFamilyIndices: List<Int>? = null,
-    val pairSwatchArgbs: List<Int>? = null
+    val pairSwatchArgbs: List<Int>? = null,
+    val suggestSingleImportByDefault: Boolean = false
 )
 
 /**
@@ -1252,6 +1253,14 @@ class EyeAutoSplitAnalyzer {
                         summaryDetail = "自动按【左+右成对】绑定为 1 对，铺满整页排布时左右两眼始终两两相伴。"
                     )
                 } else {
+                    val mDirect = computeMatchScore(fps[0], fps[1], mirrorB = false)
+                    val mMirror = computeMatchScore(fps[0], fps[1], mirrorB = true)
+                    val bestChromaDiff = min(mDirect.chromaDiffFraction, mMirror.chromaDiffFraction)
+                    val meanDelta = max(
+                        abs(fps[0].meanR - fps[1].meanR),
+                        max(abs(fps[0].meanG - fps[1].meanG), abs(fps[0].meanB - fps[1].meanB))
+                    )
+                    val looksLikeTwoDistinctEyes = meanDelta > 45 || bestChromaDiff > 0.25f
                     EyeAutoSplitPlan(
                         sourceWidth = srcW,
                         sourceHeight = srcH,
@@ -1262,8 +1271,17 @@ class EyeAutoSplitAnalyzer {
                         allIndices = all,
                         pairGroups = pairs,
                         dedupedPairGroups = pairs,
-                        summaryTitle = "检测到 1 对（2 颗）左/右独立高光对眼",
-                        summaryDetail = "自动将左眼与右眼绑定为 1 对（保留各自高光细节，铺满整页两两成对印刷）。"
+                        summaryTitle = if (looksLikeTwoDistinctEyes) {
+                            "检测到 2 颗外观不同的眼珠"
+                        } else {
+                            "检测到 1 对（2 颗）左/右独立高光对眼"
+                        },
+                        summaryDetail = if (looksLikeTwoDistinctEyes) {
+                            "两只眼珠差异较大（可能是异瞳对眼，也可能是 2 颗不同款单眼）：可保持成对导入，也可直接点下方「按独立单颗拆开导入」避免绑成一对。"
+                        } else {
+                            "自动将左眼与右眼绑定为 1 对（保留各自高光细节，铺满整页两两成对印刷）。"
+                        },
+                        suggestSingleImportByDefault = looksLikeTwoDistinctEyes
                     )
                 }
             }

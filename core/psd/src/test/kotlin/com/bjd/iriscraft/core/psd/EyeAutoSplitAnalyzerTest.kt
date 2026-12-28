@@ -515,6 +515,26 @@ class EyeAutoSplitAnalyzerTest {
         assertEquals(listOf(1, 1), plan.pairColorFamilyIndices)
     }
 
+    @Test
+    fun `two visually distinct color eyes set suggestSingleImportByDefault while same-color pair keeps false`() {
+        val w = 520
+        val h = 280
+        val distinctPx = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(distinctPx, w, cx = 140, cy = 140, radius = 68, irisColor = 0xFF1E88E5.toInt(), highlightLeft = true)
+        drawSyntheticEye(distinctPx, w, cx = 380, cy = 140, radius = 68, irisColor = 0xFFE53935.toInt(), highlightLeft = true)
+        val distinctPlan = analyzer.analyze(DecodedRaster(w, h, distinctPx))
+        assertEquals(EyeSheetTopology.ONE_PAIR_ASYMMETRIC, distinctPlan.topology)
+        assertEquals(true, distinctPlan.suggestSingleImportByDefault)
+
+        // Same-color eyes where only right-side highlight differs in shape/position
+        val sameColorPx = IntArray(w * h) { 0xFFFFFFFF.toInt() }
+        drawSyntheticEye(sameColorPx, w, cx = 140, cy = 140, radius = 68, irisColor = 0xFF3949AB.toInt(), highlightLeft = true)
+        drawSyntheticEye(sameColorPx, w, cx = 380, cy = 140, radius = 68, irisColor = 0xFF3949AB.toInt(), highlightLeft = false)
+        drawFilledCircle(sameColorPx, w, cx = 368, cy = 122, radius = 14, color = 0xFFFFFFFF.toInt())
+        val sameColorPlan = analyzer.analyze(DecodedRaster(w, h, sameColorPx))
+        assertEquals(false, sameColorPlan.suggestSingleImportByDefault)
+    }
+
     private fun drawSyntheticEye(
         pixels: IntArray,
         stride: Int,

@@ -174,7 +174,7 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("色彩模式（含暗房专业护眼/校色模式）", fontSize = 12.sp, color = palette.textSecondary)
+                Text("外观与暗房模式", fontSize = 12.sp, color = palette.textSecondary)
                 Spacer(Modifier.height(4.dp))
                 StudioSegmentedSelector(
                     options = ThemeColorMode.entries,
@@ -184,8 +184,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 StudioSwitchRow(
-                    title = "自定义主题主色调色盘（PC 对齐）",
-                    subtitle = "开启后以自选强调色覆盖当前 4 套风格的主题色",
+                    title = "自定义强调色",
                     checked = state.preferences.customPaletteEnabled,
                     onCheckedChange = { en ->
                         val activePal = state.preferences.activeCustomPalette
@@ -224,7 +223,7 @@ fun SettingsScreen(
             }
 
             // 1.5 Workflow Efficiency Preferences (PC v1.3.6 Parity)
-            StudioCard(title = "导入与命名效率偏好（PC 对齐）") {
+            StudioCard(title = "导入与导出命名") {
                 StudioSwitchRow(
                     title = "导入默认使用 1:1 原图物理尺寸",
                     subtitle = "自动读取 PNG / JPEG / PSD 的 DPI 并按真实毫米还原",
@@ -479,9 +478,9 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (isTestChannel) {
-                            "更新通道切换（当前：测试版 · jsDelivr CDN @dev → GitHub 滚动测试版）"
+                            "当前更新通道：滚动测试版 (dev)"
                         } else {
-                            "更新通道切换（当前：正式版 · jsDelivr CDN @master → GitHub 主仓库）"
+                            "当前更新通道：官方正式版 (master)"
                         },
                         fontSize = 11.sp,
                         color = palette.textSecondary

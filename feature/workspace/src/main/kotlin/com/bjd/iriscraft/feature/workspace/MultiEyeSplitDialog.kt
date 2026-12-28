@@ -78,7 +78,7 @@ fun MultiEyeSplitDialog(
         mutableStateOf(defaultChecked.ifEmpty { if (allPairs.isNotEmpty()) setOf(0) else emptySet() })
     }
 
-    var showAdvancedSingleMode by remember(split) { mutableStateOf(!hasPairs) }
+    var showAdvancedSingleMode by remember(split) { mutableStateOf(!hasPairs || plan.suggestSingleImportByDefault) }
     var selectedSingles by remember(split) {
         mutableStateOf(plan.recommendedIndices.toSet())
     }
@@ -277,6 +277,19 @@ fun MultiEyeSplitDialog(
                         }
                     }
 
+                    if (plan.suggestSingleImportByDefault) {
+                        OutlinedButton(
+                            onClick = { onApplySelection(plan.allIndices, false) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "按独立单颗拆开导入 (${split.candidates.size} 颗，不绑成对)",
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
                     TextButton(
                         onClick = { showAdvancedSingleMode = !showAdvancedSingleMode },
                         modifier = Modifier.fillMaxWidth()
@@ -404,12 +417,7 @@ fun MultiEyeSplitDialog(
                         }
                     } else {
                         val ordered = selectedSingles.sorted()
-                        if (ordered.size >= 2 && ordered.size % 2 == 0) {
-                            val pairs = (ordered.indices step 2).map { ordered[it] to ordered[it + 1] }
-                            onApplyPairs(pairs)
-                        } else {
-                            onApplySelection(ordered, ordered.size == 1)
-                        }
+                        onApplySelection(ordered, ordered.size == 1)
                     }
                 }
             )

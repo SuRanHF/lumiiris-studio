@@ -43,11 +43,14 @@ import com.bjd.iriscraft.core.model.EyeMetrics
 fun AssetDetailAndFissionDialog(
     asset: EyeAsset,
     globalEyeBase: EyeBaseConfig = EyeBaseConfig(),
+    globalPairRightEyeMirror: Boolean = false,
     onDismiss: () -> Unit,
     onApplyAssetEdit: (EyeAsset) -> Unit,
     onGenerateColorVariants: (useCurated: Boolean, count: Int) -> Unit,
     onGenerateMultiSizes: (sizesMm: List<Float>, countPerSize: Int) -> Unit = { _, _ -> },
     onSaveToLibrary: () -> Unit = {},
+    onDuplicateAsset: (mirrorHorizontally: Boolean) -> Unit = {},
+    onSplitPairedAsset: () -> Unit = {},
     onDeleteAsset: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -193,6 +196,33 @@ fun AssetDetailAndFissionDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        StudioPrimaryButton(
+                            text = "复制一份",
+                            secondary = true,
+                            onClick = { onDuplicateAsset(false) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioPrimaryButton(
+                            text = "镜像复制（反向）",
+                            secondary = true,
+                            onClick = { onDuplicateAsset(true) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (asset.isPairedAsset) {
+                        StudioPrimaryButton(
+                            text = "拆开为两颗独立单眼（左 / 右分开）",
+                            secondary = true,
+                            onClick = onSplitPairedAsset,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     StudioSwitchRow(
                         title = "锁定原图宽高比例",
                         subtitle = "关闭后可单独微调宽度与高度",
@@ -260,8 +290,41 @@ fun AssetDetailAndFissionDialog(
                         onValueChange = { edited = edited.copy(rotationDeg = it) }
                     )
 
+                    Text("仅右眼镜像（凑对称对眼）", fontSize = 11.sp, color = palette.textSecondary)
+                    val rightMirrorIdx = when (edited.rightEyeMirrorOverride) {
+                        null -> 0
+                        true -> 1
+                        false -> 2
+                    }
+                    val followRightLabel = if (edited.isPairedAsset) {
+                        "跟随默认(原样)"
+                    } else {
+                        "跟随全局(${if (globalPairRightEyeMirror) "开" else "关"})"
+                    }
+                    StudioSegmentedSelector(
+                        options = listOf(0, 1, 2),
+                        selected = rightMirrorIdx,
+                        labelOf = {
+                            when (it) {
+                                0 -> followRightLabel
+                                1 -> "仅翻右眼"
+                                else -> "不翻右眼"
+                            }
+                        },
+                        onSelect = { idx ->
+                            edited = edited.copy(
+                                rightEyeMirrorOverride = when (idx) {
+                                    1 -> true
+                                    2 -> false
+                                    else -> null
+                                }
+                            )
+                        }
+                    )
+
                     StudioSwitchRow(
-                        title = "水平镜像翻转",
+                        title = "左右整体水平翻转",
+                        subtitle = "同时水平翻转该款的全部眼珠（左+右）",
                         checked = edited.mirrorHorizontal,
                         onCheckedChange = { edited = edited.copy(mirrorHorizontal = it) }
                     )

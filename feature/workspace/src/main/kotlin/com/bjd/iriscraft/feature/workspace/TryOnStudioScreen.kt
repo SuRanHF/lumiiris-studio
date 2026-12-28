@@ -1564,7 +1564,7 @@ private fun TryOnInteractiveViewport(
                     hasAnyDetectedSocket
                 ) {
                     Text(
-                        text = "✨ 去调整眼珠",
+                        text = "调整眼珠",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.primary,
@@ -1692,9 +1692,9 @@ private fun TryOnControlsPanel(
         if (tryOn.subMode == TryOnSubMode.DOLL_HEAD_TRY_ON) {
             when (selectedDollTab) {
                 DollHeadTab.HEAD_SOCKET -> {
-                    StudioCard(title = "娃头底图与像素级 AI 抠眼眶") {
+                    StudioCard(title = "娃头底图与眼眶抠图") {
                         StudioPrimaryButton(
-                            text = "+ 上传娃头照片（自动裁剪正脸 + 像素级抠眼）",
+                            text = "上传娃头照片",
                             onClick = onImportHeadPhoto,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1705,7 +1705,7 @@ private fun TryOnControlsPanel(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 StudioPrimaryButton(
-                                    text = "✨ AI 一键自动抠眼眶",
+                                    text = "自动抠眼眶",
                                     secondary = true,
                                     onClick = onRunAiAutoDetect,
                                     modifier = Modifier.weight(1f)
