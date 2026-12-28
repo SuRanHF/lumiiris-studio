@@ -141,11 +141,11 @@ private fun CupertinoDockedTabBar(
                         BadgedBox(
                             badge = { if (item.badgeCount > 0) Badge { Text("${item.badgeCount}") } }
                         ) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = item.label,
+                            StudioAnimatedNavIcon(
+                                tabId = item.id,
+                                selected = selected,
                                 tint = fg,
-                                modifier = Modifier.size(22.dp)
+                                size = 22.dp
                             )
                         }
                         Spacer(Modifier.height(2.dp))
@@ -235,13 +235,12 @@ private fun MiuixFloatingCapsuleBar(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             BadgedBox(badge = { if (item.badgeCount > 0) Badge { Text("${item.badgeCount}") } }) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
+                                StudioAnimatedNavIcon(
+                                    tabId = item.id,
+                                    selected = selected,
                                     tint = fg,
-                                    modifier = Modifier
-                                        .size(21.dp)
-                                        .graphicsLayer { scaleX = pop; scaleY = pop }
+                                    size = 21.dp,
+                                    modifier = Modifier.graphicsLayer { scaleX = pop; scaleY = pop }
                                 )
                             }
                             Spacer(Modifier.height(2.dp))
@@ -416,13 +415,12 @@ private fun LiquidGlassDraggableTabs(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             BadgedBox(badge = { if (item.badgeCount > 0) Badge { Text("${item.badgeCount}") } }) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
+                                StudioAnimatedNavIcon(
+                                    tabId = item.id,
+                                    selected = proximity > 0.5f,
                                     tint = fg,
-                                    modifier = Modifier
-                                        .size(21.dp)
-                                        .graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                                    size = 21.dp,
+                                    modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
                                 )
                             }
                             Spacer(Modifier.height(2.dp))
@@ -514,13 +512,12 @@ private fun MaterialExpressiveFloatingToolbar(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             BadgedBox(badge = { if (item.badgeCount > 0) Badge { Text("${item.badgeCount}") } }) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
+                                StudioAnimatedNavIcon(
+                                    tabId = item.id,
+                                    selected = selected,
                                     tint = fg,
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .graphicsLayer { scaleX = pop; scaleY = pop }
+                                    size = 22.dp,
+                                    modifier = Modifier.graphicsLayer { scaleX = pop; scaleY = pop }
                                 )
                             }
                             Spacer(Modifier.height(2.dp))
