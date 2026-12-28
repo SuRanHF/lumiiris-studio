@@ -1,14 +1,14 @@
 {
-  "versionCode": 46,
-  "versionName": "2.1.13-beta.46",
+  "versionCode": 47,
+  "versionName": "2.1.14-beta.47",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "璃瞳 LumiIris v2.1.13-beta.46 滚动测试版（云端 CI 自动签名构建 · 包体 24.85 MB · Commit f79edd1）\n1. 眼珠编辑改为底部大面板并置顶实时预览（左/右眼对比、仅翻右眼、旋转、眼底垫片、调色与去背所见即所得）\n2. 新增交互式 4 步新手教程与空画布引导卡片，首次空画布自动引导，设置页随时可重看\n3. 画布单击单颗眼珠悬浮条新增「水平翻转这一颗」与「编辑此款」快捷操作\n4. 设置页 4 套工作台布局与 4 套界面风格改为 2x2 示意图卡片，点击即切换\n5. 手机竖屏「展示色卡」顶部预览吸顶固定，下方调参数可实时看效果\n• 签名与正式版完全一致，可直接覆盖升级安装。",
-  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.13-beta.46.apk",
-  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.13-beta.46.apk",
+  "changelog": "璃瞳 LumiIris v2.1.14-beta.47 滚动测试版（云端 CI 自动签名构建 · 包体 24.85 MB · Commit 9eacca8）\n1. 新手引导全面升级为「聚光灯模式」：全屏暗幕自动镂空高亮当前讲解的真实按钮，带平滑滑动光圈、呼吸描边与指向气泡，适配 4 套工作台布局和平板端\n2. 首页空画布换新表现形式：去掉悬浮大白卡片，改为直接印在 A4 纸面上的制图十字与双瞳虚线校准底纹，下方轻巧胶囊直达导入/眼珠库/聚光灯引导\n• 签名与正式版完全一致，可直接覆盖升级安装。",
+  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.14-beta.47.apk",
+  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.14-beta.47.apk",
   "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
   "accessCode": "9tv6",
-  "sha256": "561da06528179a861b419add3645ac4f1c96b819b6dcf59752c60de346fd6b0d",
+  "sha256": "a76d82bb98f833509710834c8312359ac157888343ccb9231b4e4f9510e43b41",
   "fileSizeBytes": 26054482,
-  "publishedAt": "2026-12-28T14:20:21+08:00"
+  "publishedAt": "2026-12-28T15:18:19+08:00"
 }
