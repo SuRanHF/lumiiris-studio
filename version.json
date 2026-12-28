@@ -1,14 +1,14 @@
 {
-  "versionCode": 49,
-  "versionName": "2.1.16-beta.49",
+  "versionCode": 50,
+  "versionName": "2.1.17-beta.50",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "璃瞳 LumiIris v2.1.16-beta.49 滚动测试版（云端 CI 自动签名构建 · 包体 24.88 MB · Commit bb04466）\n1. 首页空画布正式定版为「起步台」，去掉顶部临时切换开关，4 组 BJD 规格起步卡同步联动默认眼径（12mm/14mm/16mm）\n2. 修复国内部分 jsDelivr 边缘节点缓存滞后导致「检查不到更新」的问题：检查更新时自动对比 CDN 与实时源并取最新版本号，CI 发版同步加延迟双清缓存\n• 签名与正式版完全一致，可直接覆盖升级安装。",
-  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.16-beta.49.apk",
-  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.16-beta.49.apk",
+  "changelog": "璃瞳 LumiIris v2.1.17-beta.50 滚动测试版（云端 CI 自动签名构建 · 包体 24.81 MB · Commit 55d1c7e）\n1. 更换全新纯白底粗黑涂鸦桌面图标（双圆眼 + 奶油黄小框探头小白猫），支持透明前景分层自适应视差与全套清晰度图标\n2. 底部导航栏 4 枚图标全面升级为矢量微动效（全 4 套主题底栏生效：排版拼块弹转对齐、试戴眼睛轻眨闪光、色卡扇形展开、设置三滑块联动滑动）\n3. 新增操作按钮与加载矢量动效（撤销/重做甩动、导出箭头上冲弹跳、导入星光呼吸、眼珠库文件夹启盖、画布单颗 180° 3D 翻面、起步台规格卡微动效与专属星瞳旋转加载器）\n• 签名与正式版完全一致，可直接覆盖升级安装。",
+  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.17-beta.50.apk",
+  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.17-beta.50.apk",
   "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
   "accessCode": "9tv6",
-  "sha256": "58c742040a95442f51eee41bbdaf4bdea8775a5a343854f43adf512cd691bdc6",
-  "fileSizeBytes": 26087250,
-  "publishedAt": "2026-12-28T16:11:04+08:00"
+  "sha256": "c29d0bec72fe465693c42a0b5ff4131f81e05f10f799dd0d8e410c364440577c",
+  "fileSizeBytes": 26019782,
+  "publishedAt": "2026-12-28T17:23:12+08:00"
 }
