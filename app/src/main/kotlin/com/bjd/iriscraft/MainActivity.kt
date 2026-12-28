@@ -31,11 +31,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -47,18 +50,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bjd.iriscraft.core.designsystem.FloatingNavItem
 import com.bjd.iriscraft.core.designsystem.GlassSuspensionController
+import com.bjd.iriscraft.core.designsystem.LocalSpotlightRegistry
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
+import com.bjd.iriscraft.core.designsystem.SpotlightRegistry
 import com.bjd.iriscraft.core.designsystem.StudioAmbientBackdrop
 import com.bjd.iriscraft.core.designsystem.StudioFloatingBottomBar
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioThemeWrapper
+import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.designsystem.studioBackdropSource
 import com.bjd.iriscraft.core.model.UiDesignStyle
 import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
 import com.bjd.iriscraft.feature.settings.SettingsScreen
 import com.bjd.iriscraft.feature.settings.SettingsViewModel
 import com.bjd.iriscraft.feature.showcase.ShowcaseScreen
+import com.bjd.iriscraft.feature.workspace.SpotlightGuideOverlay
 import com.bjd.iriscraft.feature.workspace.TryOnStudioScreen
 import com.bjd.iriscraft.feature.workspace.WorkspaceScreen
 import com.bjd.iriscraft.feature.workspace.WorkspaceViewModel
@@ -145,6 +152,10 @@ private fun MainShell(
 
     var currentTab by remember { mutableStateOf("workspace") }
     var replayOnboardingNonce by remember { mutableIntStateOf(0) }
+    var showSpotlightGuide by rememberSaveable { mutableStateOf(false) }
+    var handledAutoSpotlight by rememberSaveable { mutableStateOf(false) }
+    var workspaceImportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val spotlightRegistry = remember { SpotlightRegistry() }
     var showStartupCrashDialog by remember {
         mutableStateOf(
             AppRuntimeDiagnostics.getSnapshot().let {
@@ -175,6 +186,27 @@ private fun MainShell(
     val modalNotice = unreadNotices.firstOrNull { it.showAsModalOnStartup }
     val badgeCount = unreadNotices.size + if (settingsState.availableUpdate != null) 1 else 0
 
+    val latestWorkspaceAssets by rememberUpdatedState(workspaceState.assets)
+    val latestModalNotice by rememberUpdatedState(modalNotice)
+    LaunchedEffect(settingsState.preferences.hasCompletedOnboarding) {
+        if (!settingsState.preferences.hasCompletedOnboarding && !handledAutoSpotlight) {
+            delay(520)
+            handledAutoSpotlight = true
+            if (latestWorkspaceAssets.isEmpty() && !showStartupCrashDialog && latestModalNotice == null) {
+                showSpotlightGuide = true
+            } else if (latestWorkspaceAssets.isNotEmpty()) {
+                settingsVm.setOnboardingCompleted(true)
+            }
+        }
+    }
+    LaunchedEffect(replayOnboardingNonce) {
+        if (replayOnboardingNonce > 0) {
+            // Let tab switch animation settle so every spotlight target reports final root coordinates
+            delay(280)
+            showSpotlightGuide = true
+        }
+    }
+
     val style = LocalUiStyle.current
     val tabOrder = remember { listOf("workspace", "tryon", "showcase", "settings") }
     var previousTab by remember { mutableStateOf("workspace") }
@@ -192,6 +224,7 @@ private fun MainShell(
     val bottomDockHeight = PaddingValues(bottom = barClearance)
     val workspaceBottomDockHeight = if (showGlobalBottomBar) bottomDockHeight else PaddingValues(0.dp)
 
+    CompositionLocalProvider(LocalSpotlightRegistry provides spotlightRegistry) {
     Box(modifier = Modifier.fillMaxSize()) {
         // Content layer captured by Haze or Backdrop ONLY for active style when not actively dragging
         Box(
@@ -228,9 +261,8 @@ private fun MainShell(
                         onSelectLayoutScheme = settingsVm::setWorkspaceLayoutScheme,
                         onPersistExportNaming = settingsVm::setExportNaming,
                         onPersistQuickBatchState = settingsVm::setQuickBatchState,
-                        hasCompletedOnboarding = settingsState.preferences.hasCompletedOnboarding,
-                        replayOnboardingNonce = replayOnboardingNonce,
-                        onCompleteOnboarding = { settingsVm.setOnboardingCompleted(true) },
+                        onOpenOnboarding = { showSpotlightGuide = true },
+                        onRegisterImportAction = { action -> workspaceImportAction = action },
                         bottomBarInsetPadding = workspaceBottomDockHeight,
                         onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )
@@ -291,9 +323,26 @@ private fun MainShell(
                         }
                     }
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .spotlightTarget("bottom_nav")
             )
         }
+
+        if (showSpotlightGuide && currentTab == "workspace") {
+            SpotlightGuideOverlay(
+                onDismiss = {
+                    showSpotlightGuide = false
+                    settingsVm.setOnboardingCompleted(true)
+                },
+                onFinishAndImport = {
+                    showSpotlightGuide = false
+                    settingsVm.setOnboardingCompleted(true)
+                    workspaceImportAction?.invoke()
+                }
+            )
+        }
+    }
     }
 
     // Startup Crash / Interrupted Export Recovery Dialog

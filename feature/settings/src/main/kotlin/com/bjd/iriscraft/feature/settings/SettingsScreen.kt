@@ -309,7 +309,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 StudioPrimaryButton(
-                    text = "查看新手教程",
+                    text = "重看聚光灯新手引导",
                     secondary = true,
                     onClick = onReplayOnboarding,
                     modifier = Modifier.fillMaxWidth()

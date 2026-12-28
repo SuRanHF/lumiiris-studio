@@ -28,12 +28,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
@@ -91,6 +94,7 @@ import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioMotion
 import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
+import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.layout.CanvasDragActionMode
@@ -537,6 +541,7 @@ fun InteractiveSheetCanvas(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .spotlightTarget("canvas")
             .clipToBounds()
             .background(palette.canvasBackdrop)
     ) {
@@ -909,6 +914,109 @@ fun InteractiveSheetCanvas(
                 size = Size(marginW.coerceAtLeast(0f), marginH.coerceAtLeast(0f)),
                 style = Stroke(width = 1.dp.toPx(), pathEffect = marginDashEffect)
             )
+
+            // Canvas-native BJD drafting-paper blueprint watermark when empty (zero clunky modal card!)
+            if (assets.isEmpty() && sheetW > 80f && sheetH > 80f) {
+                val paperAlpha = (bgArgb ushr 24) and 0xFF
+                val pr = ((bgArgb ushr 16) and 0xFF) / 255f
+                val pg = ((bgArgb ushr 8) and 0xFF) / 255f
+                val pb = (bgArgb and 0xFF) / 255f
+                val isDarkPaper = paperAlpha > 40 && (0.299f * pr + 0.587f * pg + 0.114f * pb) < 0.45f
+                val lineInk = if (isDarkPaper) Color(0x55E2E8F0) else Color(0x4464748B)
+                val accentInk = palette.primary.copy(alpha = if (isDarkPaper) 0.55f else 0.42f)
+
+                val cxPaper = originX + sheetW * 0.5f
+                val cyBlueprint = originY + sheetH * 0.37f
+                val eyeR = (min(sheetW, sheetH) * 0.115f).coerceIn(18.dp.toPx(), 42.dp.toPx())
+                val eyeOffsetX = eyeR * 1.32f
+
+                // Subtle drafting center crosshairs
+                drawLine(
+                    color = lineInk,
+                    start = Offset(cxPaper - eyeOffsetX - eyeR * 1.45f, cyBlueprint),
+                    end = Offset(cxPaper + eyeOffsetX + eyeR * 1.45f, cyBlueprint),
+                    strokeWidth = 0.9.dp.toPx(),
+                    pathEffect = irisDashEffect
+                )
+                drawLine(
+                    color = lineInk,
+                    start = Offset(cxPaper, cyBlueprint - eyeR * 1.45f),
+                    end = Offset(cxPaper, cyBlueprint + eyeR * 1.45f),
+                    strokeWidth = 0.9.dp.toPx(),
+                    pathEffect = irisDashEffect
+                )
+
+                // Symmetric left/right dashed BJD eye calibration outlines
+                listOf(-eyeOffsetX, eyeOffsetX).forEachIndexed { idx, dx ->
+                    val ex = cxPaper + dx
+                    drawCircle(
+                        color = accentInk.copy(alpha = 0.08f),
+                        radius = eyeR,
+                        center = Offset(ex, cyBlueprint)
+                    )
+                    drawCircle(
+                        color = accentInk,
+                        radius = eyeR,
+                        center = Offset(ex, cyBlueprint),
+                        style = Stroke(width = 1.2.dp.toPx(), pathEffect = dashedCutEffect)
+                    )
+                    drawCircle(
+                        color = accentInk.copy(alpha = 0.55f),
+                        radius = eyeR * 0.56f,
+                        center = Offset(ex, cyBlueprint),
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                    drawCircle(
+                        color = accentInk.copy(alpha = 0.32f),
+                        radius = eyeR * 0.22f,
+                        center = Offset(ex, cyBlueprint)
+                    )
+                    // Mirrored highlight glint cue
+                    val glintX = if (idx == 0) ex - eyeR * 0.24f else ex + eyeR * 0.24f
+                    drawCircle(
+                        color = if (isDarkPaper) Color(0x99FFFFFF) else Color(0xCCFFFFFF),
+                        radius = eyeR * 0.11f,
+                        center = Offset(glintX, cyBlueprint - eyeR * 0.22f)
+                    )
+                }
+
+                // Caliper dimension line below left eye ring (14.0 mm)
+                val calY = cyBlueprint + eyeR + 10.dp.toPx()
+                val lx = cxPaper - eyeOffsetX
+                drawLine(
+                    color = lineInk,
+                    start = Offset(lx - eyeR, calY),
+                    end = Offset(lx + eyeR, calY),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = lineInk,
+                    start = Offset(lx - eyeR, calY - 3.dp.toPx()),
+                    end = Offset(lx - eyeR, calY + 3.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = lineInk,
+                    start = Offset(lx + eyeR, calY - 3.dp.toPx()),
+                    end = Offset(lx + eyeR, calY + 3.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // Whisper-light editorial specification stamp inside bottom paper edge
+                drawIntoCanvas { c ->
+                    val stampPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isDarkPaper) android.graphics.Color.argb(120, 226, 232, 240) else android.graphics.Color.argb(135, 100, 116, 139)
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        textSize = 10.5.dp.toPx()
+                    }
+                    val paperTag = config.paperPresetId
+                        .removePrefix("paper_")
+                        .uppercase()
+                        .ifBlank { "纸面" }
+                    val specText = "$paperTag · ${page.widthMm.toInt()}×${page.heightMm.toInt()} mm · 1:1"
+                    c.nativeCanvas.drawText(specText, cxPaper, originY + sheetH - 14.dp.toPx(), stampPaint)
+                }
+            }
 
             val cutColor = Color(EyeBitmapProcessor.proofArgbColor(config.guides.cutCircleColorArgb, config.colorMode))
             val cutStrokePx = (config.guides.cutCircleStrokeMm * pxPerMm).coerceAtLeast(1f)
@@ -1637,84 +1745,127 @@ fun InteractiveSheetCanvas(
         }
 
         if (assets.isEmpty() && onQuickImport != null) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.cardBackground.copy(alpha = 0.96f),
-                shadowElevation = 4.dp,
+            val paperArgb = EyeBitmapProcessor.proofArgbColor(config.backgroundColorArgb, config.colorMode)
+            val paperAlpha = (paperArgb ushr 24) and 0xFF
+            val pr = ((paperArgb ushr 16) and 0xFF) / 255f
+            val pg = ((paperArgb ushr 8) and 0xFF) / 255f
+            val pb = (paperArgb and 0xFF) / 255f
+            val isDarkPaper = paperAlpha > 40 && (0.299f * pr + 0.587f * pg + 0.114f * pb) < 0.45f
+            val inkMain = if (isDarkPaper) Color(0xFFF1F5F9) else Color(0xFF1E293B)
+            val inkSub = if (isDarkPaper) Color(0xFF94A3B8) else Color(0xFF64748B)
+
+            Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
-                    .widthIn(max = 310.dp)
-                    .border(0.5.dp, palette.divider, RoundedCornerShape(16.dp))
+                    .padding(top = 96.dp, start = 24.dp, end = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Canvas(modifier = Modifier.size(44.dp)) {
-                        val cx = size.width * 0.5f
-                        val cy = size.height * 0.5f
-                        val r = size.minDimension * 0.44f
-                        drawCircle(
-                            color = palette.primary.copy(alpha = 0.12f),
-                            radius = r,
-                            center = Offset(cx, cy)
+                    Text(
+                        text = "导入眼珠原图，自动按毫米铺满整页",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = inkMain
+                    )
+                    Text(
+                        text = "支持 PNG · JPG · CMYK 分层 PSD 多眼拆图",
+                        fontSize = 11.5.sp,
+                        color = inkSub
+                    )
+                }
+
+                // Sleek primary capsule directly over the paper (zero bulky box card!)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.primary,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .spotlightTarget("import_empty")
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onQuickImport)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = null,
+                            tint = palette.onPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
-                        drawCircle(
-                            color = palette.primary,
-                            radius = r,
-                            center = Offset(cx, cy),
-                            style = Stroke(width = 1.6.dp.toPx())
-                        )
-                        drawCircle(
-                            color = palette.primary.copy(alpha = 0.85f),
-                            radius = r * 0.46f,
-                            center = Offset(cx, cy)
-                        )
-                        drawCircle(
-                            color = palette.cardBackground,
-                            radius = r * 0.16f,
-                            center = Offset(cx - r * 0.2f, cy - r * 0.2f)
+                        Text(
+                            text = "导入眼珠 / PSD",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.onPrimary
                         )
                     }
-                    Text(
-                        text = "画布暂无眼珠",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
-                    Text(
-                        text = "导入 PNG、JPG 或 CMYK PSD，按真实毫米自动排满整页。",
-                        fontSize = 12.sp,
-                        color = palette.textSecondary,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        lineHeight = 17.sp
-                    )
-                    StudioPrimaryButton(
-                        text = "导入眼珠 / PSD",
-                        onClick = onQuickImport,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (onQuickOpenLibrary != null || onOpenOnboarding != null) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (onQuickOpenLibrary != null) {
-                                StudioPrimaryButton(
+                }
+
+                // Quiet inline ghost actions underneath
+                if (onQuickOpenLibrary != null || onOpenOnboarding != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onQuickOpenLibrary != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .spotlightTarget("library_empty")
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onQuickOpenLibrary)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FolderSpecial,
+                                    contentDescription = null,
+                                    tint = inkSub,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
                                     text = "眼珠库",
-                                    secondary = true,
-                                    onClick = onQuickOpenLibrary,
-                                    modifier = Modifier.weight(1f)
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = inkSub
                                 )
                             }
-                            if (onOpenOnboarding != null) {
-                                StudioPrimaryButton(
-                                    text = "新手教程",
-                                    secondary = true,
-                                    onClick = onOpenOnboarding,
-                                    modifier = Modifier.weight(1f)
+                        }
+                        if (onQuickOpenLibrary != null && onOpenOnboarding != null) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(11.dp)
+                                    .background(inkSub.copy(alpha = 0.35f))
+                            )
+                        }
+                        if (onOpenOnboarding != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onOpenOnboarding)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.HelpOutline,
+                                    contentDescription = null,
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "聚光灯引导",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.primary
                                 )
                             }
                         }

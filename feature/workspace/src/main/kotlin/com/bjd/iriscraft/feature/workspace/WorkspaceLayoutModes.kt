@@ -87,6 +87,7 @@ import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
+import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.LayoutConfig
@@ -380,7 +381,9 @@ internal fun ClassicPhoneWorkspaceBody(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = palette.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.clickable(onClick = onImportFiles)
+                    modifier = Modifier
+                        .spotlightTarget("import")
+                        .clickable(onClick = onImportFiles)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -397,6 +400,7 @@ internal fun ClassicPhoneWorkspaceBody(
                     shape = RoundedCornerShape(12.dp),
                     color = palette.primary.copy(alpha = 0.10f),
                     modifier = Modifier
+                        .spotlightTarget("library")
                         .border(0.6.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                         .clickable(onClick = onOpenEyeLibrary)
                 ) {
@@ -578,7 +582,9 @@ internal fun ClassicPhoneWorkspaceBody(
                     shape = RoundedCornerShape(22.dp),
                     color = palette.cardBackground.copy(alpha = 0.95f),
                     shadowElevation = 6.dp,
-                    modifier = Modifier.studioBounceClick(withHaptic = true, onClick = onOpenInspector)
+                    modifier = Modifier
+                        .spotlightTarget("params")
+                        .studioBounceClick(withHaptic = true, onClick = onOpenInspector)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -898,7 +904,9 @@ internal fun CanvasFirstPhoneWorkspace(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = palette.primary,
-                        modifier = Modifier.studioBounceClick(withHaptic = true, onClick = onOpenExport)
+                        modifier = Modifier
+                            .spotlightTarget("export")
+                            .studioBounceClick(withHaptic = true, onClick = onOpenExport)
                     ) {
                         Text(
                             text = "导出",
@@ -1137,14 +1145,18 @@ internal fun CanvasFirstPhoneWorkspace(
                             label = "分组",
                             active = false,
                             onClick = onOpenGroupSheet,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .spotlightTarget("import_fallback")
                         )
                         SchemeADockItem(
                             icon = Icons.Rounded.FolderSpecial,
                             label = "眼珠库",
                             active = false,
                             onClick = onOpenEyeLibrary,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .spotlightTarget("library")
                         )
                         SchemeADockItem(
                             icon = Icons.Rounded.AutoAwesome,
@@ -1160,14 +1172,18 @@ internal fun CanvasFirstPhoneWorkspace(
                             onClick = {
                                 activeTool = if (activeTool == "eyebase" || activeTool == "gap") null else "eyebase"
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .spotlightTarget("params_dock")
                         )
                         SchemeADockItem(
                             icon = Icons.Rounded.GridView,
                             label = "更多工坊",
                             active = false,
                             onClick = onOpenMoreWorkshop,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .spotlightTarget("more_workshop")
                         )
                     }
                 }
@@ -1301,7 +1317,12 @@ internal fun DarkroomProPhoneWorkspace(
                     )
                 }
 
-                IconButton(onClick = onOpenMoreWorkshop, modifier = Modifier.size(26.dp)) {
+                IconButton(
+                    onClick = onOpenMoreWorkshop,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .spotlightTarget("more_workshop")
+                ) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "更多工坊", tint = textMain, modifier = Modifier.size(17.dp))
                 }
 
@@ -1327,7 +1348,9 @@ internal fun DarkroomProPhoneWorkspace(
                 Surface(
                     shape = RoundedCornerShape(7.dp),
                     color = accent,
-                    modifier = Modifier.studioBounceClick(withHaptic = true, onClick = onOpenExport)
+                    modifier = Modifier
+                        .spotlightTarget("export")
+                        .studioBounceClick(withHaptic = true, onClick = onOpenExport)
                 ) {
                     Text(
                         text = "导出",
@@ -1397,6 +1420,7 @@ internal fun DarkroomProPhoneWorkspace(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .spotlightTarget("params_dock")
                 .background(barColor)
                 .navigationBarsPadding()
         ) {
@@ -1432,8 +1456,21 @@ internal fun DarkroomProPhoneWorkspace(
                         }
                         if (state.assets.isEmpty()) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StudioPrimaryButton(text = "导入图 / PSD", onClick = onImportFiles, modifier = Modifier.weight(1f))
-                                StudioPrimaryButton(text = "眼珠库", secondary = true, onClick = onOpenEyeLibrary, modifier = Modifier.weight(1f))
+                                StudioPrimaryButton(
+                                    text = "导入图 / PSD",
+                                    onClick = onImportFiles,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .spotlightTarget("import")
+                                )
+                                StudioPrimaryButton(
+                                    text = "眼珠库",
+                                    secondary = true,
+                                    onClick = onOpenEyeLibrary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .spotlightTarget("library")
+                                )
                             }
                         } else {
                             Row(
