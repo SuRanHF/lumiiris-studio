@@ -63,14 +63,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,6 +94,7 @@ import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSliderRow
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
+import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
 import com.bjd.iriscraft.core.model.ExportFileNameBuilder
 import com.bjd.iriscraft.core.model.ExportNamingConfig
@@ -107,7 +107,6 @@ import com.bjd.iriscraft.core.model.QuickBatchExportPreset
 import com.bjd.iriscraft.core.model.QuickBatchJobItem
 import com.bjd.iriscraft.core.model.WorkMode
 import com.bjd.iriscraft.core.model.WorkspaceLayoutScheme
-import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,9 +121,8 @@ fun WorkspaceScreen(
     onSelectLayoutScheme: (WorkspaceLayoutScheme) -> Unit = {},
     onPersistExportNaming: (ExportNamingConfig) -> Unit = {},
     onPersistQuickBatchState: (QuickBatchExportFormat, List<QuickBatchJobItem>, List<QuickBatchExportPreset>?) -> Unit = { _, _, _ -> },
-    hasCompletedOnboarding: Boolean = true,
-    replayOnboardingNonce: Int = 0,
-    onCompleteOnboarding: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
+    onRegisterImportAction: ((() -> Unit)?) -> Unit = {},
     bottomBarInsetPadding: PaddingValues,
     onCanvasInteractingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -138,8 +136,6 @@ fun WorkspaceScreen(
     var showMoreWorkshopSheet by remember { mutableStateOf(false) }
     var quickTuneTab by remember { mutableStateOf<Int?>(null) } // null=collapsed, 0=间距, 1=眼底, 2=模式
     var showExportSheet by remember { mutableStateOf(false) }
-    var showOnboardingTutorial by rememberSaveable { mutableStateOf(false) }
-    var handledAutoOnboarding by rememberSaveable { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var showBatchResizeDialog by remember { mutableStateOf(false) }
     var renamingGroup by remember { mutableStateOf<WorkspaceAssetGroupSummary?>(null) }
@@ -176,22 +172,9 @@ fun WorkspaceScreen(
         )
     }
 
-    val latestAssets by rememberUpdatedState(state.assets)
-    LaunchedEffect(hasCompletedOnboarding) {
-        if (!hasCompletedOnboarding && !handledAutoOnboarding) {
-            delay(450)
-            handledAutoOnboarding = true
-            if (latestAssets.isEmpty()) {
-                showOnboardingTutorial = true
-            } else {
-                onCompleteOnboarding()
-            }
-        }
-    }
-    LaunchedEffect(replayOnboardingNonce) {
-        if (replayOnboardingNonce > 0) {
-            showOnboardingTutorial = true
-        }
+    DisposableEffect(launchImport) {
+        onRegisterImportAction(launchImport)
+        onDispose { onRegisterImportAction(null) }
     }
 
     BoxWithConstraints(
@@ -222,7 +205,7 @@ fun WorkspaceScreen(
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
                     onOpenQuickOrderSheet = { showQuickOrderSheet = true },
-                    onOpenOnboarding = { showOnboardingTutorial = true },
+                    onOpenOnboarding = onOpenOnboarding,
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             } else {
@@ -241,7 +224,7 @@ fun WorkspaceScreen(
                     onOpenMoreWorkshop = { showMoreWorkshopSheet = true },
                     onImportFiles = launchImport,
                     onOpenQuickOrderSheet = { showQuickOrderSheet = true },
-                    onOpenOnboarding = { showOnboardingTutorial = true },
+                    onOpenOnboarding = onOpenOnboarding,
                     onCanvasInteractingChange = onCanvasInteractingChange
                 )
             }
@@ -281,7 +264,9 @@ fun WorkspaceScreen(
                         }
                         IconButton(
                             onClick = { showExportSheet = true },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier
+                                .size(38.dp)
+                                .spotlightTarget("export")
                         ) {
                             Icon(
                                 Icons.Rounded.IosShare,
@@ -323,13 +308,17 @@ fun WorkspaceScreen(
                             StudioPrimaryButton(
                                 text = "+ 导入",
                                 onClick = launchImport,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .spotlightTarget("import")
                             )
                             StudioPrimaryButton(
                                 text = if (state.eyeLibraryGroups.isNotEmpty()) "眼珠库(${state.eyeLibraryGroups.size})" else "眼珠库",
                                 secondary = true,
                                 onClick = { viewModel.setShowEyeLibrarySheet(true) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .spotlightTarget("library")
                             )
                         }
                         if (state.assets.isNotEmpty()) {
@@ -412,7 +401,7 @@ fun WorkspaceScreen(
                             onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                             onQuickImport = launchImport,
                             onQuickOpenLibrary = { viewModel.setShowEyeLibrarySheet(true) },
-                            onOpenOnboarding = { showOnboardingTutorial = true },
+                            onOpenOnboarding = onOpenOnboarding,
                             onInteractingChange = onCanvasInteractingChange
                         )
                         if (state.config.workMode == WorkMode.SHOWCASE) {
@@ -459,6 +448,7 @@ fun WorkspaceScreen(
                         modifier = Modifier
                             .width(330.dp)
                             .fillMaxHeight()
+                            .spotlightTarget("params")
                             .background(palette.background)
                     )
                 }
@@ -503,7 +493,7 @@ fun WorkspaceScreen(
                         onEditGroupEyeBase = { grp -> eyeBaseEditingGroup = grp },
                         onNavigateToShowcase = onNavigateToShowcase,
                         onOpenQuickOrderSheet = { showQuickOrderSheet = true },
-                        onOpenOnboarding = { showOnboardingTutorial = true },
+                        onOpenOnboarding = onOpenOnboarding,
                         onCanvasInteractingChange = onCanvasInteractingChange
                     )
                 }
@@ -527,7 +517,9 @@ fun WorkspaceScreen(
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = palette.primary.copy(alpha = 0.14f),
-                                modifier = Modifier.studioBounceClick(onClick = launchImport)
+                                modifier = Modifier
+                                    .spotlightTarget("import")
+                                    .studioBounceClick(onClick = launchImport)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -554,6 +546,7 @@ fun WorkspaceScreen(
                                 shape = RoundedCornerShape(18.dp),
                                 color = palette.surfaceElevated.copy(alpha = 0.85f),
                                 modifier = Modifier
+                                    .spotlightTarget("library")
                                     .border(0.6.dp, palette.divider, RoundedCornerShape(18.dp))
                                     .studioBounceClick { viewModel.setShowEyeLibrarySheet(true) }
                             ) {
@@ -637,7 +630,7 @@ fun WorkspaceScreen(
                             onOpenQuickOrderSheet = { showQuickOrderSheet = true },
                             onQuickImport = launchImport,
                             onQuickOpenLibrary = { viewModel.setShowEyeLibrarySheet(true) },
-                            onOpenOnboarding = { showOnboardingTutorial = true },
+                            onOpenOnboarding = onOpenOnboarding,
                             onInteractingChange = onCanvasInteractingChange,
                             bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 58.dp,
                             modifier = Modifier.fillMaxSize()
@@ -712,6 +705,7 @@ fun WorkspaceScreen(
                                     color = palette.cardBackground.copy(alpha = 0.95f),
                                     shadowElevation = 6.dp,
                                     modifier = Modifier
+                                        .spotlightTarget("params")
                                         .border(0.6.dp, palette.divider, RoundedCornerShape(22.dp))
                                         .studioBounceClick(withHaptic = true) { showPhoneInspectorSheet = true }
                                 ) {
@@ -840,10 +834,12 @@ fun WorkspaceScreen(
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
                                             color = palette.surfaceElevated.copy(alpha = 0.85f),
-                                            modifier = Modifier.studioBounceClick(withHaptic = true) {
-                                                quickTuneTab = null
-                                                showPhoneInspectorSheet = true
-                                            }
+                                            modifier = Modifier
+                                                .spotlightTarget("params")
+                                                .studioBounceClick(withHaptic = true) {
+                                                    quickTuneTab = null
+                                                    showPhoneInspectorSheet = true
+                                                }
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1388,20 +1384,6 @@ fun WorkspaceScreen(
             onDeleteAsset = {
                 viewModel.removeAsset(asset.id)
                 viewModel.openFissionEditor(null)
-            }
-        )
-    }
-
-    if (showOnboardingTutorial) {
-        OnboardingTutorialDialog(
-            onDismiss = {
-                showOnboardingTutorial = false
-                onCompleteOnboarding()
-            },
-            onFinishAndImport = {
-                showOnboardingTutorial = false
-                onCompleteOnboarding()
-                launchImport()
             }
         )
     }
