@@ -20,6 +20,7 @@ import com.bjd.iriscraft.core.model.PushChannelType
 import com.bjd.iriscraft.core.model.PushPayload
 import com.bjd.iriscraft.core.model.RemoteResourcePack
 import com.bjd.iriscraft.core.model.CustomThemePalette
+import com.bjd.iriscraft.core.model.EmptyHomeStyle
 import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.QuickBatchExportFormat
 import com.bjd.iriscraft.core.model.QuickBatchExportPreset
@@ -112,6 +113,10 @@ class SettingsViewModel(
 
     fun setWorkspaceLayoutScheme(scheme: WorkspaceLayoutScheme) {
         viewModelScope.launch { prefsStore.setWorkspaceLayoutScheme(scheme) }
+    }
+
+    fun setEmptyHomeStyle(style: EmptyHomeStyle) {
+        viewModelScope.launch { prefsStore.setEmptyHomeStyle(style) }
     }
 
     fun setCustomPalette(enabled: Boolean, palette: CustomThemePalette?) {

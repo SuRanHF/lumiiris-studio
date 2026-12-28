@@ -216,7 +216,7 @@ private fun MainShell(
 
     val isPhoneWidth = LocalConfiguration.current.screenWidthDp < 760
     val layoutScheme = settingsState.preferences.workspaceLayoutScheme
-    val showGlobalBottomBar = currentTab != "workspace" || !isPhoneWidth ||
+    val showGlobalBottomBar = currentTab != "workspace" || !isPhoneWidth || workspaceState.assets.isEmpty() ||
         (layoutScheme != WorkspaceLayoutScheme.CANVAS_FIRST && layoutScheme != WorkspaceLayoutScheme.DARKROOM_PRO)
 
     val navInsetsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -259,6 +259,10 @@ private fun MainShell(
                         },
                         layoutScheme = layoutScheme,
                         onSelectLayoutScheme = settingsVm::setWorkspaceLayoutScheme,
+                        emptyHomeStyle = settingsState.preferences.emptyHomeStyle,
+                        onSelectEmptyHomeStyle = settingsVm::setEmptyHomeStyle,
+                        recentProjects = settingsState.savedProjects,
+                        onLoadProject = { project -> workspaceVm.loadProject(project) },
                         onPersistExportNaming = settingsVm::setExportNaming,
                         onPersistQuickBatchState = settingsVm::setQuickBatchState,
                         onOpenOnboarding = { showSpotlightGuide = true },

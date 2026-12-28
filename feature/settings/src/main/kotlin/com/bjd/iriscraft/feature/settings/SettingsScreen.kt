@@ -62,6 +62,7 @@ import com.bjd.iriscraft.core.designsystem.StudioSegmentedSelector
 import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.model.CustomThemePalette
+import com.bjd.iriscraft.core.model.EmptyHomeStyle
 import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.ThemeColorMode
 import com.bjd.iriscraft.core.model.UiDesignStyle
@@ -149,6 +150,15 @@ fun SettingsScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Text("空画布首页样式", fontSize = 12.sp, color = palette.textSecondary)
+                Spacer(Modifier.height(4.dp))
+                StudioSegmentedSelector(
+                    options = EmptyHomeStyle.entries,
+                    selected = state.preferences.emptyHomeStyle,
+                    labelOf = { it.shortName },
+                    onSelect = viewModel::setEmptyHomeStyle
+                )
             }
 
             // 1. UI Design System Switcher (2x2 Visual Schematic Cards)

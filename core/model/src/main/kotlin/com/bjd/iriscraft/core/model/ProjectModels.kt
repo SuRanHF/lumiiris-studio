@@ -37,6 +37,16 @@ enum class WorkspaceLayoutScheme(
 }
 
 @Serializable
+enum class EmptyHomeStyle(
+    val displayName: String,
+    val shortName: String,
+    val subtitle: String
+) {
+    WORKBENCH("起步工作台（方案 2）", "起步台", "快捷规格入口、眼珠库与最近草稿，导入后切入画布"),
+    MINIMAL_CANVAS("极简三层画布（方案 4）", "极简画布", "合并顶栏与冗余条，纯净纸面 + 底部聚合胶囊")
+}
+
+@Serializable
 data class CustomThemePalette(
     val id: String,
     val name: String,
@@ -61,6 +71,7 @@ data class AppPreferencesModel(
     val uiStyle: UiDesignStyle = UiDesignStyle.CUPERTINO,
     val colorMode: ThemeColorMode = ThemeColorMode.SYSTEM,
     val workspaceLayoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
+    val emptyHomeStyle: EmptyHomeStyle = EmptyHomeStyle.WORKBENCH,
     val customPaletteEnabled: Boolean = false,
     val activeCustomPalette: CustomThemePalette? = null,
     val importOriginalSizeByDefault: Boolean = false,
