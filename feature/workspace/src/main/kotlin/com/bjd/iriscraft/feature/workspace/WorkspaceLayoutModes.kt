@@ -359,6 +359,7 @@ internal fun ClassicPhoneWorkspaceBody(
     onEditGroupEyeBase: (WorkspaceAssetGroupSummary) -> Unit,
     onNavigateToShowcase: () -> Unit,
     onOpenQuickOrderSheet: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -549,9 +550,14 @@ internal fun ClassicPhoneWorkspaceBody(
                 onNudgePlacedInstance = viewModel::nudgePlacedItem,
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                onToggleMirrorPlacedInstance = viewModel::toggleMirrorPlacedItem,
+                onEditAssetForPlacedInstance = viewModel::openEditorForPlacedInstance,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
                 onOpenQuickOrderSheet = onOpenQuickOrderSheet,
+                onQuickImport = onImportFiles,
+                onQuickOpenLibrary = onOpenEyeLibrary,
+                onOpenOnboarding = onOpenOnboarding,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = bottomBarInsetPadding.calculateBottomPadding() + 62.dp,
                 modifier = Modifier.fillMaxSize()
@@ -799,6 +805,7 @@ internal fun CanvasFirstPhoneWorkspace(
     onOpenMoreWorkshop: () -> Unit,
     onImportFiles: () -> Unit,
     onOpenQuickOrderSheet: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -924,26 +931,18 @@ internal fun CanvasFirstPhoneWorkspace(
                 onNudgePlacedInstance = viewModel::nudgePlacedItem,
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                onToggleMirrorPlacedInstance = viewModel::toggleMirrorPlacedItem,
+                onEditAssetForPlacedInstance = viewModel::openEditorForPlacedInstance,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
                 onOpenQuickOrderSheet = onOpenQuickOrderSheet,
+                onQuickImport = onImportFiles,
+                onQuickOpenLibrary = onOpenEyeLibrary,
+                onOpenOnboarding = onOpenOnboarding,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = if (activeTool != null) 78.dp else 16.dp,
                 modifier = Modifier.fillMaxSize()
             )
-
-            // Empty State Quick Import CTA
-            if (state.assets.isEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StudioPrimaryButton(text = "导入图 / PSD 开始排版", onClick = onImportFiles)
-                    StudioPrimaryButton(text = "眼珠库", secondary = true, onClick = onOpenEyeLibrary)
-                }
-            }
 
             // Unobstructed Bottom Floating Quick-Tool Strip (Weight OR EyeBase/Gap)
             Column(
@@ -1226,6 +1225,7 @@ internal fun DarkroomProPhoneWorkspace(
     onOpenMoreWorkshop: () -> Unit,
     onImportFiles: () -> Unit,
     onOpenQuickOrderSheet: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     onCanvasInteractingChange: (Boolean) -> Unit
 ) {
     val palette = LocalStudioPalette.current
@@ -1379,9 +1379,14 @@ internal fun DarkroomProPhoneWorkspace(
                 onNudgePlacedInstance = viewModel::nudgePlacedItem,
                 onDeletePlacedInstance = viewModel::deletePlacedItem,
                 onReplacePlacedInstance = viewModel::replacePlacedItemWithSelectedAsset,
+                onToggleMirrorPlacedInstance = viewModel::toggleMirrorPlacedItem,
+                onEditAssetForPlacedInstance = viewModel::openEditorForPlacedInstance,
                 onPageChange = viewModel::selectPage,
                 onReorderSlot = viewModel::reorderCanvasSlot,
                 onOpenQuickOrderSheet = onOpenQuickOrderSheet,
+                onQuickImport = onImportFiles,
+                onQuickOpenLibrary = onOpenEyeLibrary,
+                onOpenOnboarding = onOpenOnboarding,
                 onInteractingChange = onCanvasInteractingChange,
                 bottomOverlayPadding = 14.dp,
                 modifier = Modifier.fillMaxSize()

@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumiiris.studio"
         minSdk = 29
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.1.12"
+        versionCode = 46
+        versionName = "2.1.13"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

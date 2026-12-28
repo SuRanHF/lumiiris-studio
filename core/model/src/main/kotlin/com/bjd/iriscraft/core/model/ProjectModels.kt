@@ -72,7 +72,8 @@ data class AppPreferencesModel(
     val autoCheckUpdateOnLaunch: Boolean = true,
     val enableBackgroundNoticeSync: Boolean = true,
     val lastSeenNoticeVersion: Int = 0,
-    val dismissedNoticeIds: Set<String> = emptySet()
+    val dismissedNoticeIds: Set<String> = emptySet(),
+    val hasCompletedOnboarding: Boolean = false
 )
 
 @Serializable

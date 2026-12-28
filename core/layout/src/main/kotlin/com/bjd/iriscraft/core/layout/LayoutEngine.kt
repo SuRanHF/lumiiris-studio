@@ -30,6 +30,11 @@ interface PrintLayoutEngine {
      * Replaces the asset reference for a single placed item.
      */
     fun replaceItemAsset(plan: LayoutPlan, instanceId: String, newAsset: EyeAsset, config: LayoutConfig): LayoutPlan
+
+    /**
+     * Toggles horizontal mirroring for a single placed item on the sheet without affecting other instances.
+     */
+    fun toggleMirrorItem(plan: LayoutPlan, instanceId: String): LayoutPlan
 }
 
 interface ShowcaseLayoutEngine {

@@ -10,6 +10,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,7 +29,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,8 +46,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
@@ -64,6 +73,7 @@ fun SettingsScreen(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
     onLoadProject: (IrisProject) -> Unit,
+    onReplayOnboarding: () -> Unit = {},
     bottomBarInsetPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
@@ -119,58 +129,46 @@ fun SettingsScreen(
                 }
             }
 
-            // 0. Four-Scheme Workspace Layout Switcher (Classic / Scheme A / Scheme B / Scheme C)
-            StudioCard(title = "工作台布局方案（四版自由切换体验）") {
-                WorkspaceLayoutScheme.entries.forEach { scheme ->
-                    val active = scheme == state.preferences.workspaceLayoutScheme
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                scheme.displayName,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) palette.primary else palette.textPrimary
-                            )
-                            Text(scheme.subtitle, fontSize = 11.sp, color = palette.textSecondary)
+            // 0. Four-Scheme Workspace Layout Switcher (2x2 Visual Schematic Cards)
+            StudioCard(title = "工作台布局") {
+                val layoutRows = remember { WorkspaceLayoutScheme.entries.chunked(2) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    layoutRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { scheme ->
+                                WorkspaceLayoutPreviewCard(
+                                    scheme = scheme,
+                                    selected = scheme == state.preferences.workspaceLayoutScheme,
+                                    onClick = { viewModel.setWorkspaceLayoutScheme(scheme) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        StudioPrimaryButton(
-                            text = if (active) "当前使用" else "切换",
-                            secondary = !active,
-                            onClick = { viewModel.setWorkspaceLayoutScheme(scheme) }
-                        )
                     }
                 }
             }
 
-            // 1. UI Design System Switcher
-            StudioCard(title = "界面风格自由切换（四套原生系统质感）") {
-                UiDesignStyle.entries.forEach { style ->
-                    val active = style == state.preferences.uiStyle
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                style.displayName,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) palette.primary else palette.textPrimary
-                            )
-                            Text(style.subtitle, fontSize = 11.sp, color = palette.textSecondary)
+            // 1. UI Design System Switcher (2x2 Visual Schematic Cards)
+            StudioCard(title = "界面风格") {
+                val styleRows = remember { UiDesignStyle.entries.chunked(2) }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    styleRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { style ->
+                                UiStylePreviewCard(
+                                    style = style,
+                                    selected = style == state.preferences.uiStyle,
+                                    onClick = { viewModel.setUiStyle(style) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        StudioPrimaryButton(
-                            text = if (active) "当前使用" else "切换",
-                            secondary = !active,
-                            onClick = { viewModel.setUiStyle(style) }
-                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -307,6 +305,13 @@ fun SettingsScreen(
                 StudioPrimaryButton(
                     text = "立即检查更新",
                     onClick = { viewModel.checkForUpdates(silentIfLatest = false) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                StudioPrimaryButton(
+                    text = "查看新手教程",
+                    secondary = true,
+                    onClick = onReplayOnboarding,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (!state.updateStatusText.isNullOrBlank()) {
@@ -759,5 +764,304 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun WorkspaceLayoutPreviewCard(
+    scheme: WorkspaceLayoutScheme,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStudioPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    val shortTitle = when (scheme) {
+        WorkspaceLayoutScheme.CLASSIC -> "经典原版"
+        WorkspaceLayoutScheme.CANVAS_FIRST -> "极简画布"
+        WorkspaceLayoutScheme.LIGHT_STUDIO -> "轻量分舱"
+        WorkspaceLayoutScheme.DARKROOM_PRO -> "暗房精密"
+    }
+    val shortTrait = when (scheme) {
+        WorkspaceLayoutScheme.CLASSIC -> "双行卡片条"
+        WorkspaceLayoutScheme.CANVAS_FIRST -> "画布最大化"
+        WorkspaceLayoutScheme.LIGHT_STUDIO -> "头像条与快调"
+        WorkspaceLayoutScheme.DARKROOM_PRO -> "标尺与控制台"
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) palette.primary.copy(alpha = 0.08f)
+                else palette.surfaceElevated.copy(alpha = 0.65f)
+            )
+            .border(
+                width = if (selected) 1.5.dp else 0.5.dp,
+                color = if (selected) palette.primary else palette.divider,
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(74.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (scheme == WorkspaceLayoutScheme.DARKROOM_PRO) Color(0xFF14161B) else palette.cardBackground)
+                .border(0.5.dp, palette.divider, RoundedCornerShape(8.dp))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                val w = size.width
+                val h = size.height
+                val isDarkCard = scheme == WorkspaceLayoutScheme.DARKROOM_PRO
+                val accent = if (isDarkCard) Color(0xFFF59E0B) else palette.primary
+                val neutral = if (isDarkCard) Color(0xFF333947) else palette.divider
+                val sheetCol = if (isDarkCard) Color(0xFF232730) else palette.surfaceElevated
+
+                when (scheme) {
+                    WorkspaceLayoutScheme.CLASSIC -> {
+                        // Top double strip
+                        drawRoundRect(neutral, Offset(0f, 0f), Size(w, h * 0.14f), CornerRadius(3.dp.toPx()))
+                        for (i in 0..3) {
+                            drawRoundRect(
+                                color = if (i == 0) accent.copy(alpha = 0.55f) else neutral,
+                                topLeft = Offset(i * (w * 0.25f), h * 0.19f),
+                                size = Size(w * 0.21f, h * 0.16f),
+                                cornerRadius = CornerRadius(3.dp.toPx())
+                            )
+                        }
+                        // Canvas
+                        drawRoundRect(sheetCol, Offset(w * 0.12f, h * 0.40f), Size(w * 0.76f, h * 0.38f), CornerRadius(3.dp.toPx()))
+                        // Bottom pills + nav
+                        drawRoundRect(accent.copy(alpha = 0.75f), Offset(w * 0.22f, h * 0.84f), Size(w * 0.56f, h * 0.13f), CornerRadius(6.dp.toPx()))
+                    }
+
+                    WorkspaceLayoutScheme.CANVAS_FIRST -> {
+                        // Ultra-thin top bar
+                        drawRoundRect(neutral, Offset(0f, 0f), Size(w, h * 0.11f), CornerRadius(3.dp.toPx()))
+                        // Maximized hero canvas
+                        drawRoundRect(sheetCol, Offset(w * 0.08f, h * 0.16f), Size(w * 0.84f, h * 0.64f), CornerRadius(4.dp.toPx()))
+                        drawCircle(accent.copy(alpha = 0.5f), radius = h * 0.08f, center = Offset(w * 0.36f, h * 0.46f))
+                        drawCircle(accent.copy(alpha = 0.5f), radius = h * 0.08f, center = Offset(w * 0.64f, h * 0.46f))
+                        // 5-key bottom dock
+                        drawRoundRect(neutral, Offset(w * 0.04f, h * 0.85f), Size(w * 0.92f, h * 0.14f), CornerRadius(7.dp.toPx()))
+                        for (i in 0..4) {
+                            drawCircle(
+                                color = if (i == 2) accent else palette.textSecondary.copy(alpha = 0.5f),
+                                radius = 2.dp.toPx(),
+                                center = Offset(w * (0.14f + i * 0.18f), h * 0.92f)
+                            )
+                        }
+                    }
+
+                    WorkspaceLayoutScheme.LIGHT_STUDIO -> {
+                        // Slim circular avatar strip
+                        for (i in 0..4) {
+                            drawCircle(
+                                color = if (i == 0) accent else neutral,
+                                radius = h * 0.09f,
+                                center = Offset(w * (0.12f + i * 0.19f), h * 0.11f)
+                            )
+                        }
+                        // Tall canvas
+                        drawRoundRect(sheetCol, Offset(w * 0.10f, h * 0.25f), Size(w * 0.80f, h * 0.48f), CornerRadius(4.dp.toPx()))
+                        // Floating context bar + bottom nav
+                        drawRoundRect(accent.copy(alpha = 0.22f), Offset(w * 0.08f, h * 0.77f), Size(w * 0.84f, h * 0.11f), CornerRadius(5.dp.toPx()))
+                        drawRoundRect(neutral, Offset(0f, h * 0.91f), Size(w, h * 0.09f), CornerRadius(3.dp.toPx()))
+                    }
+
+                    WorkspaceLayoutScheme.DARKROOM_PRO -> {
+                        // Ruler ticks top
+                        for (i in 0..10) {
+                            val x = w * (i / 10f)
+                            val tickH = if (i % 5 == 0) h * 0.10f else h * 0.05f
+                            drawLine(Color(0xFF7B8498), Offset(x, h * 0.12f), Offset(x, h * 0.12f - tickH), strokeWidth = 1.dp.toPx())
+                        }
+                        // Darkroom canvas
+                        drawRoundRect(sheetCol, Offset(w * 0.12f, h * 0.18f), Size(w * 0.76f, h * 0.50f), CornerRadius(3.dp.toPx()))
+                        drawCircle(accent.copy(alpha = 0.7f), radius = h * 0.08f, center = Offset(w * 0.50f, h * 0.43f))
+                        // Bottom precision hardware console
+                        drawRoundRect(Color(0xFF222631), Offset(0f, h * 0.73f), Size(w, h * 0.27f), CornerRadius(4.dp.toPx()))
+                        drawRoundRect(accent, Offset(w * 0.08f, h * 0.80f), Size(w * 0.44f, h * 0.06f), CornerRadius(2.dp.toPx()))
+                        drawRoundRect(Color(0xFF565F73), Offset(w * 0.58f, h * 0.80f), Size(w * 0.34f, h * 0.12f), CornerRadius(3.dp.toPx()))
+                    }
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(palette.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = "已选",
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = shortTitle,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) palette.primary else palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = shortTrait,
+                fontSize = 11.sp,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun UiStylePreviewCard(
+    style: UiDesignStyle,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalStudioPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    val shortTitle = when (style) {
+        UiDesignStyle.CUPERTINO -> "Cupertino"
+        UiDesignStyle.MIUIX -> "Miuix 澎湃"
+        UiDesignStyle.LIQUID_GLASS -> "液态玻璃"
+        UiDesignStyle.MATERIAL_EXPRESSIVE -> "Material 3"
+    }
+    val shortTrait = when (style) {
+        UiDesignStyle.CUPERTINO -> "贴底磨砂栏"
+        UiDesignStyle.MIUIX -> "超椭圆白卡"
+        UiDesignStyle.LIQUID_GLASS -> "折射悬浮舱"
+        UiDesignStyle.MATERIAL_EXPRESSIVE -> "动态莫奈色"
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) palette.primary.copy(alpha = 0.08f)
+                else palette.surfaceElevated.copy(alpha = 0.65f)
+            )
+            .border(
+                width = if (selected) 1.5.dp else 0.5.dp,
+                color = if (selected) palette.primary else palette.divider,
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.cardBackground)
+                .border(0.5.dp, palette.divider, RoundedCornerShape(8.dp))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                val w = size.width
+                val h = size.height
+                val accent = palette.primary
+                val neutral = palette.divider
+                val surface = palette.surfaceElevated
+
+                when (style) {
+                    UiDesignStyle.CUPERTINO -> {
+                        // Centered title line
+                        drawRoundRect(palette.textPrimary.copy(alpha = 0.55f), Offset(w * 0.30f, h * 0.06f), Size(w * 0.40f, h * 0.11f), CornerRadius(3.dp.toPx()))
+                        // Flat grouped inset list
+                        drawRoundRect(surface, Offset(0f, h * 0.26f), Size(w, h * 0.44f), CornerRadius(5.dp.toPx()))
+                        drawLine(neutral, Offset(w * 0.08f, h * 0.48f), Offset(w * 0.92f, h * 0.48f), strokeWidth = 0.8.dp.toPx())
+                        // Flush bottom TabBar
+                        drawRect(surface, Offset(0f, h * 0.78f), Size(w, h * 0.22f))
+                        drawLine(neutral, Offset(0f, h * 0.78f), Offset(w, h * 0.78f), strokeWidth = 0.8.dp.toPx())
+                        drawCircle(accent, radius = 2.4.dp.toPx(), center = Offset(w * 0.22f, h * 0.89f))
+                        drawCircle(neutral, radius = 2.2.dp.toPx(), center = Offset(w * 0.50f, h * 0.89f))
+                        drawCircle(neutral, radius = 2.2.dp.toPx(), center = Offset(w * 0.78f, h * 0.89f))
+                    }
+
+                    UiDesignStyle.MIUIX -> {
+                        // Large left-aligned bold title
+                        drawRoundRect(palette.textPrimary.copy(alpha = 0.72f), Offset(0f, h * 0.04f), Size(w * 0.48f, h * 0.15f), CornerRadius(3.dp.toPx()))
+                        // Squircle elevated card
+                        drawRoundRect(surface, Offset(0f, h * 0.27f), Size(w, h * 0.42f), CornerRadius(10.dp.toPx()))
+                        // Bouncy floating capsule dock
+                        drawRoundRect(accent.copy(alpha = 0.18f), Offset(w * 0.12f, h * 0.76f), Size(w * 0.76f, h * 0.22f), CornerRadius(11.dp.toPx()))
+                        drawRoundRect(accent, Offset(w * 0.17f, h * 0.81f), Size(w * 0.22f, h * 0.12f), CornerRadius(6.dp.toPx()))
+                    }
+
+                    UiDesignStyle.LIQUID_GLASS -> {
+                        // Subtle translucent glass lens card
+                        drawCircle(accent.copy(alpha = 0.16f), radius = h * 0.34f, center = Offset(w * 0.28f, h * 0.38f))
+                        drawCircle(Color(0xFF7C3AED).copy(alpha = 0.16f), radius = h * 0.30f, center = Offset(w * 0.72f, h * 0.44f))
+                        drawRoundRect(palette.cardBackground.copy(alpha = 0.75f), Offset(w * 0.06f, h * 0.14f), Size(w * 0.88f, h * 0.50f), CornerRadius(12.dp.toPx()))
+                        drawRoundRect(accent.copy(alpha = 0.45f), Offset(w * 0.06f, h * 0.14f), Size(w * 0.88f, h * 0.50f), CornerRadius(12.dp.toPx()), style = Stroke(1.dp.toPx()))
+                        // Floating glass droplet pill
+                        drawRoundRect(accent.copy(alpha = 0.25f), Offset(w * 0.14f, h * 0.74f), Size(w * 0.72f, h * 0.24f), CornerRadius(12.dp.toPx()))
+                        drawRoundRect(accent, Offset(w * 0.14f, h * 0.74f), Size(w * 0.72f, h * 0.24f), CornerRadius(12.dp.toPx()), style = Stroke(1.dp.toPx()))
+                    }
+
+                    UiDesignStyle.MATERIAL_EXPRESSIVE -> {
+                        // Organic large-radius tonal container + expressive pill dock
+                        drawRoundRect(accent.copy(alpha = 0.14f), Offset(0f, h * 0.08f), Size(w * 0.62f, h * 0.56f), CornerRadius(14.dp.toPx()))
+                        drawRoundRect(surface, Offset(w * 0.68f, h * 0.08f), Size(w * 0.32f, h * 0.56f), CornerRadius(14.dp.toPx()))
+                        drawRoundRect(accent.copy(alpha = 0.22f), Offset(w * 0.08f, h * 0.74f), Size(w * 0.84f, h * 0.24f), CornerRadius(12.dp.toPx()))
+                        drawRoundRect(accent, Offset(w * 0.14f, h * 0.79f), Size(w * 0.28f, h * 0.14f), CornerRadius(8.dp.toPx()))
+                    }
+                }
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(palette.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = "已选",
+                        tint = palette.onPrimary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = shortTitle,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) palette.primary else palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = shortTrait,
+                fontSize = 11.sp,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

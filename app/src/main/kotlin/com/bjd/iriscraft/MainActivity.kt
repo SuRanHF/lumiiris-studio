@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -143,6 +144,7 @@ private fun MainShell(
     val context = LocalContext.current
 
     var currentTab by remember { mutableStateOf("workspace") }
+    var replayOnboardingNonce by remember { mutableIntStateOf(0) }
     var showStartupCrashDialog by remember {
         mutableStateOf(
             AppRuntimeDiagnostics.getSnapshot().let {
@@ -226,6 +228,9 @@ private fun MainShell(
                         onSelectLayoutScheme = settingsVm::setWorkspaceLayoutScheme,
                         onPersistExportNaming = settingsVm::setExportNaming,
                         onPersistQuickBatchState = settingsVm::setQuickBatchState,
+                        hasCompletedOnboarding = settingsState.preferences.hasCompletedOnboarding,
+                        replayOnboardingNonce = replayOnboardingNonce,
+                        onCompleteOnboarding = { settingsVm.setOnboardingCompleted(true) },
                         bottomBarInsetPadding = workspaceBottomDockHeight,
                         onCanvasInteractingChange = { active -> glassSuspension.isSuspended = active }
                     )
@@ -249,6 +254,11 @@ private fun MainShell(
                         viewModel = settingsVm,
                         onLoadProject = { project ->
                             workspaceVm.loadProject(project)
+                            previousTab = currentTab
+                            currentTab = "workspace"
+                        },
+                        onReplayOnboarding = {
+                            replayOnboardingNonce++
                             previousTab = currentTab
                             currentTab = "workspace"
                         },

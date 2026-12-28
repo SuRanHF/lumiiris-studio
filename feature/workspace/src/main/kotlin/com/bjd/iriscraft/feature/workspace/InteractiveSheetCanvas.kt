@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.Icons
@@ -30,8 +33,10 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -85,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import com.bjd.iriscraft.core.designsystem.LocalStudioPalette
 import com.bjd.iriscraft.core.designsystem.LocalUiStyle
 import com.bjd.iriscraft.core.designsystem.StudioMotion
+import com.bjd.iriscraft.core.designsystem.StudioPrimaryButton
 import com.bjd.iriscraft.core.image.EyeBitmapProcessor
 import com.bjd.iriscraft.core.image.ImageImportHelper
 import com.bjd.iriscraft.core.layout.CanvasDragActionMode
@@ -163,9 +169,14 @@ fun InteractiveSheetCanvas(
     onNudgePlacedInstance: (String, Float, Float) -> Unit,
     onDeletePlacedInstance: (String) -> Unit,
     onReplacePlacedInstance: (String) -> Unit,
+    onToggleMirrorPlacedInstance: (String) -> Unit = {},
+    onEditAssetForPlacedInstance: (String) -> Unit = {},
     onPageChange: (Int) -> Unit,
     onReorderSlot: (String, String, CanvasDragActionMode, CanvasDragScopeMode) -> Unit = { _, _, _, _ -> },
     onOpenQuickOrderSheet: () -> Unit = {},
+    onQuickImport: (() -> Unit)? = null,
+    onQuickOpenLibrary: (() -> Unit)? = null,
+    onOpenOnboarding: (() -> Unit)? = null,
     onInteractingChange: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
@@ -1625,32 +1636,158 @@ fun InteractiveSheetCanvas(
             }
         }
 
+        if (assets.isEmpty() && onQuickImport != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.cardBackground.copy(alpha = 0.96f),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .widthIn(max = 310.dp)
+                    .border(0.5.dp, palette.divider, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(44.dp)) {
+                        val cx = size.width * 0.5f
+                        val cy = size.height * 0.5f
+                        val r = size.minDimension * 0.44f
+                        drawCircle(
+                            color = palette.primary.copy(alpha = 0.12f),
+                            radius = r,
+                            center = Offset(cx, cy)
+                        )
+                        drawCircle(
+                            color = palette.primary,
+                            radius = r,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+                        drawCircle(
+                            color = palette.primary.copy(alpha = 0.85f),
+                            radius = r * 0.46f,
+                            center = Offset(cx, cy)
+                        )
+                        drawCircle(
+                            color = palette.cardBackground,
+                            radius = r * 0.16f,
+                            center = Offset(cx - r * 0.2f, cy - r * 0.2f)
+                        )
+                    }
+                    Text(
+                        text = "画布暂无眼珠",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = "导入 PNG、JPG 或 CMYK PSD，按真实毫米自动排满整页。",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        lineHeight = 17.sp
+                    )
+                    StudioPrimaryButton(
+                        text = "导入眼珠 / PSD",
+                        onClick = onQuickImport,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (onQuickOpenLibrary != null || onOpenOnboarding != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (onQuickOpenLibrary != null) {
+                                StudioPrimaryButton(
+                                    text = "眼珠库",
+                                    secondary = true,
+                                    onClick = onQuickOpenLibrary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (onOpenOnboarding != null) {
+                                StudioPrimaryButton(
+                                    text = "新手教程",
+                                    secondary = true,
+                                    onClick = onOpenOnboarding,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (selectedPlacedInstanceId != null && liveDrag == null) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = palette.cardBackground.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(18.dp),
+                color = palette.cardBackground.copy(alpha = 0.97f),
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(top = 30.dp, start = 30.dp)
+                    .padding(top = 30.dp, start = 26.dp)
+                    .border(0.5.dp, palette.divider, RoundedCornerShape(18.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text("已选中单颗 · 拖动微调", fontSize = 11.sp, color = palette.primary, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "单颗微调",
+                        fontSize = 11.sp,
+                        color = palette.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    IconButton(
+                        onClick = { onToggleMirrorPlacedInstance(selectedPlacedInstanceId) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Flip,
+                            contentDescription = "水平翻转这一颗",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onEditAssetForPlacedInstance(selectedPlacedInstanceId) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = "编辑此款眼珠",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                     IconButton(
                         onClick = { onReplacePlacedInstance(selectedPlacedInstanceId) },
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.Rounded.SwapHoriz, contentDescription = "替换为当前选中素材", tint = palette.textPrimary, modifier = Modifier.size(17.dp))
+                        Icon(
+                            Icons.Rounded.SwapHoriz,
+                            contentDescription = "替换为当前选中素材",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                     IconButton(
                         onClick = { onDeletePlacedInstance(selectedPlacedInstanceId) },
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "移除此颗", tint = Color(0xFFEF4444), modifier = Modifier.size(17.dp))
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "移除此颗",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                 }
             }
