@@ -60,6 +60,7 @@ fun QuickImportConfirmDialog(
     batchCount: Int = 1,
     currentConfig: LayoutConfig,
     isOnlyAsset: Boolean,
+    preferredDiameterMm: Float? = null,
     onDismiss: () -> Unit,
     onConfirmAndLayout: (
         diameterMm: Float,
@@ -75,7 +76,9 @@ fun QuickImportConfirmDialog(
     ) -> Unit
 ) {
     val palette = LocalStudioPalette.current
-    var diameterMm by remember(asset) { mutableFloatStateOf(asset.nominalDiameterMm.coerceIn(3f, 100f)) }
+    var diameterMm by remember(asset, preferredDiameterMm) {
+        mutableFloatStateOf((preferredDiameterMm ?: asset.nominalDiameterMm).coerceIn(3f, 100f))
+    }
     var irisRatio by remember(asset) { mutableFloatStateOf(asset.irisRatio) }
     var fillStrategy by remember(currentConfig) {
         mutableStateOf(currentConfig.fillStrategy)

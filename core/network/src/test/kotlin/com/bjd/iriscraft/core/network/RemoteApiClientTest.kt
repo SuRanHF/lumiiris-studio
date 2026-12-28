@@ -141,4 +141,28 @@ class RemoteApiClientTest {
         assertEquals("beta_43", result.getOrThrow()[0].id)
         assertTrue(visited.any { it == "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@dev/notices.json" })
     }
+
+    @Test
+    fun prefersFresherGitHubRawWhenJsDelivrEdgeCacheIsStale() = runBlocking {
+        val staleCdnJson = """
+            {"versionCode":46,"versionName":"2.1.13-beta.46","apkUrl":"https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.13-beta.46.apk"}
+        """.trimIndent()
+        val freshRawJson = """
+            {"versionCode":48,"versionName":"2.1.15-beta.48","apkUrl":"https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.15-beta.48.apk"}
+        """.trimIndent()
+        val (client, visited) = fakeClient { url ->
+            when (url) {
+                "https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@dev/version.json" -> 200 to staleCdnJson
+                "https://raw.githubusercontent.com/SuRanHF/lumiiris-studio/dev/version.json" -> 200 to freshRawJson
+                else -> 404 to ""
+            }
+        }
+        val api = RemoteApiClient(client)
+        val result = api.fetchLatestVersion(RemoteApiClient.DEFAULT_TEST_REPO)
+        assertTrue(result.isSuccess)
+        assertEquals(48, result.getOrThrow().versionCode)
+        assertEquals("2.1.15-beta.48", result.getOrThrow().versionName)
+        assertTrue(visited.contains("https://cdn.jsdelivr.net/gh/SuRanHF/lumiiris-studio@dev/version.json"))
+        assertTrue(visited.contains("https://raw.githubusercontent.com/SuRanHF/lumiiris-studio/dev/version.json"))
+    }
 }

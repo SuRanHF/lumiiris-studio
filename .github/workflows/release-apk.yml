@@ -365,7 +365,13 @@ jobs:
             git push origin "HEAD:${TARGET_BRANCH}"
           fi
 
-          curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/version.json" || true
-          echo ""
-          curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/notices.json" || true
-          echo ""
+          sleep 4
+          for pass in 1 2; do
+            curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/version.json" || true
+            echo ""
+            curl -sS --max-time 15 "https://purge.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/notices.json" || true
+            echo ""
+            sleep 2
+          done
+          curl -sS --max-time 10 -o /dev/null "https://cdn.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/version.json" || true
+          curl -sS --max-time 10 -o /dev/null "https://fastly.jsdelivr.net/gh/${REPO}@${TARGET_BRANCH}/version.json" || true
