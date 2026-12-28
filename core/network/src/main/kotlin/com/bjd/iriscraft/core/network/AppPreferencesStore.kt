@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bjd.iriscraft.core.model.AppPreferencesModel
 import com.bjd.iriscraft.core.model.CustomThemePalette
+import com.bjd.iriscraft.core.model.EmptyHomeStyle
 import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.QuickBatchExportFormat
 import com.bjd.iriscraft.core.model.QuickBatchExportPreset
@@ -34,6 +35,7 @@ class AppPreferencesStore(private val context: Context) {
         val UI_STYLE = stringPreferencesKey("ui_style")
         val COLOR_MODE = stringPreferencesKey("color_mode")
         val WORKSPACE_LAYOUT_SCHEME = stringPreferencesKey("workspace_layout_scheme")
+        val EMPTY_HOME_STYLE = stringPreferencesKey("empty_home_style")
         val CUSTOM_PALETTE_ENABLED = booleanPreferencesKey("custom_palette_enabled")
         val ACTIVE_CUSTOM_PALETTE_JSON = stringPreferencesKey("active_custom_palette_json")
         val IMPORT_ORIGINAL_SIZE_DEFAULT = booleanPreferencesKey("import_original_size_default")
@@ -53,12 +55,15 @@ class AppPreferencesStore(private val context: Context) {
         val styleName = prefs[Keys.UI_STYLE] ?: UiDesignStyle.CUPERTINO.name
         val colorName = prefs[Keys.COLOR_MODE] ?: ThemeColorMode.SYSTEM.name
         val schemeName = prefs[Keys.WORKSPACE_LAYOUT_SCHEME] ?: WorkspaceLayoutScheme.LIGHT_STUDIO.name
+        val emptyHomeName = prefs[Keys.EMPTY_HOME_STYLE] ?: EmptyHomeStyle.WORKBENCH.name
         val qbFmtName = prefs[Keys.LAST_QUICK_BATCH_FORMAT] ?: QuickBatchExportFormat.PSD.name
         AppPreferencesModel(
             uiStyle = UiDesignStyle.entries.firstOrNull { it.name == styleName } ?: UiDesignStyle.CUPERTINO,
             colorMode = ThemeColorMode.entries.firstOrNull { it.name == colorName } ?: ThemeColorMode.SYSTEM,
             workspaceLayoutScheme = WorkspaceLayoutScheme.entries.firstOrNull { it.name == schemeName }
                 ?: WorkspaceLayoutScheme.LIGHT_STUDIO,
+            emptyHomeStyle = EmptyHomeStyle.entries.firstOrNull { it.name == emptyHomeName }
+                ?: EmptyHomeStyle.WORKBENCH,
             customPaletteEnabled = prefs[Keys.CUSTOM_PALETTE_ENABLED] ?: false,
             activeCustomPalette = prefs[Keys.ACTIVE_CUSTOM_PALETTE_JSON]?.let { raw ->
                 runCatching { json.decodeFromString<CustomThemePalette>(raw) }.getOrNull()
@@ -94,6 +99,10 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun setWorkspaceLayoutScheme(scheme: WorkspaceLayoutScheme) {
         context.appDataStore.edit { it[Keys.WORKSPACE_LAYOUT_SCHEME] = scheme.name }
+    }
+
+    suspend fun setEmptyHomeStyle(style: EmptyHomeStyle) {
+        context.appDataStore.edit { it[Keys.EMPTY_HOME_STYLE] = style.name }
     }
 
     suspend fun setCustomPalette(enabled: Boolean, palette: CustomThemePalette?) {

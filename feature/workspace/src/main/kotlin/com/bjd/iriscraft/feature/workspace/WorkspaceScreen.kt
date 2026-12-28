@@ -96,10 +96,12 @@ import com.bjd.iriscraft.core.designsystem.StudioSwitchRow
 import com.bjd.iriscraft.core.designsystem.StudioTopBar
 import com.bjd.iriscraft.core.designsystem.spotlightTarget
 import com.bjd.iriscraft.core.designsystem.studioBounceClick
+import com.bjd.iriscraft.core.model.EmptyHomeStyle
 import com.bjd.iriscraft.core.model.ExportFileNameBuilder
 import com.bjd.iriscraft.core.model.ExportNamingConfig
 import com.bjd.iriscraft.core.model.EyeAsset
 import com.bjd.iriscraft.core.model.FillStrategy
+import com.bjd.iriscraft.core.model.IrisProject
 import com.bjd.iriscraft.core.model.LayoutUnitMode
 import com.bjd.iriscraft.core.model.OutputColorMode
 import com.bjd.iriscraft.core.model.QuickBatchExportFormat
@@ -119,6 +121,10 @@ fun WorkspaceScreen(
     onNavigateToSettings: () -> Unit = {},
     layoutScheme: WorkspaceLayoutScheme = WorkspaceLayoutScheme.LIGHT_STUDIO,
     onSelectLayoutScheme: (WorkspaceLayoutScheme) -> Unit = {},
+    emptyHomeStyle: EmptyHomeStyle = EmptyHomeStyle.WORKBENCH,
+    onSelectEmptyHomeStyle: (EmptyHomeStyle) -> Unit = {},
+    recentProjects: List<IrisProject> = emptyList(),
+    onLoadProject: (IrisProject) -> Unit = {},
     onPersistExportNaming: (ExportNamingConfig) -> Unit = {},
     onPersistQuickBatchState: (QuickBatchExportFormat, List<QuickBatchJobItem>, List<QuickBatchExportPreset>?) -> Unit = { _, _, _ -> },
     onOpenOnboarding: () -> Unit = {},
@@ -188,7 +194,39 @@ fun WorkspaceScreen(
         val usesCustomFullScreenPhoneShell = !isTabletExpanded &&
             (layoutScheme == WorkspaceLayoutScheme.CANVAS_FIRST || layoutScheme == WorkspaceLayoutScheme.DARKROOM_PRO)
 
-        if (usesCustomFullScreenPhoneShell) {
+        if (!isTabletExpanded && state.assets.isEmpty()) {
+            if (emptyHomeStyle == EmptyHomeStyle.WORKBENCH) {
+                EmptyHomeWorkbenchScreen(
+                    state = state,
+                    recentProjects = recentProjects,
+                    emptyHomeStyle = emptyHomeStyle,
+                    onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
+                    onImportFiles = launchImport,
+                    onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                    onOpenInspector = { showPhoneInspectorSheet = true },
+                    onQuickStartWithConfig = { transform ->
+                        viewModel.updateConfig(false, transform)
+                        launchImport()
+                    },
+                    onLoadProject = onLoadProject,
+                    onOpenOnboarding = onOpenOnboarding,
+                    bottomBarInsetPadding = bottomBarInsetPadding
+                )
+            } else {
+                EmptyHomeMinimalCanvasScreen(
+                    state = state,
+                    currentPage = currentPage,
+                    emptyHomeStyle = emptyHomeStyle,
+                    onSelectEmptyHomeStyle = onSelectEmptyHomeStyle,
+                    onImportFiles = launchImport,
+                    onOpenEyeLibrary = { viewModel.setShowEyeLibrarySheet(true) },
+                    onOpenInspector = { showPhoneInspectorSheet = true },
+                    onOpenOnboarding = onOpenOnboarding,
+                    onCanvasInteractingChange = onCanvasInteractingChange,
+                    bottomBarInsetPadding = bottomBarInsetPadding
+                )
+            }
+        } else if (usesCustomFullScreenPhoneShell) {
             if (layoutScheme == WorkspaceLayoutScheme.CANVAS_FIRST) {
                 CanvasFirstPhoneWorkspace(
                     state = state,

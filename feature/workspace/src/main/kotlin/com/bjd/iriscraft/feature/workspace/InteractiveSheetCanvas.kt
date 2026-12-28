@@ -181,6 +181,8 @@ fun InteractiveSheetCanvas(
     onQuickImport: (() -> Unit)? = null,
     onQuickOpenLibrary: (() -> Unit)? = null,
     onOpenOnboarding: (() -> Unit)? = null,
+    showEmptyPaperActions: Boolean = true,
+    onTapEmptyPaper: (() -> Unit)? = null,
     onInteractingChange: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 12.dp,
     modifier: Modifier = Modifier
@@ -322,6 +324,7 @@ fun InteractiveSheetCanvas(
     val latestOnPageChange by rememberUpdatedState(onPageChange)
     val latestOnReorderSlot by rememberUpdatedState(onReorderSlot)
     val latestOnInteracting by rememberUpdatedState(onInteractingChange)
+    val latestOnTapEmptyPaper by rememberUpdatedState(onTapEmptyPaper)
     val latestStyle by rememberUpdatedState(style)
 
     val isDragReordering = dragReorderState != null
@@ -812,6 +815,13 @@ fun InteractiveSheetCanvas(
                             val pxPerMm = metrics.pxPerMm.coerceAtLeast(0.01f)
                             val tapMmX = (tapOffset.x - metrics.originX) / pxPerMm
                             val tapMmY = (tapOffset.y - metrics.originY) / pxPerMm
+                            if (latestAssets.isEmpty() && latestOnTapEmptyPaper != null) {
+                                if (tapMmX in 0f..latestPage.widthMm && tapMmY in 0f..latestPage.heightMm) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnTapEmptyPaper?.invoke()
+                                }
+                                return@detectTapGestures
+                            }
                             val hit = latestPage.items.lastOrNull { item ->
                                 !item.deleted && hypot(
                                     tapMmX - item.effectiveCenterXMm,
@@ -1008,6 +1018,14 @@ fun InteractiveSheetCanvas(
                         color = if (isDarkPaper) android.graphics.Color.argb(120, 226, 232, 240) else android.graphics.Color.argb(135, 100, 116, 139)
                         textAlign = android.graphics.Paint.Align.CENTER
                         textSize = 10.5.dp.toPx()
+                    }
+                    if (!showEmptyPaperActions) {
+                        val hintPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (isDarkPaper) android.graphics.Color.argb(170, 226, 232, 240) else android.graphics.Color.argb(175, 71, 85, 105)
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            textSize = 12.dp.toPx()
+                        }
+                        c.nativeCanvas.drawText("轻点纸面导入眼珠", cxPaper, calY + 26.dp.toPx(), hintPaint)
                     }
                     val paperTag = config.paperPresetId
                         .removePrefix("paper_")
@@ -1453,8 +1471,8 @@ fun InteractiveSheetCanvas(
             }
         }
 
-        // Top-right zoom controls (temporarily hidden while drag-reordering so top status pill stays unobstructed)
-        if (dragReorderState == null) Surface(
+        // Top-right zoom controls (hidden while drag-reordering or on ultra-minimal empty canvas)
+        if (dragReorderState == null && (assets.isNotEmpty() || showEmptyPaperActions)) Surface(
             shape = RoundedCornerShape(20.dp),
             color = palette.cardBackground.copy(alpha = 0.92f),
             shadowElevation = 4.dp,
@@ -1744,7 +1762,7 @@ fun InteractiveSheetCanvas(
             }
         }
 
-        if (assets.isEmpty() && onQuickImport != null) {
+        if (assets.isEmpty() && showEmptyPaperActions && onQuickImport != null) {
             val paperArgb = EyeBitmapProcessor.proofArgbColor(config.backgroundColorArgb, config.colorMode)
             val paperAlpha = (paperArgb ushr 24) and 0xFF
             val pr = ((paperArgb ushr 16) and 0xFF) / 255f
