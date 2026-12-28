@@ -1,13 +1,13 @@
 {
   "notices": [
     {
-      "id": "beta_44_b908de0",
-      "title": "璃瞳滚动测试版 v2.1.11-beta.44 已更新",
-      "body": "云端已自动构建最新测试包（24.77 MB，同签名直接覆盖安装）：\n• fix(psd): prevent hidden draft layers on tiled sheets from triggering false 2x color-variant duplication (v2.1.11)\n• chore(release): update dev manifests for v2.1.10-beta.43 [skip ci]\n• fix(ci): decode keystore base64 with python to ignore CR/LF whitespace\n• ci,feat(v2.1.10): add cloud signed release-apk workflow and route dev rolling beta to main repo\n• docs,ci: sync all technical docs to v2.1.9 and add GitHub Actions Android CI\n• feat(v2.1.9): consolidate official releases and update feeds into main repo SuRanHF/lumiiris-studio\n\n前往底部「设置 → 立即检查更新」即可在线升级体验。",
+      "id": "beta_45_9651689",
+      "title": "璃瞳滚动测试版 v2.1.12-beta.45 已更新",
+      "body": "云端已自动构建最新测试包（24.78 MB，同签名直接覆盖安装）：\n• 【单款仅右眼镜像 & 复制/镜像复制】眼珠编辑拆分「仅右眼镜像（不误翻左眼，成对素材亦生效）」与「左右整体翻转」，新增「复制一份」「镜像复制（反向）」一键生成反向单眼\n• 【成对眼珠一键拆开 & 单眼手动配对】已成对素材支持在编辑弹窗与素材分组列表一键拆为两颗独立单眼（自动切单颗模式防翻倍）；素材分组新增「单眼配对」勾选两颗单眼手动合并为 1 对\n• 【修复独立单颗翻倍与异色误绑】修复多眼拆分点选「独立单颗」时仍保持成对模式导致翻倍（如 5 对变 10 对）的问题，2 颗外观差异大的眼珠默认提示按单颗拆开导入\n• 【工作台 UI 去 AI 味视觉焕新】重构素材分组面板消除多层框套框并突出导入主按钮；排版参数（网格/蜂窝、同色分块/交替、分排方向、边距对齐）升级几何图示可视化选择；全界面滑块数值改用等宽数字、收敛大圆角并清理装饰性 Emoji 与冗余文案\n\n前往底部「设置 → 立即检查更新」即可在线升级体验。",
       "priority": "HIGH",
       "actionLabel": "立即体验测试版",
       "showAsModalOnStartup": true,
-      "publishedAt": "2026-12-16T20:20:59+08:00"
+      "publishedAt": "2026-12-28T13:18:16+08:00"
     }
   ]
 }
