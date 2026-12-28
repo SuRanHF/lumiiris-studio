@@ -1,14 +1,14 @@
 {
-  "versionCode": 48,
-  "versionName": "2.1.15-beta.48",
+  "versionCode": 49,
+  "versionName": "2.1.16-beta.49",
   "minSupportedVersionCode": 1,
   "forceUpdate": false,
-  "changelog": "璃瞳 LumiIris v2.1.15-beta.48 滚动测试版（云端 CI 自动签名构建 · 包体 24.88 MB · Commit 4089ef6）\n1. 首页空画布新增「方案 2 起步工作台」与「方案 4 极简三层画布」两套风格，顶部一键实时切换对比\n2. 方案 2（起步台）：主按钮直达导入/眼珠库，支持 4 组 BJD 常用规格一键起步（14mm成对/12mm高密/16mm同心眼底/单颗独立），下方直接列出最近草稿一键续排\n3. 方案 4（极简画布）：合并冗余顶栏与按钮条，纯白纸面点纸即导入，底部收束为一条聚合操作胶囊（导入/眼珠库/参数）\n• 签名与正式版完全一致，可直接覆盖升级安装。",
-  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.15-beta.48.apk",
-  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.15-beta.48.apk",
+  "changelog": "璃瞳 LumiIris v2.1.16-beta.49 滚动测试版（云端 CI 自动签名构建 · 包体 24.88 MB · Commit bb04466）\n1. 首页空画布正式定版为「起步台」，去掉顶部临时切换开关，4 组 BJD 规格起步卡同步联动默认眼径（12mm/14mm/16mm）\n2. 修复国内部分 jsDelivr 边缘节点缓存滞后导致「检查不到更新」的问题：检查更新时自动对比 CDN 与实时源并取最新版本号，CI 发版同步加延迟双清缓存\n• 签名与正式版完全一致，可直接覆盖升级安装。",
+  "apkUrl": "https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.16-beta.49.apk",
+  "fallbackApkUrl": "https://ghfast.top/https://github.com/SuRanHF/lumiiris-studio/releases/download/beta-latest/LumiIris-v2.1.16-beta.49.apk",
   "externalPageUrl": "https://cloud.189.cn/web/share?code=NRfquinUjm6r",
   "accessCode": "9tv6",
-  "sha256": "47e53800ee7253cb3b1be7f0a609bdf395985f2e996ddeccdfba0d75f06fb09d",
+  "sha256": "58c742040a95442f51eee41bbdaf4bdea8775a5a343854f43adf512cd691bdc6",
   "fileSizeBytes": 26087250,
-  "publishedAt": "2026-12-28T15:46:04+08:00"
+  "publishedAt": "2026-12-28T16:11:04+08:00"
 }
