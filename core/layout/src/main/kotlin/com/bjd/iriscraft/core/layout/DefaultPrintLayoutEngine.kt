@@ -1563,7 +1563,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                 targetWidthMm = outerTargetW,
                 targetHeightMm = outerTargetH,
                 rotationDeg = asset.rotationDeg,
-                mirrorHorizontal = if (asset.isPairedAsset) asset.mirrorHorizontal else (asset.mirrorHorizontal xor config.pairRightEyeMirror),
+                mirrorHorizontal = asset.resolveRightEyeMirrorHorizontal(config.pairRightEyeMirror),
                 irisRatio = asset.irisRatio,
                 label = "",
                 stemPrintedWidthMm = fp.stemW,
@@ -1634,8 +1634,7 @@ class DefaultPrintLayoutEngine : PrintLayoutEngine {
                             targetHeightMm = outerTargetH,
                             rotationDeg = newAsset.rotationDeg,
                             mirrorHorizontal = if (item.isRightEyeInPair) {
-                                if (newAsset.isPairedAsset) newAsset.mirrorHorizontal
-                                else newAsset.mirrorHorizontal xor config.pairRightEyeMirror
+                                newAsset.resolveRightEyeMirrorHorizontal(config.pairRightEyeMirror)
                             } else {
                                 newAsset.mirrorHorizontal
                             },

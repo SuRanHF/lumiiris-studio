@@ -91,7 +91,8 @@ data class EyeAsset(
     val colorFamilyId: String? = null,
     val colorFamilyName: String? = null,
     val colorFamilyHex: String? = null,
-    val sourceIccProfilePath: String? = null
+    val sourceIccProfilePath: String? = null,
+    val rightEyeMirrorOverride: Boolean? = null
 ) {
     val isPairedAsset: Boolean
         get() = !pairedRightBitmapPath.isNullOrBlank()
@@ -142,6 +143,18 @@ data class EyeAsset(
 
     fun bitmapPathFor(isRightEyeInPair: Boolean): String =
         if (isRightEyeInPair && !pairedRightBitmapPath.isNullOrBlank()) pairedRightBitmapPath else localBitmapPath
+
+    /**
+     * Resolves whether the right eye in a placed pair should be rendered horizontally mirrored.
+     * - [rightEyeMirrorOverride] == true: right eye mirrors relative to left eye (works for both single & paired assets)
+     * - [rightEyeMirrorOverride] == false: right eye never adds extra mirror relative to left eye
+     * - [rightEyeMirrorOverride] == null: inherits global [globalPairRightEyeMirror] for single-image assets,
+     *   and keeps paired L+R assets unflipped relative to their source bitmaps.
+     */
+    fun resolveRightEyeMirrorHorizontal(globalPairRightEyeMirror: Boolean): Boolean {
+        val rightMirrorRelative = rightEyeMirrorOverride ?: if (isPairedAsset) false else globalPairRightEyeMirror
+        return mirrorHorizontal xor rightMirrorRelative
+    }
 }
 
 object EyeMetrics {

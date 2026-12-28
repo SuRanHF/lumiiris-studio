@@ -192,7 +192,7 @@ internal fun OrderQuickSortSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "快速编号调序（1 2 3 4 → 自由改序）",
+                        text = "按编号调序",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.textPrimary

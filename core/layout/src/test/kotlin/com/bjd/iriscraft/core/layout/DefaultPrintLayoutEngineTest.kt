@@ -619,4 +619,49 @@ class DefaultPrintLayoutEngineTest {
         assertTrue("Group B must still appear on the page, got $countB", countB >= 2)
         assertTrue("Group A (3.0x) must get strictly more items than Group B (1.0x): A=$countA, B=$countB", countA > countB * 2)
     }
+
+    @Test
+    fun `per-asset rightEyeMirrorOverride flips only right eye without flipping left eye on both single and paired assets`() {
+        val singleForceMirror = sampleAsset(id = "s_on", diameterMm = 14f).copy(
+            mirrorHorizontal = false,
+            rightEyeMirrorOverride = true
+        )
+        val singleForceOff = sampleAsset(id = "s_off", diameterMm = 14f).copy(
+            mirrorHorizontal = false,
+            rightEyeMirrorOverride = false
+        )
+        val pairedForceMirror = sampleAsset(id = "p_on", diameterMm = 14f).copy(
+            pairedRightBitmapPath = "/tmp/p_on_r.png",
+            mirrorHorizontal = false,
+            rightEyeMirrorOverride = true
+        )
+        val cfg = LayoutConfig(
+            unitMode = LayoutUnitMode.PAIR,
+            fillStrategy = FillStrategy.MIXED_BATCH,
+            pairRightEyeMirror = true
+        )
+        val items = engine.generatePlan(
+            listOf(
+                singleForceMirror.copy(desiredCount = 1),
+                singleForceOff.copy(desiredCount = 1),
+                pairedForceMirror.copy(desiredCount = 1)
+            ),
+            cfg
+        ).pages.single().items
+
+        val sOnL = items.first { it.assetId == "s_on" && !it.isRightEyeInPair }
+        val sOnR = items.first { it.assetId == "s_on" && it.isRightEyeInPair }
+        assertEquals(false, sOnL.mirrorHorizontal)
+        assertEquals(true, sOnR.mirrorHorizontal)
+
+        val sOffL = items.first { it.assetId == "s_off" && !it.isRightEyeInPair }
+        val sOffR = items.first { it.assetId == "s_off" && it.isRightEyeInPair }
+        assertEquals(false, sOffL.mirrorHorizontal)
+        assertEquals(false, sOffR.mirrorHorizontal)
+
+        val pOnL = items.first { it.assetId == "p_on" && !it.isRightEyeInPair }
+        val pOnR = items.first { it.assetId == "p_on" && it.isRightEyeInPair }
+        assertEquals(false, pOnL.mirrorHorizontal)
+        assertEquals(true, pOnR.mirrorHorizontal)
+    }
 }

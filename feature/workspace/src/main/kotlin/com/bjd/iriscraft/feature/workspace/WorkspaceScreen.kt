@@ -385,14 +385,14 @@ fun WorkspaceScreen(
                         if (state.config.workMode == WorkMode.SHOWCASE) {
                             Surface(
                                 color = palette.primary,
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .padding(14.dp)
                                     .clickable { onNavigateToShowcase() }
                             ) {
                                 Text(
-                                    "前往展示色卡预览 →",
+                                    "查看展示色卡",
                                     color = palette.onPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -945,7 +945,9 @@ fun WorkspaceScreen(
             onUnbindColorFamily = viewModel::unbindAssetFromColorFamily,
             onDissolveColorFamily = viewModel::dissolveColorFamily,
             onOpenQuickBatchExport = { viewModel.setShowQuickBatchExportSheet(true) },
-            onOpenQuickOrderSheet = { showQuickOrderSheet = true }
+            onOpenQuickOrderSheet = { showQuickOrderSheet = true },
+            onSplitPairedAsset = viewModel::splitPairedAssetIntoSingles,
+            onPairTwoSingleAssets = viewModel::pairTwoSingleAssets
         )
     }
 
@@ -1030,7 +1032,7 @@ fun WorkspaceScreen(
                     color = palette.textSecondary
                 )
                 StudioPrimaryButton(
-                    text = "⚡ 极速批量多尺寸出图（如 13, 12, 10, 7+8, 4+5）",
+                    text = "批量多尺寸出图",
                     secondary = true,
                     onClick = {
                         showExportSheet = false
@@ -1329,6 +1331,7 @@ fun WorkspaceScreen(
         AssetDetailAndFissionDialog(
             asset = asset,
             globalEyeBase = state.config.eyeBase,
+            globalPairRightEyeMirror = state.config.pairRightEyeMirror,
             onDismiss = { viewModel.openFissionEditor(null) },
             onApplyAssetEdit = { updated ->
                 viewModel.updateAsset(asset.id) { updated }
@@ -1343,6 +1346,12 @@ fun WorkspaceScreen(
             onSaveToLibrary = {
                 viewModel.saveSingleAssetToEyeLibrary(asset)
                 viewModel.openFissionEditor(null)
+            },
+            onDuplicateAsset = { mirror ->
+                viewModel.duplicateAsset(asset.id, mirrorHorizontally = mirror)
+            },
+            onSplitPairedAsset = {
+                viewModel.splitPairedAssetIntoSingles(asset.id)
             },
             onDeleteAsset = {
                 viewModel.removeAsset(asset.id)
